@@ -6,6 +6,7 @@ open System.IO
 open System.Threading
 open Expecto
 open FSharp.Compiler.CodeAnalysis
+open FSharp.Compiler.Symbols
 open Rfs.Checker
 open Rfs.Reactive
 
@@ -122,6 +123,20 @@ let private writeOn (fragment: Fragment) (file: string) (marker: string) =
     match writes with
     | [ w ] -> w
     | _ -> failtestf "expected one write on @%s, found %A in %A" marker writes fragment.Events
+
+/// The reads and the opaque flag of the Computed value written on the marked line.
+let private computedOn (file: string) (marker: string) : NodeRef list * bool =
+    match writeOn (fragmentAt file marker) file marker with
+    | _, _, Computed(reads, opaque), _ -> reads, opaque
+    | _, _, value, _ -> failtestf "expected a Computed value on @%s, found %A" marker value
+
+/// The symbol uses whose range starts in the span holding the marked line.
+let private usesIn (file: string) (marker: string) : FSharpSymbolUse[] =
+    let s, e = spanOf file marker
+
+    (loaded file).Results.GetAllUsesOfAllSymbolsInFile()
+    |> Seq.filter (fun su -> su.Range.StartLine >= s && su.Range.StartLine <= e)
+    |> Seq.toArray
 
 [<Tests>]
 let tests =
@@ -253,14 +268,81 @@ let tests =
 
           testCase "a unit that never touches Ranvier is skipped"
           <| fun () ->
-              let usesIn (file: string) (marker: string) =
-                  let s, e = spanOf file marker
-
-                  (loaded file).Results.GetAllUsesOfAllSymbolsInFile()
-                  |> Seq.filter (fun su -> su.Range.StartLine >= s && su.Range.StartLine <= e)
-                  |> Seq.toArray
-
               let plain = usesIn "Basics.fs" "plain"
               Expect.isNonEmpty plain "the span of plain has symbol uses"
               Expect.isTrue (Extract.canSkip ApiModel.core plain) "plain never touches Ranvier"
-              Expect.isFalse (Extract.canSkip ApiModel.core (usesIn "Basics.fs" "count")) "counter creates nodes" ]
+              Expect.isFalse (Extract.canSkip ApiModel.core (usesIn "Basics.fs" "count")) "counter creates nodes"
+
+          testCase "a local read before a write is in the written value's reads"
+          <| fun () ->
+              let reads, _ = computedOn "Values.fs" "viaLocal"
+              Expect.exists reads (isLocal "Values.fs" "localC" "c") $"let k = c.Value: c is in %A{reads}"
+
+          testCase "a match variable carries its scrutinee's reads"
+          <| fun () ->
+              let reads, _ = computedOn "Values.fs" "viaMatch"
+              Expect.exists reads (isLocal "Values.fs" "matchC" "c") $"match c.Value with n: c is in %A{reads}"
+
+          testCase "Signal.update's value reads its target"
+          <| fun () ->
+              let reads, _ = computedOn "Values.fs" "viaUpdate"
+              Expect.exists reads (isLocal "Values.fs" "updateU" "u") $"fun v -> v * 2: u is in %A{reads}"
+
+          testCase "a non-node parameter in a written value is unknown"
+          <| fun () ->
+              let reads, opaque = computedOn "Values.fs" "viaParam"
+
+              Expect.isTrue
+                  (opaque || reads |> List.exists (fun r -> r.IsUnknown))
+                  $"n * 2 depends on the caller: %A{reads}, opaque = {opaque}"
+
+          testCase "a guarded write keeps only its value's reads"
+          <| fun () ->
+              let reads, opaque = computedOn "Values.fs" "guarded"
+              Expect.isFalse opaque "source.Value is a plain read"
+
+              match reads with
+              | [ r ] -> Expect.isTrue (isLocal "Values.fs" "guardSource" "source" r) $"the read is source: %A{r}"
+              | _ -> failtestf "expected only source in %A" reads
+
+          testCase "a value read through a ref cell is opaque"
+          <| fun () ->
+              let _, opaque = computedOn "Values.fs" "viaRef"
+              Expect.isTrue opaque "r.Value was written from c.Value"
+
+          testCase "a freshly allocated value is opaque"
+          <| fun () ->
+              let _, opaque = computedOn "Values.fs" "viaFresh"
+              Expect.isTrue opaque "List.filter makes a new list on every run, and lists compare by reference"
+
+          testCase "a float value is opaque"
+          <| fun () ->
+              let _, opaque = computedOn "Values.fs" "viaFloat"
+              Expect.isTrue opaque "a NaN written over NaN wakes the readers again, under the IEEE cutoff"
+
+          testCase "a project active pattern use is not skippable"
+          <| fun () ->
+              let uses = usesIn "Values.fs" "classify"
+              Expect.isNonEmpty uses "the span of classify has symbol uses"
+              Expect.isFalse (Extract.canSkip ApiModel.core uses) "classify runs the project's (|Big|Small|)"
+
+          testCase "a leaf outside every span is kept"
+          <| fun () ->
+              let l = loaded "Values.fs"
+              let impl = l.Results.ImplementationFile.Value
+              let dropped = spanOf "Values.fs" "viaParam"
+              let spans = l.Spans |> Array.filter (fun s -> s <> dropped)
+
+              let isSetTo (d: FSharpImplementationFileDeclaration) =
+                  match d with
+                  | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, _) -> v.DisplayName = "setTo"
+                  | _ -> false
+
+              let total (us: (int * FSharpImplementationFileDeclaration list)[]) =
+                  us |> Array.sumBy (fun (_, leaves) -> leaves.Length)
+
+              let holding =
+                  Extract.units impl spans |> Array.filter (fun (_, leaves) -> List.exists isSetTo leaves)
+
+              Expect.equal holding.Length 1 "setTo is in exactly one unit"
+              Expect.equal (total (Extract.units impl spans)) (total (Extract.units impl l.Spans)) "no leaf is lost" ]

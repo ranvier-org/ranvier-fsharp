@@ -25,12 +25,22 @@ let private isRanvierEntity (e: FSharpEntity) =
 let private inProjectEntity (e: FSharpEntity) =
     attempt true (fun () -> e.Assembly.FileName.IsNone)
 
-/// A value of this entity may be a project object: equality, hashing or ToString on it may run project code.
-let private mayBeProjectObject (e: FSharpEntity) =
-    inProjectEntity e || attempt true (fun () -> e.IsInterface || e.TryFullName = Some "System.Object")
+/// A value of this entity may be a project object, whose equality, hashing or ToString may run project code, or
+/// mutable state (an array, a ref cell), which code earlier in the run may have filled from a node.
+let private mayRunCodeOrHoldState (e: FSharpEntity) =
+    inProjectEntity e
+    || attempt true (fun () ->
+        e.IsInterface
+        || e.IsArrayType
+        || e.TryFullName = Some "System.Object"
+        || e.TryFullName = Some "Microsoft.FSharp.Core.FSharpRef`1")
 
-let private inProject (m: FSharpMemberOrFunctionOrValue) =
-    attempt false (fun () -> m.Assembly.FileName.IsNone)
+/// Declared in the current compilation, or fallback when the compiler cannot tell.
+let private inProjectOr (fallback: bool) (s: FSharpSymbol) =
+    attempt fallback (fun () -> s.Assembly.FileName.IsNone)
+
+/// For routing a call: unknown counts as outside the project, whose calls are opaque.
+let private inProject (m: FSharpMemberOrFunctionOrValue) = inProjectOr false m
 
 let private isFSharpCore (m: FSharpMemberOrFunctionOrValue) =
     attempt false (fun () -> m.Assembly.SimpleName = "FSharp.Core")
@@ -48,18 +58,26 @@ let private fullNameOf (t: FSharpType) =
         if t.HasTypeDefinition then t.TypeDefinition.TryFullName else None)
 
 /// The type names an entity the predicate holds for, through abbreviations, generic arguments, functions and tuples.
-/// A type parameter counts as such an entity when orParameter is true.
-let rec private mentions (holds: FSharpEntity -> bool) (orParameter: bool) (t: FSharpType) : bool =
-    attempt true (fun () ->
+/// A type parameter counts as such an entity when orParameter is true; fallback is the answer when the compiler throws.
+let rec private mentionsOr (fallback: bool) (holds: FSharpEntity -> bool) (orParameter: bool) (t: FSharpType) : bool =
+    attempt fallback (fun () ->
         if t.IsAbbreviation then
-            mentions holds orParameter t.AbbreviatedType
+            mentionsOr fallback holds orParameter t.AbbreviatedType
         elif t.IsGenericParameter then
             orParameter
         else
             (t.HasTypeDefinition && holds t.TypeDefinition)
-            || Seq.exists (mentions holds orParameter) t.GenericArguments)
+            || Seq.exists (mentionsOr fallback holds orParameter) t.GenericArguments)
 
-let private mentionsRanvier = mentions isRanvierEntity false
+let private mentionsRanvier = mentionsOr true isRanvierEntity false
+
+/// Types whose values the default cutoff compares by value on .NET and under Fable: a value computed afresh still
+/// settles. Floats are not among them: NaN over NaN wakes the readers again.
+let private byValue =
+    set
+        [ "System.Boolean"; "System.Char"; "System.SByte"; "System.Byte"; "System.Int16"; "System.UInt16"
+          "System.Int32"; "System.UInt32"; "System.Int64"; "System.UInt64"; "System.IntPtr"; "System.UIntPtr"
+          "System.String"; "Microsoft.FSharp.Core.Unit" ]
 
 /// A value of this type can be a node, or a tuple or option holding one. A collection or record of nodes is not one:
 /// storing a node in it is an Escape, and taking one out is Unknown.
@@ -111,14 +129,16 @@ let canSkip (model: ApiModel) (uses: FSharpSymbolUse[]) : bool =
             HashIdentity.Structural
         )
 
+    // Unknown counts as in the project here: the answer that forbids the skip.
     let callsOut (su: FSharpSymbolUse) =
-        match su.Symbol with
-        | :? FSharpMemberOrFunctionOrValue as m ->
-            not su.IsFromDefinition
-            && inProject m
-            && attempt true (fun () -> m.IsModuleValueOrMember)
-            && not (defined.Contains m)
-        | _ -> false
+        not su.IsFromDefinition
+        && match su.Symbol with
+           | :? FSharpMemberOrFunctionOrValue as m ->
+               inProjectOr true m
+               && attempt true (fun () -> m.IsModuleValueOrMember)
+               && not (defined.Contains m)
+           | :? FSharpActivePatternCase as a -> inProjectOr true a && not (defined.Contains a)
+           | _ -> false
 
     uses |> Array.forall (fun su -> not (touchesRanvier model su.Symbol || callsOut su))
 
@@ -135,7 +155,8 @@ let private locationOf (file: string) (v: FSharpMemberOrFunctionOrValue) (fallba
         | _ -> fallback
 
 /// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue or InitAction) whose
-/// range starts inside it, in source order.
+/// range starts inside it, in source order. A leaf no span covers joins the unit of the nearest span starting before
+/// it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
 let units
     (impl: FSharpImplementationFileContents)
     (spans: (int * int)[])
@@ -154,15 +175,50 @@ let units
     List.iter collect impl.Declarations
     let ordered = leaves |> Seq.sortBy (fun (l, c, _) -> l, c) |> Seq.toArray
 
-    spans
-    |> Array.map (fun (first, last) -> first, [ for l, _, d in ordered do if l >= first && l <= last then d ])
+    if spans.Length = 0 then
+        if ordered.Length = 0 then
+            [||]
+        else
+            let first, _, _ = ordered[0]
+            [| first, [ for _, _, d in ordered -> d ] |]
+    else
+        let owner (line: int) =
+            match spans |> Array.tryFindIndex (fun (first, last) -> line >= first && line <= last) with
+            | Some i -> i
+            | None ->
+                spans
+                |> Array.indexed
+                |> Array.filter (fun (_, (first, _)) -> first <= line)
+                |> Array.sortByDescending (fun (_, (first, _)) -> first)
+                |> Array.tryHead
+                |> Option.map fst
+                |> Option.defaultValue 0
 
-/// What a local name stands for during the walk.
+        let byUnit = Array.init spans.Length (fun _ -> ResizeArray<FSharpImplementationFileDeclaration>())
+
+        for l, _, d in ordered do
+            byUnit[owner l].Add d
+
+        spans |> Array.mapi (fun i (first, _) -> first, List.ofSeq byUnit[i])
+
+/// What a value computed in a run depends on: the nodes its computation read, whether it ran code the walk cannot see,
+/// and whether it is a reference made anew. Run is the innermost Tracked frame it was computed in; a value from
+/// another run is fixed while this one re-runs, so only a same-run taint reaches a written value.
+type private Taint =
+    { Reads: NodeRef list
+      Opaque: bool
+      Fresh: bool
+      Run: Frame option }
+
+/// What a local name stands for during the walk, with the taint of the value bound to it.
 type private Named =
     /// Bind events were emitted under this key; the name reads as Bound key.
-    | LBound of SymbolKey
+    | LBound of SymbolKey * Taint
     /// The name stands for this flow directly: a parameter, a tuple, a closure, a beta-reduced argument.
-    | LFlow of Flow
+    | LFlow of Flow * Taint
+    /// A let mutable: Binds under the key. Reading it in a value is opaque: an assignment later in the walk, a loop's
+    /// next iteration for one, may feed it.
+    | LMutable of SymbolKey
     /// A function of a let rec: it was walked once as an opaque lambda, and applying it is opaque.
     | LRecFn
 
@@ -186,6 +242,21 @@ let private isEnvValue (ctx: Ctx) (e: FSharpExpr) =
     match e with
     | Value v -> ctx.Env.ContainsKey v
     | _ -> false
+
+/// The run a value is computed in: the innermost Tracked frame, if any.
+let private runOf (ctx: Ctx) = ctx.Frames |> List.tryFind (fun f -> f.IsTracked)
+
+let private untainted (ctx: Ctx) =
+    { Reads = []
+      Opaque = false
+      Fresh = false
+      Run = runOf ctx }
+
+let private merge (ctx: Ctx) (taints: Taint list) =
+    { Reads = taints |> List.collect (fun t -> t.Reads) |> List.distinct
+      Opaque = taints |> List.exists (fun t -> t.Opaque)
+      Fresh = taints |> List.exists (fun t -> t.Fresh)
+      Run = runOf ctx }
 
 let private lambdaParts (e: FSharpExpr) =
     match e with
@@ -291,9 +362,13 @@ type private Walker(model: ApiModel, file: string) =
     /// Closures walked as opaque lambdas, by closure and frames, with what each walk read: a write's value that uses
     /// the closure again gets those reads.
     let walkedOpaque = Dictionary<int * Frame list, ValueScope>()
+    /// The written values and the let initializers being walked, innermost on top: each read and each opaque call
+    /// is recorded in all of them.
     let values = Stack<ValueScope>()
     /// The argument flows each target of the enclosing decision trees receives, innermost tree on top.
-    let targets = Stack<ResizeArray<Flow list>[]>()
+    let targets = Stack<ResizeArray<(Flow * Taint) list>[]>()
+    /// Keys whose node was chosen at run time (by a branch, or by assignment), with the run that chose it.
+    let chosen = Dictionary<SymbolKey, Frame option>()
 
     let site = siteIn file
 
@@ -302,6 +377,71 @@ type private Walker(model: ApiModel, file: string) =
     let callsOpaque () =
         for v in values do
             v.Opaque <- true
+
+    /// A name's value used here carries what its computation read, when it was computed in this run.
+    let replay (ctx: Ctx) (t: Taint) =
+        if t.Run = runOf ctx then
+            for v in values do
+                v.Reads <- t.Reads @ v.Reads
+
+                if t.Opaque then
+                    v.Opaque <- true
+
+    let isChosen (ctx: Ctx) (refs: NodeRef list) =
+        List.length (List.distinct refs) > 1
+        || refs
+           |> List.exists (fun r ->
+               match r with
+               | Bound k ->
+                   match chosen.TryGetValue k with
+                   | true, run -> run = runOf ctx
+                   | _ -> false
+               | _ -> false)
+
+    let isValueRead (m: FSharpMemberOrFunctionOrValue) =
+        match ApiModel.roleOf model m with
+        | Some(ReadsTracked | ReadsUntracked) ->
+            List.contains (attempt "" (fun () -> m.CompiledName)) [ "get_Value"; "get_Peek"; "Peek" ]
+        | _ -> false
+
+    /// The value of e may be a reference made anew on each run: under the default cutoff, which compares references,
+    /// writing it always wakes the readers. A read of a node or of a name fixed before this run is not new.
+    let rec fresh (ctx: Ctx) (locals: (FSharpMemberOrFunctionOrValue * bool) list) (e: FSharpExpr) : bool =
+        attempt true (fun () ->
+            match e with
+            | DebugPoint(_, x)
+            | TypeLambda(_, x) -> fresh ctx locals x
+            | Coerce(_, x) -> (stripAbbrev x.Type).TypeDefinition.IsValueType || fresh ctx locals x
+            | Const _
+            | DefaultValue _ -> false
+            | Value v ->
+                match locals |> List.tryFind (fun (u, _) -> u.Equals v) with
+                | Some(_, f) -> f
+                | None ->
+                    match ctx.Env.TryGetValue v with
+                    | true, LFlow(Refs rs, _) when rs |> List.exists (fun r -> r.IsParam) -> true
+                    | true, (LBound(_, t) | LFlow(_, t)) -> t.Fresh && t.Run = runOf ctx
+                    | true, _ -> true
+                    | _ -> not (moduleValue v) || v.IsMutable
+            | Let((v, b, _), body) -> fresh ctx ((v, fresh ctx locals b) :: locals) body
+            | Sequential(_, x)
+            | LetRec(_, x)
+            | TryFinally(x, _, _, _) -> fresh ctx locals x
+            | IfThenElse(_, t, f) -> fresh ctx locals t || fresh ctx locals f
+            | TryWith(x, _, _, _, h, _, _) -> fresh ctx locals x || fresh ctx locals h
+            | DecisionTree(_, ts) ->
+                ts |> List.exists (fun (vars, body) -> fresh ctx ([ for v in vars -> v, true ] @ locals) body)
+            | NewUnionCase(_, _, []) -> false
+            | TupleGet(_, _, x)
+            | UnionCaseGet(x, _, _, _)
+            | AnonRecordGet(x, _, _)
+            | FSharpFieldGet(Some x, _, _) -> fresh ctx locals x
+            | Call(Some _, m, _, _, _) when isValueRead m -> false
+            | Call(None, m, _, _, []) when moduleValue m -> m.IsMutable
+            | Call(None, m, _, _, [ x ]) when isFSharpCore m && coreKey m = core + "Box" ->
+                (stripAbbrev x.Type).TypeDefinition.IsValueType || fresh ctx locals x
+            | Call(None, m, _, _, [ x ]) when isFSharpCore m && passThrough.Contains(coreKey m) -> fresh ctx locals x
+            | _ -> true)
 
     let branch (ctx: Ctx) (x: FSharpExpr) =
         { ctx with
@@ -322,6 +462,24 @@ type private Walker(model: ApiModel, file: string) =
     member _.Opaque
         with get () = opaque
         and set v = opaque <- v
+
+    /// The flow of e, and the taint of its value: what its computation read, whether it ran opaque code, whether it
+    /// is a fresh reference.
+    member w.Tainted(ctx: Ctx, e: FSharpExpr) : Flow * Taint =
+        let scope = ValueScope()
+        values.Push scope
+
+        let flow =
+            try
+                w.Walk(ctx, e)
+            finally
+                values.Pop() |> ignore
+
+        flow,
+        { Reads = List.distinct scope.Reads
+          Opaque = scope.Opaque
+          Fresh = fresh ctx [] e
+          Run = runOf ctx }
 
     /// The flow of e. Type rule: a value the walk cannot resolve whose type can hold a node is Unknown.
     member w.Walk(ctx: Ctx, e: FSharpExpr) : Flow =
@@ -344,7 +502,9 @@ type private Walker(model: ApiModel, file: string) =
         | BaseValue _
         | WitnessArg _ -> Refs []
         | Lambda _ -> Fn(e, ctx.Env, w.NextFn())
-        | Let((v, b, _), body) -> w.Walk(w.BindLocal(ctx, v, w.Walk(ctx, b)), body)
+        | Let((v, b, _), body) ->
+            let flow, taint = w.Tainted(ctx, b)
+            w.Walk(w.BindLocal(ctx, v, flow, taint), body)
         | LetRec(binds, body) ->
             let inner = w.BindRec(ctx, [ for v, _, _ in binds -> v ], [ for _, b, _ in binds -> b ])
             w.Walk(inner, body)
@@ -356,7 +516,7 @@ type private Walker(model: ApiModel, file: string) =
             w.Union(ctx, [ w.Walk(branch ctx t, t); w.Walk(branch ctx f, f) ])
         | DecisionTree(d, ts) -> w.DecisionTree(ctx, d, ts)
         | DecisionTreeSuccess(i, args) ->
-            let flows = args |> List.map (fun a -> w.Walk(ctx, a))
+            let flows = args |> List.map (fun a -> w.Tainted(ctx, a))
 
             if targets.Count > 0 then
                 let received = targets.Peek()
@@ -372,7 +532,7 @@ type private Walker(model: ApiModel, file: string) =
             | _ -> w.OpaqueCall(ctx, at (), None, args)
         | Application(f, _, args) ->
             let ff = w.Walk(ctx, f)
-            w.Apply(ctx, at (), ff, args |> List.map (fun a -> w.Walk(ctx, a)))
+            w.Apply(ctx, at (), ff, args |> List.map (fun a -> w.Tainted(ctx, a)))
         | NewTuple(_, args) -> Tup [ for a in args -> w.Walk(ctx, a) ]
         | TupleGet(_, i, x) ->
             match w.Walk(ctx, x) with
@@ -383,8 +543,10 @@ type private Walker(model: ApiModel, file: string) =
         | NewUnionCase(_, _, args)
         | NewRecord(_, args)
         | NewAnonRecord(_, args)
-        | NewArray(_, args)
-        | ILAsm(_, _, args) -> w.EscapeArgs(ctx, at (), args)
+        | NewArray(_, args) -> w.EscapeArgs(ctx, at (), args)
+        | ILAsm(_, _, args) ->
+            callsOpaque ()
+            w.EscapeArgs(ctx, at (), args)
         | UnionCaseGet(x, _, _, _)
         | UnionCaseTest(x, _, _)
         | UnionCaseTag(x, _)
@@ -392,12 +554,20 @@ type private Walker(model: ApiModel, file: string) =
         | TypeTest(_, x) ->
             discard x
             Refs []
-        | FSharpFieldGet(obj, _, _)
+        | FSharpFieldGet(obj, _, field) ->
+            // A mutable field holds what code earlier in the run stored, which the walk does not follow.
+            if attempt true (fun () -> field.IsMutable) then
+                callsOpaque ()
+
+            Option.iter discard obj
+            Refs []
         | ILFieldGet(obj, _, _) ->
+            callsOpaque ()
             Option.iter discard obj
             Refs []
         | FSharpFieldSet(obj, _, _, x)
         | ILFieldSet(obj, _, _, x) ->
+            callsOpaque ()
             Option.iter discard obj
             w.Escape(ctx, at (), w.Walk(ctx, x))
             Refs []
@@ -405,16 +575,21 @@ type private Walker(model: ApiModel, file: string) =
             w.Assign(ctx, v, x)
             Refs []
         | AddressOf x ->
-            // A byref to a local: the callee may store any value in it.
+            // A byref: the callee may read or store any value through it.
+            callsOpaque ()
+
             match strip x with
             | Value v ->
                 match ctx.Env.TryGetValue v with
-                | true, LBound key -> emit (Bind(key, Unknown "a byref to it was taken"))
+                | true, (LBound(key, _) | LMutable key) ->
+                    emit (Bind(key, Unknown "a byref to it was taken"))
+                    chosen[key] <- runOf ctx
                 | _ -> ()
             | _ -> ()
 
             w.Walk(ctx, x)
         | AddressSet(a, x) ->
+            callsOpaque ()
             discard a
             w.Escape(ctx, at (), w.Walk(ctx, x))
             Refs []
@@ -483,37 +658,66 @@ type private Walker(model: ApiModel, file: string) =
 
             Refs []
 
+    /// A name's flow. Inside a written value or a let initializer it also carries its value's taint (a same-run local),
+    /// or makes the value opaque (a parameter, a lambda's argument, a mutable: what feeds them is not in this walk).
     member w.ValueOf(ctx: Ctx, v: FSharpMemberOrFunctionOrValue) : Flow =
         match ctx.Env.TryGetValue v with
-        | true, LBound key -> Refs [ Bound key ]
-        | true, LFlow f -> f
+        | true, LBound(key, taint) ->
+            replay ctx taint
+            Refs [ Bound key ]
+        | true, LFlow(f, taint) ->
+            replay ctx taint
+            f
+        | true, LMutable key ->
+            callsOpaque ()
+            Refs [ Bound key ]
         | true, LRecFn -> Refs []
-        | _ when moduleValue v && attempt true (fun () -> canBeNode v.FullType) -> Refs [ Bound(keyOf file v) ]
-        | _ -> Refs []
+        | _ when moduleValue v ->
+            // An immutable module value is fixed once the module is initialised; a mutable one is not.
+            if attempt true (fun () -> v.IsMutable) then
+                callsOpaque ()
 
-    member w.BindLocal(ctx: Ctx, v: FSharpMemberOrFunctionOrValue, flow: Flow) : Ctx =
+            if attempt true (fun () -> canBeNode v.FullType) then
+                Refs [ Bound(keyOf file v) ]
+            else
+                Refs []
+        | _ ->
+            callsOpaque ()
+            Refs []
+
+    member w.BindLocal(ctx: Ctx, v: FSharpMemberOrFunctionOrValue, flow: Flow, taint: Taint) : Ctx =
         let key () =
             Local(site (attempt Range.range0 (fun () -> v.DeclarationLocation)))
 
+        // The type rule, for a name: one that may hold a node but has no flow is Unknown.
+        let flow =
+            match flow with
+            | Refs [] when attempt true (fun () -> canBeNode v.FullType) ->
+                Refs [ Unknown("the value " + attempt "" (fun () -> v.DisplayName)) ]
+            | f -> f
+
+        let bindAll (k: SymbolKey) (refs: NodeRef list) =
+            for r in List.distinct refs do
+                emit (Bind(k, r))
+
         let local =
             match flow with
-            | _ when attempt false (fun () -> v.IsMutable) ->
+            | _ when attempt true (fun () -> v.IsMutable) ->
                 let k = key ()
-
-                for r in w.RefsOf(ctx, flow) do
-                    emit (Bind(k, r))
-
-                LBound k
-            | Refs [] -> LFlow flow
+                bindAll k (w.RefsOf(ctx, flow))
+                chosen[k] <- runOf ctx
+                LMutable k
+            | Refs [] -> LFlow(flow, taint)
             | Refs rs ->
                 let k = key ()
+                bindAll k rs
 
-                for r in List.distinct rs do
-                    emit (Bind(k, r))
+                if isChosen ctx rs then
+                    chosen[k] <- runOf ctx
 
-                LBound k
+                LBound(k, taint)
             | Tup _
-            | Fn _ -> LFlow flow
+            | Fn _ -> LFlow(flow, taint)
 
         { ctx with Env = ctx.Env.SetItem(v, local) }
 
@@ -536,7 +740,7 @@ type private Walker(model: ApiModel, file: string) =
         let flow = w.Walk(ctx, x)
 
         match ctx.Env.TryGetValue v with
-        | true, LBound key ->
+        | true, (LMutable key | LBound(key, _)) ->
             for r in w.RefsOf(ctx, flow) do
                 emit (Bind(key, r))
         | false, _ when moduleValue v ->
@@ -562,7 +766,7 @@ type private Walker(model: ApiModel, file: string) =
             | _ -> Refs(flows |> List.collect (fun f -> w.RefsOf(ctx, f)) |> List.distinct)
 
     member w.DecisionTree(ctx: Ctx, d: FSharpExpr, ts: (FSharpMemberOrFunctionOrValue list * FSharpExpr) list) : Flow =
-        let received = Array.init ts.Length (fun _ -> ResizeArray<Flow list>())
+        let received = Array.init ts.Length (fun _ -> ResizeArray<(Flow * Taint) list>())
         targets.Push received
 
         try
@@ -578,8 +782,9 @@ type private Walker(model: ApiModel, file: string) =
                     |> List.indexed
                     |> List.fold
                         (fun c (j, v) ->
-                            let flows = [ for args in received[i] do if j < args.Length then args[j] ]
-                            w.BindLocal(c, v, w.Union(c, flows)))
+                            // A target's variable is the union of what each success passes it, with their taints.
+                            let args = [ for args in received[i] do if j < args.Length then args[j] ]
+                            w.BindLocal(c, v, w.Union(c, List.map fst args), merge c (List.map snd args)))
                         (branch ctx body)
 
                 w.Walk(bound, body))
@@ -633,25 +838,34 @@ type private Walker(model: ApiModel, file: string) =
 
     member w.Escape(ctx: Ctx, at: Site, flow: Flow) : unit = w.EscapeRefs(ctx, at, w.RefsOf(ctx, flow))
 
-    member w.Apply(ctx: Ctx, at: Site, f: Flow, args: Flow list) : Flow =
+    /// Applies a function's flow to arguments' flows and taints.
+    member w.Apply(ctx: Ctx, at: Site, f: Flow, args: (Flow * Taint) list) : Flow =
         match f, args with
         | _, [] -> f
-        | Fn(lambda, env, _), a :: rest when inlineBudget > 0 ->
+        | Fn(lambda, env, _), (a, taint) :: rest when inlineBudget > 0 ->
             match strip lambda with
             | Lambda(p, body) ->
-                // A local closure applied here runs here: beta-reduce, in the caller's frames.
+                // A local closure applied here runs here: beta-reduce, in the caller's frames. The parameter stands
+                // for the argument, taint included.
                 inlineBudget <- inlineBudget - 1
-                let result = w.Walk({ ctx with Env = env.SetItem(p, LFlow a) }, body)
+
+                let a =
+                    match a with
+                    | Refs [] when attempt true (fun () -> canBeNode p.FullType) ->
+                        Refs [ Unknown("the value " + attempt "" (fun () -> p.DisplayName)) ]
+                    | a -> a
+
+                let result = w.Walk({ ctx with Env = env.SetItem(p, LFlow(a, taint)) }, body)
                 w.Apply(ctx, at, result, rest)
             | _ -> w.ApplyOpaque(ctx, at, f, args)
         | _ -> w.ApplyOpaque(ctx, at, f, args)
 
     /// A function value the walk cannot see into: it may keep or use its arguments.
-    member w.ApplyOpaque(ctx: Ctx, at: Site, f: Flow, args: Flow list) : Flow =
+    member w.ApplyOpaque(ctx: Ctx, at: Site, f: Flow, args: (Flow * Taint) list) : Flow =
         callsOpaque ()
         w.Escape(ctx, at, f)
 
-        for a in args do
+        for a, _ in args do
             w.Escape(ctx, at, a)
 
         Refs []
@@ -694,11 +908,11 @@ type private Walker(model: ApiModel, file: string) =
 
         match key, args with
         | k, [ x; f ] when k = core + "op_PipeRight" ->
-            let fx = w.Walk(ctx, x)
+            let fx = w.Tainted(ctx, x)
             w.Apply(ctx, at, w.Walk(ctx, f), [ fx ])
         | k, [ f; x ] when k = core + "op_PipeLeft" ->
             let ff = w.Walk(ctx, f)
-            w.Apply(ctx, at, ff, [ w.Walk(ctx, x) ])
+            w.Apply(ctx, at, ff, [ w.Tainted(ctx, x) ])
         | k, _ when k = core + "Ignore" ->
             for a in args do
                 w.Walk(ctx, a) |> ignore
@@ -715,10 +929,14 @@ type private Walker(model: ApiModel, file: string) =
             Refs []
         | _ ->
             // An FSharp.Core call given a project type, obj, an interface or a type parameter may run project code
-            // (equality, hashing, ToString, operators).
-            let types = attempt [] (fun () -> e.Type :: [ for a in args -> a.Type ])
+            // (equality, hashing, ToString, operators); given an array or a ref cell, it reads state the walk does not
+            // follow. When the types cannot be read, the call is opaque.
+            let plain =
+                attempt false (fun () ->
+                    e.Type :: [ for a in Option.toList obj @ args -> a.Type ] @ typeArgs
+                    |> List.forall (fun t -> not (mentionsOr true mayRunCodeOrHoldState true t)))
 
-            if (typeArgs @ types) |> List.exists (mentions mayBeProjectObject true) then
+            if not plain then
                 callsOpaque ()
 
             w.EscapeArgs(ctx, at, Option.toList obj @ args)
@@ -755,18 +973,22 @@ type private Walker(model: ApiModel, file: string) =
                     None
                 | f ->
                     let refs = w.RefsOf(ctx, f) |> List.distinct
-                    // A function value passed on (a Param of the caller): the callee may run it anywhere.
+                    // A function value passed on (a Param of the caller): the callee may run it anywhere. When the
+                    // declared type cannot be read, the node escapes.
                     let isFunction = attempt true (fun () -> (stripAbbrev a.Type).IsFunctionType)
-                    let typed = declaredType |> Option.exists mentionsRanvier && not isFunction
+
+                    let typed =
+                        declaredType |> Option.exists (mentionsOr false isRanvierEntity false) && not isFunction
 
                     match refs with
                     | [] -> None
-                    | [ r ] ->
+                    | [ r ] when not (isChosen ctx refs) ->
                         if stores || not typed then
                             w.EscapeRefs(ctx, at, refs)
 
                         Some r
                     | _ ->
+                        // Which node the callee gets was decided in this run, by data the Call cannot carry.
                         w.EscapeRefs(ctx, at, refs)
                         Some(Unknown "an argument that may be one of several nodes"))
 
@@ -825,8 +1047,10 @@ type private Walker(model: ApiModel, file: string) =
 
                 match w.Walk(ctx, f) with
                 | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
-                    // f runs now, in the caller's frames, on the target's current value.
+                    // f runs now, in the caller's frames, on the target's current value: WriteTo counts the target
+                    // among the value's reads.
                     let p, body = (lambdaParts lambda).Value
+                    let env = env.SetItem(p, LFlow(Refs [], untainted ctx))
                     w.WriteTo({ ctx with Env = env }, at, target, body, Some p)
                 | other ->
                     callsOpaque ()
@@ -938,10 +1162,23 @@ type private Walker(model: ApiModel, file: string) =
         // A node written as a value is kept in the target.
         w.Escape(ctx, at, result)
 
+        // Signal.update's argument is the target's current value.
+        let reads = List.rev scope.Reads @ (if own.IsSome then targets else []) |> List.distinct
+
+        // A value that may be a new reference on each run, or a float (NaN over NaN wakes the readers), may never
+        // settle whatever it reads.
+        let unsettled =
+            attempt true (fun () ->
+                match fullNameOf valueExpr.Type with
+                | Some name when byValue.Contains name -> false
+                | _ when (stripAbbrev valueExpr.Type).TypeDefinition.IsEnum -> false
+                | Some("System.Double" | "System.Single") -> true
+                | _ -> fresh ctx [] valueExpr)
+
         let value =
             match targets with
             | [ t ] when not t.IsUnknown && w.AlwaysDiffers(ctx, t, valueExpr, own) -> AlwaysDiffers
-            | _ -> Computed(List.distinct (List.rev scope.Reads), scope.Opaque)
+            | _ -> Computed(reads, scope.Opaque || unsettled)
 
         w.Writes(ctx, at, targets, value)
 
@@ -954,8 +1191,8 @@ type private Walker(model: ApiModel, file: string) =
             | Coerce(_, y) -> refsOf y
             | Value v ->
                 match ctx.Env.TryGetValue v with
-                | true, LBound k -> [ Bound k ]
-                | true, LFlow(Refs rs) -> rs
+                | true, (LBound(k, _) | LMutable k) -> [ Bound k ]
+                | true, LFlow(Refs rs, _) -> rs
                 | true, _ -> []
                 | _ -> if moduleValue v then [ Bound(keyOf file v) ] else []
             | Call(None, m, _, _, []) when moduleValue m -> [ Bound(keyOf file m) ]
@@ -964,12 +1201,7 @@ type private Walker(model: ApiModel, file: string) =
         let isOwn (x: FSharpExpr) =
             match strip x with
             | Value v -> own |> Option.exists (fun o -> o.Equals v)
-            | Call(Some o, m, _, _, _) ->
-                (match ApiModel.roleOf model m with
-                 | Some(ReadsTracked | ReadsUntracked) ->
-                     List.contains (attempt "" (fun () -> m.CompiledName)) [ "get_Value"; "get_Peek"; "Peek" ]
-                 | _ -> false)
-                && refsOf o = [ target ]
+            | Call(Some o, m, _, _, _) -> isValueRead m && refsOf o = [ target ]
             | _ -> false
 
         attempt false (fun () ->
@@ -1001,7 +1233,13 @@ type private Walker(model: ApiModel, file: string) =
             |> List.fold
                 (fun (env: Env) (i, p) ->
                     if attempt true (fun () -> canBeNode p.FullType || (stripAbbrev p.FullType).IsFunctionType) then
-                        env.SetItem(p, LFlow(Refs [ Param(key, i) ]))
+                        let entry: Taint =
+                            { Reads = []
+                              Opaque = false
+                              Fresh = false
+                              Run = None }
+
+                        env.SetItem(p, LFlow(Refs [ Param(key, i) ], entry))
                     else
                         env)
                 noLocals
