@@ -52,3 +52,38 @@ let classify (n: int) = // @classify
     match n with
     | Big -> 1
     | Small -> 0
+
+let apply (s: Signal<int>) (p: Signal<int> * int) = s.Value <- snd p * 2 // @viaTupleParam
+
+let applyLet (s: Signal<int>) (p: Signal<int> * int) =
+    let _, n = p
+    s.Value <- n // @viaTupleLet
+
+let applyObj (s: Signal<int>) (o: obj) = s.Value <- unbox o // @viaObjParam
+
+let applyOption (s: Signal<int>) (p: (Signal<int> * int) option) =
+    match p with
+    | Some(_, n) -> s.Value <- n // @viaOptionParam
+    | None -> ()
+
+let keep (s: Signal<int>) = s
+
+let viaNested () =
+    let outer = createSignal (createSignal 0)
+    Signal.update outer (fun v -> keep v) // @viaNested
+
+let viaTwoCases () =
+    let c = createSignal 0 // @twoCasesC
+    createEffect (fun () ->
+        match c.Value with
+        | 0 -> ()
+        | n -> c.Value <- n * 3) // @viaTwoCases
+
+let viaTree () =
+    let c = createSignal 0 // @treeC
+    let flag = createSignal false
+    createEffect (fun () ->
+        match Some c.Value with
+        | Some n when flag.Value -> c.Value <- n * 3 // @viaTree
+        | Some n -> ignore n
+        | None -> ())

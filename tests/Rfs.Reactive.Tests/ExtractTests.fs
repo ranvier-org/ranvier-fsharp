@@ -283,6 +283,50 @@ let tests =
               let reads, _ = computedOn "Values.fs" "viaMatch"
               Expect.exists reads (isLocal "Values.fs" "matchC" "c") $"match c.Value with n: c is in %A{reads}"
 
+          testCase "a match with two cases carries its scrutinee's reads to the bound variable"
+          <| fun () ->
+              let reads, opaque = computedOn "Values.fs" "viaTwoCases"
+
+              Expect.isTrue
+                  (opaque || reads |> List.exists (isLocal "Values.fs" "twoCasesC" "c"))
+                  $"match c.Value with 0 -> () | n -> ...: c is in %A{reads}, opaque = {opaque}"
+
+          testCase "a decision tree's target variable carries its success arguments' reads"
+          <| fun () ->
+              // match Some c.Value with Some n when ... : n reaches the target only through DecisionTreeSuccess.
+              let reads, opaque = computedOn "Values.fs" "viaTree"
+
+              Expect.isTrue
+                  (opaque || reads |> List.exists (isLocal "Values.fs" "treeC" "c"))
+                  $"Some n -> c.Value <- n * 3: c is in %A{reads}, opaque = {opaque}"
+
+          testCase "the non-node part of a parameter in a written value is unknown"
+          <| fun () ->
+              for marker in [ "viaTupleParam"; "viaTupleLet"; "viaObjParam"; "viaOptionParam" ] do
+                  let reads, opaque = computedOn "Values.fs" marker
+
+                  Expect.isTrue
+                      (opaque || reads |> List.exists (fun r -> r.IsUnknown))
+                      $"@{marker} depends on the caller's argument: %A{reads}, opaque = {opaque}"
+
+          testCase "Signal.update's argument may hold a node"
+          <| fun () ->
+              let fragment = fragmentAt "Values.fs" "viaNested"
+
+              let args =
+                  fragment.Events
+                  |> List.choose (fun e ->
+                      match e with
+                      | Call(Global callee, args, at, _, _) when
+                          callee.StartsWith "M:Values.keep" && onLine "Values.fs" "viaNested" at
+                          ->
+                          Some args
+                      | _ -> None)
+
+              match args with
+              | [ [ Some(Unknown _) ] ] -> ()
+              | _ -> failtestf "keep v passes an unknown node, found %A in %A" args fragment.Events
+
           testCase "Signal.update's value reads its target"
           <| fun () ->
               let reads, _ = computedOn "Values.fs" "viaUpdate"

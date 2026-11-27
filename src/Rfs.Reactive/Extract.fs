@@ -1050,7 +1050,14 @@ type private Walker(model: ApiModel, file: string) =
                     // f runs now, in the caller's frames, on the target's current value: WriteTo counts the target
                     // among the value's reads.
                     let p, body = (lambdaParts lambda).Value
-                    let env = env.SetItem(p, LFlow(Refs [], untainted ctx))
+                    // The type rule, as BindLocal applies it: in a signal that holds a node, p is an unknown node.
+                    let current =
+                        if attempt true (fun () -> canBeNode p.FullType) then
+                            Refs [ Unknown("the value " + attempt "" (fun () -> p.DisplayName)) ]
+                        else
+                            Refs []
+
+                    let env = env.SetItem(p, LFlow(current, untainted ctx))
                     w.WriteTo({ ctx with Env = env }, at, target, body, Some p)
                 | other ->
                     callsOpaque ()
@@ -1226,16 +1233,23 @@ type private Walker(model: ApiModel, file: string) =
         let ps = List.concat curried
         let isFunction = not ps.IsEmpty || attempt false (fun () -> v.IsMember)
 
-        // A function-typed parameter flows too: applying, storing or passing it on is an Escape of it.
+        // A function-typed parameter flows too: applying, storing or passing it on is an Escape of it. A parameter
+        // whose type is not itself a Ranvier entity (a tuple, an option, obj, an interface, a type parameter) may carry
+        // non-node data from the caller, so its taint is opaque: a value computed from it is not proven settled.
         let env =
             ps
             |> List.indexed
             |> List.fold
                 (fun (env: Env) (i, p) ->
                     if attempt true (fun () -> canBeNode p.FullType || (stripAbbrev p.FullType).IsFunctionType) then
+                        let isNodeType =
+                            attempt false (fun () ->
+                                let t = stripAbbrev p.FullType
+                                t.HasTypeDefinition && isRanvierEntity t.TypeDefinition)
+
                         let entry: Taint =
                             { Reads = []
-                              Opaque = false
+                              Opaque = not isNodeType
                               Fresh = false
                               Run = None }
 
