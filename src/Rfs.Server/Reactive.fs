@@ -763,8 +763,8 @@ type internal ReactiveService
             dropRead key current.Reading
 
     /// Once no file has been offered for quietFor, runs the queued jobs one at a time until the queue is empty, then
-    /// joins each project whose fragments changed: a run of edits is extracted and joined once, after it, and the
-    /// analysis's reads of a file never meet the requests that follow its edits
+    /// joins each project whose fragments changed: a run of edits is extracted and joined once, after it, and while
+    /// edits keep coming the analysis's reads of a file do not meet the requests that follow them
     let drain () : Task =
         task {
             try
