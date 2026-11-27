@@ -264,6 +264,29 @@ let tests =
                   Expect.contains (ThreadNames.current ()) workerName "the worker is named rfs-reactive"
           }
 
+          testTask "a graph's consumer runs on the reactive worker" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              let threads = Collections.Concurrent.ConcurrentQueue<string>()
+
+              let service =
+                  new ReactiveService(
+                      s.Server.Host,
+                      s.Server.Workspace,
+                      s.Server.Documents,
+                      fun _ _ -> threads.Enqueue Threading.Thread.CurrentThread.Name
+                  )
+
+              try
+                  do! s.Server.Host.Read(fun () -> service.QueueAll())
+                  do! idle service
+              finally
+                  service.Dispose()
+
+              Expect.isNonEmpty threads "a graph was built"
+              Expect.all threads (fun name -> name = workerName) "the hazards and the lens titles are read off the graph thread, below normal"
+          }
+
           testTask "a project without Ranvier gets no fragments" {
               let! s = startSessionWith depsDir [ depsProject ] true enable |> within
               use _ = disposing s

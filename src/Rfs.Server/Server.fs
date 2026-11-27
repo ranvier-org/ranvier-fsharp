@@ -140,23 +140,24 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         if canRefreshLenses && Volatile.Read &disposed = 0 then
             askForLenses ()
 
-    let refreshLenses () =
-        match Volatile.Read &reactive with
-        | Some service ->
-            let titles =
-                set
-                    [ for d in documents.All do
-                          match workspace.OwnersOf d.Path with
-                          | graph :: _ ->
-                              for line, title in CodeLens.ranvierTitles service graph d.Path -> d.Path.ToUpperInvariant(), line, title
-                          | [] -> () ]
+    /// The (path, line, title) of every Ranvier lens of the open documents, from each project's last graph. Any thread:
+    /// the reactive worker computes them.
+    let lensTitlesOf (service: ReactiveService) : Set<string * int * string> =
+        set
+            [ for d in documents.All do
+                  match workspace.OwnersOf d.Path with
+                  | graph :: _ ->
+                      for line, title in CodeLens.ranvierTitles service graph d.Path -> d.Path.ToUpperInvariant(), line, title
+                  | [] -> () ]
 
-            if titles <> lensTitles then
-                lensTitles <- titles
+    /// Graph thread: asks the client for its lenses again when the open documents' Ranvier lenses are not the ones it
+    /// last saw
+    let refreshLenses (titles: Set<string * int * string>) =
+        if titles <> lensTitles then
+            lensTitles <- titles
 
-                if canRefreshLenses then
-                    askForLenses ()
-        | None -> lensTitles <- Set.empty
+            if canRefreshLenses then
+                askForLenses ()
 
     /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
     let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
@@ -177,20 +178,21 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
         publisher.SetRanvierDiagnosticsNow merged
 
-    /// Off the graph thread, after a project's graph is rebuilt: the consumers of it
+    /// On the reactive worker, after a project's graph is rebuilt: its hazards and the open documents' lens titles are
+    /// computed here, and only the results go to the graph thread
     let onGraph (owner: ReactiveService ref) (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
-        // The hazards are read here, off the graph thread
         let hazards = RanvierDiagnostics.ofGraph built
+        let titles = lensTitlesOf owner.Value
 
         try
             host.Post(fun () ->
-                // The check and the write are one step on the graph thread, where the withdrawal also runs: once the
+                // The check and the writes are one step on the graph thread, where the withdrawal also runs: once the
                 // service that built this graph is no longer the current one, nothing it built is published
                 match Volatile.Read &reactive with
-                | Some current when obj.ReferenceEquals(current, owner.Value) -> publishHazards graph hazards
+                | Some current when obj.ReferenceEquals(current, owner.Value) ->
+                    publishHazards graph hazards
+                    refreshLenses titles
                 | _ -> ())
-
-            host.Post refreshLenses
         with :? ObjectDisposedException ->
             ()
 

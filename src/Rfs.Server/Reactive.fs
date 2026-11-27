@@ -380,7 +380,7 @@ type private Attachment =
 /// <summary>
 /// The Ranvier analysis (spec §6.4), which exists only while <c>FSharpConfig.RanvierAnalysis</c> is on. It extracts the
 /// fragments of each settled file of the projects that reference Ranvier, joins each project's into a graph and gives
-/// it to <c>onGraph</c>.
+/// it to <c>onGraph</c>, on the worker.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -680,6 +680,12 @@ type internal ReactiveService
             ValueSome(struct (fragments, attachment.GeneratedFriends.Value || entries |> List.exists _.Friends))
         | _ -> ValueNone
 
+    let quietly (ex: exn) =
+        match ex with
+        | :? OperationCanceledException
+        | :? ObjectDisposedException -> true
+        | _ -> isDisposed ()
+
     let join (graph: ProjectGraph) (fragments: Fragment list) (friends: bool) =
         let built = worker.Run(fun () -> Join.buildWith friends fragments)
 
@@ -692,11 +698,13 @@ type internal ReactiveService
 
                 stored)
 
+        // What reads the graph is analysis work too: on the worker, never on the graph thread
         if stored then
             try
-                onGraph graph built
+                worker.Run(fun () -> onGraph graph built)
             with ex ->
-                log "a consumer of the project graph failed" ex
+                if not (quietly ex) then
+                    log "a consumer of the project graph failed" ex
 
     /// Under gate: the next job, or null once the queue is empty, which ends the drain
     let rec take () : RunningJob =
@@ -731,12 +739,6 @@ type internal ReactiveService
             dropRead key current.Reading
 
         toJoin key.Graph
-
-    let quietly (ex: exn) =
-        match ex with
-        | :? OperationCanceledException
-        | :? ObjectDisposedException -> true
-        | _ -> isDisposed ()
 
     /// Runs the queued jobs one at a time until the queue is empty
     let drain () : Task =
