@@ -19,6 +19,8 @@ let private appProject = Path.Combine(appDir, "ReactiveApp.fsproj")
 let private basics = Path.Combine(appDir, "Basics.fs")
 let private hazards = Path.Combine(appDir, "Hazards.fs")
 let private unknowns = Path.Combine(appDir, "Unknowns.fs")
+let private counter = Path.Combine(appDir, "Counter.fs")
+let private display = Path.Combine(appDir, "Display.fs")
 let private friendsDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveFriends")
 let private friends = Path.Combine(friendsDir, "Friends.fs")
 
@@ -291,6 +293,91 @@ let tests =
               match reactive.GraphOf graph with
               | ValueSome after -> Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph once the error is gone"
               | ValueNone -> failtest "the graph stays"
+          }
+
+          testTask "a file with no fragments leaves the graph incomplete until it has them" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              // Display.fs, the only reader of Counter.count, has a type error when the option goes on
+              do! openAll s [ counter; display ]
+              do! eventually "Display.fs published" (fun () -> hasVersion s display 0)
+              do! s.Lsp.DidChange(display, 1, append s display "\nlet broken : int = \"x\"\n")
+
+              do!
+                  eventually "the error published" (fun () ->
+                      publishesOf s display |> Array.exists (fun (_, v, list) -> v = Some 1 && not list.IsEmpty))
+
+              enable s.Server
+              let reactive = serviceOf s
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! s.Server.Host.Read ignore
+              do! s.Server.Publisher.Flushed()
+              let bump = markerLine s counter "@bump"
+
+              Expect.isFalse
+                  (ranvierOf s counter |> List.exists (fun d -> d.Code = "RVR003" && d.Range.Start.Line = bump))
+                  "no dead write: count's reader is in the file the graph lacks"
+
+              let! lens = lensAt s counter "ranvierWrite" "@bump"
+              let! resolved = resolveLens s lens
+              Expect.stringEnds (text [ "command"; "title" ] resolved) " + unknown" "the write lens says the graph may miss readers"
+
+              // Mended, Display.fs is extracted, and the write lens names its effect
+              do! s.Lsp.DidChange(display, 2, replace s display "let broken : int = \"x\"" "let mended : int = 1")
+
+              do!
+                  eventually "the fix published" (fun () ->
+                      publishesOf s display
+                      |> Array.exists (fun (_, v, list) -> v = Some 2 && list |> List.forall (fun d -> d.Source = "Ranvier")))
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let! lens = lensAt s counter "ranvierWrite" "@bump"
+              let! resolved = resolveLens s lens
+              let title = text [ "command"; "title" ] resolved
+              Expect.equal title "may run 1 effect · now" "the write lens, from main"
+              let locations = (below [ "command"; "arguments" ] resolved).AsArray().[2].AsArray()
+
+              Expect.equal
+                  [ for l in locations -> num [ "range"; "start"; "line" ] l ]
+                  [ markerLine s display "@display" ]
+                  "the effect in Display.fs"
+          }
+
+          testTask "a closed file not settled when the option goes on is extracted once it settles" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              let graph = graphOf s
+              // Display.fs's next check waits at the gate: it is not settled when the option goes on
+              let gate = new Threading.ManualResetEventSlim(false)
+
+              graph.OnScopedCheck(fun path ->
+                  if path.EndsWith "Display.fs" then
+                      gate.Wait(TimeSpan.FromSeconds 60.) |> ignore)
+
+              try
+                  do! openAll s [ counter ]
+                  do! eventually "Counter.fs published" (fun () -> hasVersion s counter 0)
+                  // A new declaration in Counter.fs changes what Display.fs is checked against
+                  do! s.Lsp.DidChange(counter, 1, append s counter "\nlet internal extraCount = 1\n")
+                  do! eventually "the edit published" (fun () -> hasVersion s counter 1)
+                  enable s.Server
+                  let reactive = serviceOf s
+                  do! s.Server.Publisher.Barrier()
+                  do! idle reactive
+
+                  match reactive.GraphOf graph with
+                  | ValueSome g -> Expect.isFalse g.Complete "without Display.fs the graph is incomplete"
+                  | ValueNone -> ()
+              finally
+                  gate.Set()
+
+              do!
+                  eventually "a complete graph, once Display.fs settles" (fun () ->
+                      match (serviceOf s).GraphOf graph with
+                      | ValueSome g -> g.Complete
+                      | ValueNone -> false)
           }
 
           testTask "an edit above a unit moves its fragment without walking it" {

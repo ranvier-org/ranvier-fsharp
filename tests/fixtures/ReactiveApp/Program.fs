@@ -7,4 +7,5 @@ let main _ =
     Hazards.batched ()
     Hazards.asyncWrites ()
     Hazards.lateEffect ()
+    Counter.bump ()
     0

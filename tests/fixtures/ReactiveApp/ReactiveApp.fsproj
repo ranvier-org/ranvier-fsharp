@@ -8,6 +8,8 @@
     <Compile Include="Unknowns.fs" />
     <Compile Include="Calls.fs" />
     <Compile Include="Hazards.fs" />
+    <Compile Include="Counter.fs" />
+    <Compile Include="Display.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

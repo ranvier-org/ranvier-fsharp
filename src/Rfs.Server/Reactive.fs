@@ -302,6 +302,15 @@ module private ReactivePlan =
                         |> Seq.filter (fun su -> inFile path su.Range)
                         |> Seq.toArray }
 
+    /// What the join is given for an implementation file of the project with no entry: nothing of it is known (its first
+    /// extraction found an error, it has not settled, it was never offered), so no graph with it is Complete
+    let missing (path: string) : Fragment =
+        { File = path
+          StartLine = 1
+          Events = []
+          Defines = []
+          Opaque = true }
+
     /// The unit's last entry moved to its first line, while its text and the file's envStamp are the same
     let reuse (previous: FileEntry voption) (stamp: string) (u: PlannedUnit) : UnitEntry voption =
         match previous, u.Declaration with
@@ -367,7 +376,9 @@ type private Attachment =
 /// <para>
 /// Files are offered, through <c>GraphTurn.afterPump</c> so compiler diagnostics go first, when an open file's result
 /// settles at a new result and on each analysed graph's <c>Checked</c> events; by its whole-check hook; and by
-/// <c>QueueAll</c> and <c>Loaded</c>. An offer names the result it is for (<c>FileView.Identity</c>). The queue holds one
+/// <c>QueueAll</c> and <c>Loaded</c>, which offer a file they find unsettled once it settles. An offer names the result
+/// it is for (<c>FileView.Identity</c>). A project's graph is Complete only while every implementation file has an
+/// entry. The queue holds one
 /// job per file, and jobs run one at a time on the pool. A newer result cancels the running job of its file; an offer of
 /// the result that job reads, or that a job reads before it ends, is done by it. A job reads the file with
 /// <c>ProjectGraph.ReadFile</c> once to plan its units, once for the file's symbol uses before its first walk, then once
@@ -625,7 +636,9 @@ type internal ReactiveService
             queue.Enqueue key
 
     /// Under gate: the project's fragments, and whether the assembly gives its internals to friends, when some were
-    /// stored since its last join and no job of it is queued
+    /// stored since its last join and no job of it is queued. An implementation file with no entry gives an Opaque
+    /// fragment, so the graph is not Complete while the analysis lacks a file (a file whose units are all skipped has
+    /// an entry and no fragment).
     let toJoin (graph: ProjectGraph) : struct (Fragment list * bool) voption =
         match attached.TryGetValue graph with
         | true, attachment when
@@ -635,17 +648,23 @@ type internal ReactiveService
             ->
             unjoined.Remove graph |> ignore
 
-            let entries =
+            let byPath =
                 match files.TryGetValue graph with
-                | true, byPath -> List.ofSeq byPath.Values
-                | _ -> []
+                | true, byPath -> byPath
+                | _ -> Dictionary<string, FileEntry>()
+
+            let entries = List.ofSeq byPath.Values
 
             let fragments =
                 [ for f in entries do
                       for u in f.Units do
                           match u.Fragment with
                           | Some fragment -> yield fragment
-                          | None -> () ]
+                          | None -> ()
+
+                  for path in graph.Spec.SourceFiles do
+                      if not (ReactivePlan.isSignature path) && not (byPath.ContainsKey path) then
+                          yield ReactivePlan.missing path ]
                 |> List.sortBy (fun f -> f.File, f.StartLine)
 
             ValueSome(struct (fragments, attachment.GeneratedFriends.Value || entries |> List.exists _.Friends))
@@ -880,14 +899,36 @@ type internal ReactiveService
 
             kept
 
-    /// Graph thread: attaches the graph if it is analysed and offers each of its files whose result is settled
+    /// Offers the file once its result settles. The read that found it unsettled asked for that result already, and the
+    /// wait reads the same, so it asks for no other check. It ends with the service, or once the graph is gone.
+    let offerWhenSettled (graph: ProjectGraph) (path: string) =
+        let settled () =
+            if isDisposed () || not (workspace.Projects |> Seq.exists (fun g -> obj.ReferenceEquals(g, graph))) then
+                ValueSome false
+            else
+                graph.TrySettledDiagnostics path |> ValueOption.map (fun _ -> true)
+
+        task {
+            try
+                let! settled = host.WhenSettled(settled, lifetime.Token, true)
+
+                if settled then
+                    host.Post(fun () -> offer graph path (identityOf graph path))
+            with _ ->
+                // Cancelled with the service, the host disposed, or the file's check failed: nothing to offer
+                ()
+        }
+        |> ignore
+
+    /// Graph thread: attaches the graph if it is analysed and offers each of its files whose result is settled; one
+    /// that is not is offered when it settles, so the graph does not stay without it
     let queueGraph (graph: ProjectGraph) =
         if attach graph then
             for path in workspace.FilesOf graph do
                 if not (ReactivePlan.isSignature path) then
                     match (try graph.TrySettledDiagnostics path with _ -> ValueNone) with
                     | ValueSome _ -> offer graph path (identityOf graph path)
-                    | ValueNone -> ()
+                    | ValueNone -> offerWhenSettled graph path
 
     /// Graph thread. Queues every file of every analysed project that TrySettledDiagnostics finds settled.
     member _.QueueAll() : unit =
