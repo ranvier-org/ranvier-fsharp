@@ -120,6 +120,24 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
     /// Graph thread: asks the client for its lenses again when the Ranvier lenses of the open documents are not the ones
     /// it last saw
+    let askForLenses () =
+        async {
+            try
+                do! (client :> ILspClient).WorkspaceCodeLensRefresh() |> Async.Ignore
+            with ex ->
+                // A closing connection is the end of the session, not a fault
+                if not (ex.GetBaseException() :? StreamJsonRpc.ConnectionLostException) then
+                    eprintfn "[ranvierautocomplete] workspace/codeLens/refresh failed: %O" ex
+        }
+        |> Async.Start
+
+    /// Graph thread: the analysis was switched off, so its lenses are gone: the next set is compared from empty
+    let withdrawLenses () =
+        lensTitles <- Set.empty
+
+        if canRefreshLenses && Volatile.Read &disposed = 0 then
+            askForLenses ()
+
     let refreshLenses () =
         match Volatile.Read &reactive with
         | Some service ->
@@ -135,15 +153,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 lensTitles <- titles
 
                 if canRefreshLenses then
-                    async {
-                        try
-                            do! (client :> ILspClient).WorkspaceCodeLensRefresh() |> Async.Ignore
-                        with ex ->
-                            // A closing connection is the end of the session, not a fault
-                            if not (ex.GetBaseException() :? StreamJsonRpc.ConnectionLostException) then
-                                eprintfn "[ranvierautocomplete] workspace/codeLens/refresh failed: %O" ex
-                    }
-                    |> Async.Start
+                    askForLenses ()
         | None -> lensTitles <- Set.empty
 
     /// Off the graph thread, after a project's graph is rebuilt: the consumers of it
@@ -167,6 +177,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         | Some service when not on ->
             Volatile.Write(&reactive, None)
             service.Dispose()
+
+            // After the disposal, on the graph thread, where the sent set lives
+            try
+                host.Post withdrawLenses
+            with :? ObjectDisposedException ->
+                ()
         | _ -> ()
 
     let updateConfig (token: JToken) =

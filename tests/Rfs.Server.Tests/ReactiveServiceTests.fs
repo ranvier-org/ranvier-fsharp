@@ -658,4 +658,28 @@ let tests =
               Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
               let! moved = lensAt s basics "ranvierWrite" "@write2"
               Expect.equal (num [ "data"; "line" ] moved) (before + 1) "the lens moved with it"
+          }
+
+          testTask "turning it off asks the client to refresh, and the lenses are gone" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! before = lensesOf s basics
+              Expect.isTrue (before |> List.exists (fun l -> (text [ "data"; "kind" ] l).StartsWith "ranvier")) "Ranvier lenses exist while on"
+              do! s.Server.Host.Read(fun () -> ())
+              do! Task.Delay 300
+
+              let refreshes () =
+                  s.Lsp.ServerRequests
+                  |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
+                  |> Array.length
+
+              let sent = refreshes ()
+              off s.Server
+              do! eventually "the client was asked to refresh after the off" (fun () -> refreshes () > sent)
+              let! after = lensesOf s basics
+              Expect.isNonEmpty after "the ordinary lenses stay"
+
+              for l in after do
+                  Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
           } ]
