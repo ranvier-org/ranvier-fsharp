@@ -1,0 +1,525 @@
+/// Joins the fragments of one project into its ReactiveGraph (spec §6.2): names resolve through Bind chains and
+/// parameters, and each function's call contexts come from a fixpoint over the project call graph.
+/// The join over-approximates. Readers holds every tracked edge from a node with neither Escapes nor UnknownReaders;
+/// from a node with either, an edge to a computation the graph cannot see may be missing. Whatever it cannot resolve
+/// is marked unknown (TargetUnknown, Escapes, UnknownReaders, UnknownContext, Complete), never dropped.
+module Rfs.Reactive.Join
+
+open System.Collections.Generic
+
+/// What a reference may denote.
+type private Values =
+    { Nodes: Set<Site>
+      /// Lambdas given to a function parameter (LambdaArg), when the parameter is a function.
+      Lambdas: Set<Site>
+      /// Something the graph cannot name.
+      Unknown: bool }
+
+let private noValues =
+    { Nodes = Set.empty
+      Lambdas = Set.empty
+      Unknown = false }
+
+let private unknownValues = { noValues with Unknown = true }
+
+let private union (a: Values) (b: Values) =
+    { Nodes = a.Nodes + b.Nodes
+      Lambdas = a.Lambdas + b.Lambdas
+      Unknown = a.Unknown || b.Unknown }
+
+/// The computation whose run some code is part of.
+type private Writer =
+    | NoWriter
+    | WrittenBy of Site
+    | WriterUnknown
+
+/// Where some code runs: how a write there flushes, the computation a tracked read there is recorded in (None when
+/// untracked), the computation whose run it is part of, and whether it happens on every run of that computation
+/// (or of the enclosing body, when there is none).
+type private Env =
+    { Context: Context
+      Tracker: Site option
+      Writer: Writer
+      Certainty: Certainty
+      /// Reached through code the graph cannot see: a tracked read here may be recorded in a computation it cannot
+      /// see.
+      Opaque: bool
+      /// The function whose body runs here and the values one call passed it, when the Env is that call's: its
+      /// parameters then denote that call's arguments (a summary applied per call), not every call's.
+      Scope: (SymbolKey * Values list) option }
+
+/// An Env being read from the innermost frame outwards: None is a part no frame has decided yet.
+type private Pending =
+    { Context: Context option
+      /// Some None: untracked.
+      Tracker: Site option option
+      Writer: Writer option
+      Certainty: Certainty
+      Opaque: bool }
+
+let private both (a: Certainty) (b: Certainty) = if a = Must && b = Must then Must else May
+
+/// Module initialisation.
+let private topLevel: Env =
+    { Env.Context = TopLevel
+      Tracker = None
+      Writer = NoWriter
+      Certainty = Must
+      Opaque = false
+      Scope = None }
+
+/// Callers the graph cannot see: a public function's, or those of a function no project code runs.
+let private outside: Env =
+    { Env.Context = UnknownContext
+      Tracker = None
+      Writer = WriterUnknown
+      Certainty = Must
+      Opaque = true
+      Scope = None }
+
+let private undecided: Pending =
+    { Pending.Context = None
+      Tracker = None
+      Writer = None
+      Certainty = Must
+      Opaque = false }
+
+/// The pending parts decided by the frames outside them, which e stands for.
+let private finish (p: Pending) (e: Env) : Env =
+    { Env.Context = defaultArg p.Context e.Context
+      Tracker = defaultArg p.Tracker e.Tracker
+      Writer = defaultArg p.Writer e.Writer
+      Certainty = both p.Certainty e.Certainty
+      // Opaque code outside an undecided tracker may run the read anywhere; a tracker decided inside it holds.
+      Opaque = p.Opaque || (p.Tracker.IsNone && e.Opaque)
+      Scope = e.Scope }
+
+let private add (d: Dictionary<'K, HashSet<'V>>) (key: 'K) (value: 'V) : bool =
+    match d.TryGetValue key with
+    | true, set -> set.Add value
+    | _ ->
+        d[key] <- HashSet [ value ]
+        true
+
+let private kindName (kind: NodeKind) =
+    match kind with
+    | Signal -> "signal"
+    | Memo -> "memo"
+    | Effect -> "effect"
+    | AsyncValue -> "async value"
+    | Boundary -> "boundary"
+    | Editable -> "editable"
+
+/// The state of the fixpoint over the project's call graph, and the queries the graph is read with.
+type private Project(fragments: Fragment list) =
+    let events = fragments |> List.collect (fun f -> f.Events)
+    let defs = Dictionary<SymbolKey, Definition>()
+    let binds = Dictionary<SymbolKey, ResizeArray<NodeRef>>()
+    /// The contexts each function's body runs in: one Env per way its callers run it.
+    let envs = Dictionary<SymbolKey, HashSet<Env>>()
+    let parameters = Dictionary<SymbolKey * int, Values>()
+    /// Where each lambda given to a function parameter may run: the Envs of the places that parameter escapes.
+    let runs = Dictionary<Site, HashSet<Env>>()
+    /// Functions whose callers the graph cannot see.
+    let opened = HashSet<SymbolKey>()
+
+    do
+        for fragment in fragments do
+            for d in fragment.Defines do
+                match defs.TryGetValue d.Key with
+                | true, known -> defs[d.Key] <- { known with Public = known.Public || d.Public }
+                | _ -> defs[d.Key] <- d
+
+            for e in fragment.Events do
+                match e with
+                | Bind(k, r) ->
+                    match binds.TryGetValue k with
+                    | true, rs -> rs.Add r
+                    | _ -> binds[k] <- ResizeArray [ r ]
+                | _ -> ()
+
+        for d in defs.Values do
+            if d.Public then
+                opened.Add d.Key |> ignore
+
+    member _.Events = events
+    member _.Definitions = defs
+    member _.Opened = opened
+    member _.HasEnvs(key: SymbolKey) = envs.ContainsKey key
+
+    member _.Parameter(f: SymbolKey, i: int) : Values =
+        match parameters.TryGetValue((f, i)) with
+        | true, v -> v
+        | _ -> noValues
+
+    /// What a reference may denote, through Bind chains and parameters, in code whose Env has this scope. A name with
+    /// no Bind is unknown, and so is a parameter of a function without a Definition.
+    member p.ResolveIn(scope: (SymbolKey * Values list) option, r: NodeRef) : Values =
+        // A name reached both in the call's scope and through a module value is followed in each.
+        let visited = HashSet<SymbolKey * bool>()
+
+        let rec go (scope: (SymbolKey * Values list) option) (r: NodeRef) =
+            match r with
+            | Node s -> { noValues with Nodes = Set.singleton s }
+            | Unknown _ -> unknownValues
+            | Param(f, _) when not (defs.ContainsKey f) -> unknownValues
+            | Param(f, i) ->
+                match scope with
+                | Some(g, passed) when g = f && i < passed.Length ->
+                    // Lambdas are not paired with their call: every lambda given to the parameter.
+                    union passed[i] { noValues with Lambdas = (p.Parameter(f, i)).Lambdas }
+                | _ -> p.Parameter(f, i)
+            | Bound k when not (visited.Add((k, scope.IsSome))) -> noValues
+            | Bound k ->
+                // A module value outlives the call: what any call stored in it.
+                let scope =
+                    match k with
+                    | Global _ -> None
+                    | Local _ -> scope
+
+                match binds.TryGetValue k with
+                | true, rs -> rs |> Seq.map (go scope) |> Seq.fold union noValues
+                | _ -> unknownValues
+
+        match r, go scope r with
+        // A name bound only through a cycle.
+        | Bound _, v when v = noValues -> unknownValues
+        | _, v -> v
+
+    /// What a reference may denote in any Env.
+    member p.Resolve(r: NodeRef) : Values = p.ResolveIn(None, r)
+
+    /// Every Env the code inside these frames may run in.
+    member _.EnvsOf(frames: Frame list) : Env list =
+        let rec go (p: Pending) (frames: Frame list) : Env list =
+            match frames with
+            | [] -> [ finish p outside ]
+            | Tracked(c, _) :: _ ->
+                [ finish
+                      p
+                      { Env.Context = InTracked c
+                        Tracker = Some c
+                        Writer = WrittenBy c
+                        Certainty = Must
+                        Opaque = false
+                        // The computation is one abstract node for every call of the function creating it.
+                        Scope = None } ]
+            | Untracked :: rest -> go { p with Tracker = Some(defaultArg p.Tracker None) } rest
+            | Batched :: rest -> go { p with Context = Some(defaultArg p.Context InBatch) } rest
+            | Loop :: rest -> go p rest
+            | Lambda l :: rest ->
+                // Code the graph cannot see runs the lambda, now or later, any number of times: now, a tracked read
+                // joins the enclosing computation (a may edge); later, any computation.
+                let p =
+                    { Pending.Context = Some(defaultArg p.Context UnknownContext)
+                      Tracker = p.Tracker
+                      Writer = Some(defaultArg p.Writer WriterUnknown)
+                      Certainty = May
+                      Opaque = p.Opaque || p.Tracker.IsNone }
+
+                // There its parameters are another function's, or another call's: names in it denote any call's values.
+                let elsewhere =
+                    match runs.TryGetValue l with
+                    | true, es -> [ for e in es -> finish p { e with Scope = None } ]
+                    | _ -> []
+
+                go p rest @ elsewhere
+            | Body g :: _ ->
+                match envs.TryGetValue g with
+                | true, es -> [ for e in es -> finish p e ]
+                | _ when defs.ContainsKey g -> []
+                | _ -> [ finish p outside ]
+            | ModuleInit :: _ -> [ finish p topLevel ]
+
+        go undecided frames |> List.distinct
+
+    /// One pass over the events with the current state. True when any context, parameter or run grew.
+    member p.Step() : bool =
+        let mutable changed = false
+
+        let addParameter (key: SymbolKey * int) (v: Values) =
+            let before = p.Parameter key
+            let after = union before v
+
+            if after <> before then
+                parameters[key] <- after
+                changed <- true
+
+        for e in events do
+            match e with
+            | Call(g, args, _, certainty, frames) when defs.ContainsKey g ->
+                for env in p.EnvsOf frames do
+                    let passed =
+                        [ for i in 0 .. max args.Length defs[g].Params - 1 ->
+                              match List.tryItem i args with
+                              | Some(Some r) -> p.ResolveIn(env.Scope, r)
+                              | Some None -> noValues
+                              // A call that passes fewer arguments than the function takes: the rest are unknown.
+                              | None -> unknownValues ]
+
+                    let called =
+                        { env with
+                            Certainty = both env.Certainty certainty
+                            Scope = Some(g, [ for v in passed -> { v with Lambdas = Set.empty } ]) }
+
+                    if add envs g called then
+                        changed <- true
+
+                    passed |> List.iteri (fun i v -> addParameter (g, i) v)
+            | LambdaArg(l, g, i, _) when defs.ContainsKey g ->
+                addParameter (g, i) { noValues with Lambdas = Set.singleton l }
+            | Escape(r, _, frames) ->
+                // A function parameter that escapes is applied or kept here: the lambdas given to it may run here.
+                let lambdas = (p.Resolve r).Lambdas
+
+                if not lambdas.IsEmpty then
+                    for env in p.EnvsOf frames do
+                        for l in lambdas do
+                            if add runs l env then
+                                changed <- true
+            | _ -> ()
+
+        for key in opened do
+            let passed = List.replicate defs[key].Params unknownValues
+
+            if add envs key { outside with Scope = Some(key, passed) } then
+                changed <- true
+
+            passed |> List.iteri (fun i v -> addParameter (key, i) v)
+
+        changed
+
+    member p.Fixpoint() =
+        while p.Step() do
+            ()
+
+let private framesOf (e: Event) =
+    match e with
+    | Create(_, _, _, fs)
+    | Read(_, _, _, fs)
+    | Write(_, _, _, _, _, fs)
+    | Call(_, _, _, _, fs)
+    | LambdaArg(_, _, _, fs)
+    | Escape(_, _, fs) -> fs
+    | Bind _ -> []
+
+/// Whether code in these frames may run more than once: in a loop or a lambda, or in a function whose body runs more
+/// than once. Such a function is opened (public, or without a call the graph sees), called more than once, or called
+/// from such code.
+let private runsMany (p: Project) : Frame list -> bool =
+    let calls =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | Call(g, _, _, _, frames) -> Some(g, frames)
+            | _ -> None)
+        |> List.groupBy fst
+        |> dict
+
+    let many = HashSet<SymbolKey>(p.Opened)
+
+    let inMany (frames: Frame list) =
+        frames
+        |> List.exists (fun f ->
+            match f with
+            | Loop
+            | Lambda _ -> true
+            | _ -> false)
+        || (match List.tryLast frames with
+            | Some(Body h) -> many.Contains h || not (p.Definitions.ContainsKey h)
+            | _ -> false)
+
+    let mutable changed = true
+
+    while changed do
+        changed <- false
+
+        for KeyValue(g, sites) in calls do
+            if not (many.Contains g)
+               && (sites.Length > 1 || sites |> List.exists (fun (_, frames) -> inMany frames)) then
+                many.Add g |> ignore
+                changed <- true
+
+    inMany
+
+/// The project graph of the fragments of one project.
+let build (fragments: Fragment list) : ReactiveGraph =
+    let p = Project fragments
+    p.Fixpoint()
+
+    let bodies =
+        p.Events
+        |> List.choose (fun e ->
+            match List.tryLast (framesOf e) with
+            | Some(Body g) when p.Definitions.ContainsKey g -> Some g
+            | _ -> None)
+        |> List.distinct
+
+    let called =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | Call(g, _, _, _, _) -> Some g
+            | _ -> None)
+        |> set
+
+    // A function no project code calls has callers the graph cannot see (a dispatch slot, a handler). Then one whose
+    // callers never run (only itself, say): unseen callers too.
+    for opener in [ (fun g -> not (called.Contains g)); (fun _ -> true) ] do
+        let silent = bodies |> List.filter (fun g -> not (p.HasEnvs g) && opener g)
+
+        if not silent.IsEmpty then
+            p.Opened.UnionWith silent
+            p.Fixpoint()
+
+    let framesMany = runsMany p
+    let creates = Dictionary<Site, NodeKind * bool * bool * int>()
+    let names = Dictionary<Site, string>()
+    let escapes = HashSet<Site>()
+    let unknownReaders = HashSet<Site>()
+    let edges = Dictionary<Site, Dictionary<Site, Certainty>>()
+
+    let addEdge (n: Site) (c: Site) (certainty: Certainty) =
+        let readers =
+            match edges.TryGetValue n with
+            | true, rs -> rs
+            | _ ->
+                let rs = Dictionary<Site, Certainty>()
+                edges[n] <- rs
+                rs
+
+        // An edge that is must on one path is must.
+        match readers.TryGetValue c with
+        | true, Must -> ()
+        | _ -> readers[c] <- certainty
+
+    let isPublic (k: SymbolKey) =
+        match p.Definitions.TryGetValue k with
+        | true, d -> d.Public
+        | _ -> false
+
+    let writes = Dictionary<Site, WriteInfo>()
+    let order = ResizeArray<Site>()
+
+    for e in p.Events do
+        match e with
+        | Create(site, kind, custom, frames) ->
+            let many' = framesMany frames
+
+            match creates.TryGetValue site with
+            | true, (k, c, m, n) -> creates[site] <- (k, c || custom, m || many', n + 1)
+            | _ -> creates[site] <- (kind, custom, many', 1)
+        | Bind(k, r) ->
+            match k, r with
+            | Global _, Node s when p.Definitions.ContainsKey k && not (names.ContainsKey s) ->
+                names[s] <- p.Definitions[k].Name
+            | _ -> ()
+
+            // A node bound to a public value is reachable from outside the assembly.
+            if isPublic k then
+                escapes.UnionWith (p.Resolve r).Nodes
+        | Escape(r, _, _) -> escapes.UnionWith (p.Resolve r).Nodes
+        | Call(g, args, _, _, _) when not (p.Definitions.ContainsKey g) ->
+            // A callee with no Definition (a skipped unit, or outside the fragments) is opaque.
+            for r in List.choose id args do
+                escapes.UnionWith (p.Resolve r).Nodes
+        | Read(target, _, certainty, frames) ->
+            for env in p.EnvsOf frames do
+                let v = p.ResolveIn(env.Scope, target)
+                // Several nodes, or one that may be another: each is read on some runs only.
+                let one = if v.Nodes.Count = 1 && not v.Unknown then Must else May
+
+                for n in v.Nodes do
+                    match env.Tracker with
+                    | Some c -> addEdge n c (both certainty (both env.Certainty one))
+                    | None -> ()
+
+                    if env.Opaque then
+                        unknownReaders.Add n |> ignore
+        | Write(target, at, certainty, value, block, frames) ->
+            let es = p.EnvsOf frames
+
+            let v =
+                es
+                |> List.map (fun e ->
+                    let v = p.ResolveIn(e.Scope, target)
+                    { v with Unknown = v.Unknown || v.Nodes.IsEmpty })
+                |> List.fold union noValues
+
+            // One known node in every Env; with several, each is written on some runs only.
+            let one = if v.Nodes.Count = 1 && not v.Unknown then Must else May
+
+            let writer =
+                let ws = es |> List.map (fun e -> e.Writer) |> List.distinct
+
+                let computations =
+                    ws
+                    |> List.choose (fun w ->
+                        match w with
+                        | WrittenBy c -> Some c
+                        | _ -> None)
+
+                match computations with
+                | [ c ] when not (List.contains WriterUnknown ws) -> Some c
+                | _ -> None
+
+            let info =
+                { At = at
+                  Targets = Set.toList v.Nodes
+                  TargetUnknown = v.Unknown || v.Nodes.IsEmpty
+                  Contexts = es |> List.map (fun e -> e.Context) |> List.distinct |> List.sort
+                  Certainty = es |> List.fold (fun c e -> both c e.Certainty) (both certainty one)
+                  Value = value
+                  Writer = writer
+                  Block = block }
+
+            match writes.TryGetValue at with
+            | true, known ->
+                // The same write walked more than once (a local function inlined at each call): one write that may
+                // run in any of their contexts.
+                let value =
+                    match known.Value, info.Value with
+                    | AlwaysDiffers, AlwaysDiffers -> AlwaysDiffers
+                    | Computed(a, x), Computed(b, y) -> Computed(List.distinct (a @ b), x || y)
+                    // Not the same in every walk: neither always differs nor is proven to settle.
+                    | Computed(r, _), AlwaysDiffers
+                    | AlwaysDiffers, Computed(r, _) -> Computed(r, true)
+
+                writes[at] <-
+                    { known with
+                        Targets = List.distinct (known.Targets @ info.Targets) |> List.sort
+                        TargetUnknown = known.TargetUnknown || info.TargetUnknown
+                        Contexts = List.distinct (known.Contexts @ info.Contexts) |> List.sort
+                        Certainty = both known.Certainty info.Certainty
+                        Value = value
+                        Writer = (if known.Writer = info.Writer then known.Writer else None) }
+            | _ ->
+                writes[at] <- info
+                order.Add at
+        | _ -> ()
+
+    let nodes = Dictionary<Site, NodeInfo>()
+    let readers = Dictionary<Site, (Site * Certainty) list>()
+
+    for KeyValue(site, (kind, custom, many', count)) in creates do
+        nodes[site] <-
+            { Kind = kind
+              Name =
+                match names.TryGetValue site with
+                | true, n -> n
+                | _ -> $"{kindName kind} at line {site.Line}"
+              // A site walked more than once runs more than once.
+              Many = many' || count > 1
+              Escapes = escapes.Contains site
+              UnknownReaders = unknownReaders.Contains site
+              CustomComparer = custom }
+
+        readers[site] <-
+            match edges.TryGetValue site with
+            | true, rs -> [ for KeyValue(c, certainty) in rs -> c, certainty ] |> List.sort
+            | _ -> []
+
+    { Nodes = nodes :> IReadOnlyDictionary<_, _>
+      Readers = readers :> IReadOnlyDictionary<_, _>
+      Writes = [ for at in order -> writes[at] ]
+      Complete = fragments |> List.forall (fun f -> not f.Opaque) }

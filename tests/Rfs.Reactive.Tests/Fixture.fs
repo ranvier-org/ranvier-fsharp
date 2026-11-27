@@ -8,6 +8,7 @@ open System.IO
 open FSharp.Compiler.Declarations
 open Rfs.Checker
 open Rfs.Projects
+open Rfs.Reactive
 
 let private repoRoot =
     let rec up (dir: DirectoryInfo) =
@@ -66,6 +67,51 @@ let checkResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCh
                      key, results[key].CheckResultsNotKept)
         )
         .Force()
+
+/// Runs f on a thread with the stack every caller of the extraction walk gives it.
+let onLargeStack (f: unit -> 'T) : 'T =
+    let mutable result = Unchecked.defaultof<'T>
+    let mutable error: exn = null
+
+    let t =
+        Threading.Thread(
+            (fun () ->
+                try
+                    result <- f ()
+                with e ->
+                    error <- e),
+            GraphHost.StackSize
+        )
+
+    t.Start()
+    t.Join()
+
+    if not (isNull error) then
+        raise (System.Exception("the walk failed", error))
+
+    result
+
+let private allFragments =
+    lazy
+        (let graph, results = load ()
+
+         [ for key in results.Keys |> Seq.sort do
+               // The fixture's own sources, not the SDK's generated files under obj.
+               let folder = Path.GetDirectoryName(Path.GetFullPath key)
+
+               if String.Equals(folder, Path.GetFullPath dir, StringComparison.OrdinalIgnoreCase) then
+                   let path, check = checkResults (Path.GetFileName key)
+
+                   match check.ImplementationFile with
+                   | Some impl ->
+                       let spans = graph.DeclarationLines(path, File.ReadAllText path)
+
+                       for start, leaves in Extract.units impl spans do
+                           yield onLargeStack (fun () -> Extract.extract ApiModel.core path start leaves)
+                   | None -> failwithf "%s has no implementation file" key ])
+
+/// The fragment of every unit of every fixture source file, none skipped, extracted once per run.
+let fragments () : Fragment list = allFragments.Force()
 
 /// The 1-based line that ends with "// @marker".
 let line (file: string) (marker: string) : int =

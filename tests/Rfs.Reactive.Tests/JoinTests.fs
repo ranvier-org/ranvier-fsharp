@@ -1,0 +1,226 @@
+module Rfs.Reactive.Tests.JoinTests
+
+open System.IO
+open Expecto
+open Rfs.Reactive
+
+/// The project graph of every unit of the fixture, joined once per run.
+let private graph = lazy (Join.build (Fixture.fragments ()))
+
+let private onLine (file: string) (marker: string) (s: Site) =
+    (Path.GetFileName s.File, s.Line) = Fixture.at file marker
+
+/// The node created on the marked line.
+let private nodeAt (file: string) (marker: string) : Site =
+    match graph.Force().Nodes.Keys |> Seq.filter (onLine file marker) |> List.ofSeq with
+    | [ s ] -> s
+    | found -> failtestf "expected one node on @%s, found %A" marker found
+
+let private infoAt (file: string) (marker: string) : NodeInfo = graph.Force().Nodes[nodeAt file marker]
+
+let private readersOf (file: string) (marker: string) : (Site * Certainty) list =
+    match graph.Force().Readers.TryGetValue(nodeAt file marker) with
+    | true, readers -> readers
+    | _ -> []
+
+/// The write on the marked line.
+let private writeAt (file: string) (marker: string) : WriteInfo =
+    match graph.Force().Writes |> List.filter (fun w -> onLine file marker w.At) with
+    | [ w ] -> w
+    | found -> failtestf "expected one write on @%s, found %A" marker found
+
+/// A site on a line of a made-up file, for fragments written by hand: shapes the fixture text does not have.
+let private line (n: int) : Site =
+    { File = "Synthetic.fs"
+      Line = n
+      Column = 0
+      EndLine = n
+      EndColumn = 1 }
+
+let private privateFn (name: string) (parameters: int) : Definition =
+    { Key = Global("M:Synthetic." + name)
+      Name = name
+      Params = parameters
+      Public = false
+      Site = line 0 }
+
+let private joined (defines: Definition list) (events: Event list) : ReactiveGraph =
+    Join.build
+        [ { File = "Synthetic.fs"
+            StartLine = 1
+            Events = events
+            Defines = defines
+            Opaque = false } ]
+
+/// A private module value s holding the signal created on line 1.
+let private signalOnLine1 =
+    [ Create(line 1, NodeKind.Signal, false, [ ModuleInit ])
+      Bind(Global "P:Synthetic.s", Node(line 1)) ]
+
+let private s = Bound(Global "P:Synthetic.s")
+
+[<Tests>]
+let tests =
+    testList
+        "Reactive.Join"
+        [ testCase "bound names resolve to their node"
+          <| fun () ->
+              let readers = readersOf "Basics.fs" "count"
+              Expect.contains readers (nodeAt "Basics.fs" "doubled", Must) "the memo doubled reads count on every run"
+
+          testCase "a read in a called function is an edge of the caller's body"
+          <| fun () ->
+              // reader's memo calls readIt total, and readIt reads its parameter.
+              let readers = readersOf "Calls.fs" "total"
+              Expect.contains readers (nodeAt "Calls.fs" "reader", Must) "total is read in reader's body through readIt"
+
+          testCase "a private function called from module init runs at top level"
+          <| fun () -> Expect.equal (writeAt "Calls.fs" "add").Contexts [ TopLevel ] "do add 1 is add's only call"
+
+          testCase "a public function has an unknown caller context"
+          <| fun () ->
+              let contexts = (writeAt "Basics.fs" "write1").Contexts
+              Expect.contains contexts UnknownContext "counter is public: code outside the project may call it"
+
+          testCase "a write in a tracked body names its writer"
+          <| fun () ->
+              let caller = nodeAt "Calls.fs" "caller"
+              let write = writeAt "Calls.fs" "bumpOther"
+              Expect.equal write.Writer (Some caller) "bumpOther runs inside caller's tracked body"
+              Expect.equal write.Contexts [ InTracked caller ] "caller is bumpOther's only call"
+
+          testCase "a node stored in a collection escapes"
+          <| fun () -> Expect.isTrue (infoAt "Calls.fs" "k").Escapes "bag.Add k gives k to code outside the project"
+
+          testCase "a public module-level node escapes"
+          <| fun () ->
+              Expect.isTrue (infoAt "Calls.fs" "shared").Escapes "shared is public"
+              Expect.isFalse (infoAt "Calls.fs" "total").Escapes "total is private, and readIt does not keep it"
+
+          testCase "a create call in a public function is many"
+          <| fun () ->
+              Expect.isTrue (infoAt "Basics.fs" "count").Many "every call of the public counter creates a count"
+              Expect.isFalse (infoAt "Calls.fs" "total").Many "a module-level create runs once"
+
+          testCase "a read in a lambda given to opaque code is a may edge of the enclosing computation"
+          <| fun () ->
+              // List.iter may run its lambda inside the effect's run, or keep it and run it anywhere.
+              let readers = readersOf "Calls.fs" "iterated"
+              Expect.contains readers (nodeAt "Calls.fs" "iterReader", May) "iterReader's run may read iterated"
+              let iterated = infoAt "Calls.fs" "iterated"
+              Expect.isTrue iterated.UnknownReaders "the lambda may also run where the graph cannot see"
+
+          testCase "a lambda given to a function may run where the function applies it"
+          <| fun () ->
+              // let private watch (g: unit -> unit) = createMemo (fun _ -> g ())   (line 2)
+              // do watch (fun () -> ignore s.Value)                                  (line 3)
+              let watch = privateFn "watch" 1
+              let memo = line 2
+
+              let g =
+                  joined
+                      [ watch ]
+                      (signalOnLine1
+                       @ [ Create(memo, NodeKind.Memo, false, [ Body watch.Key ])
+                           Escape(Param(watch.Key, 0), memo, [ Tracked(memo, true); Body watch.Key ])
+                           LambdaArg(line 3, watch.Key, 0, [ ModuleInit ])
+                           Read(s, line 3, May, [ Lambda(line 3); ModuleInit ])
+                           Call(watch.Key, [ None ], line 3, Must, [ ModuleInit ]) ])
+
+              Expect.contains g.Readers[line 1] (memo, May) "watch's memo runs the lambda, which reads s"
+              Expect.isTrue g.Nodes[line 1].UnknownReaders "watch may also keep the lambda and run it anywhere"
+
+          testCase "a parameter read is an edge from each call's argument to that call's computation"
+          <| fun () ->
+              // let private get (s: Signal<int>) = s.Value                          (line 5)
+              // let private m1 = createMemo (fun _ -> get s)                         (line 3)
+              // let private m2 = createMemo (fun _ -> get b), b on line 2           (line 4)
+              let get = privateFn "get" 1
+              let b = Global "P:Synthetic.b"
+
+              let memoCalling (memo: int) (arg: NodeRef) =
+                  [ Create(line memo, NodeKind.Memo, false, [ ModuleInit ])
+                    Call(get.Key, [ Some arg ], line memo, Must, [ Tracked(line memo, true); ModuleInit ]) ]
+
+              let g =
+                  joined
+                      [ get ]
+                      (signalOnLine1
+                       @ [ Create(line 2, NodeKind.Signal, false, [ ModuleInit ]); Bind(b, Node(line 2)) ]
+                       @ memoCalling 3 s
+                       @ memoCalling 4 (Bound b)
+                       @ [ Read(Param(get.Key, 0), line 5, Must, [ Body get.Key ]) ])
+
+              Expect.equal g.Readers[line 1] [ line 3, Must ] "m1 reads s through get on every run, and m2 never does"
+              Expect.equal g.Readers[line 2] [ line 4, Must ] "m2 reads b through get on every run, and m1 never does"
+
+          testCase "a module value a call stores into holds what any call stored"
+          <| fun () ->
+              // let mutable private current = s
+              // let private keep (n: Signal<int>) = ignore current.Value; current <- n   (line 5)
+              // m1 = createMemo (fun _ -> keep s) on line 3, m2 = createMemo (fun _ -> keep b) on line 4
+              let keep = privateFn "keep" 1
+              let current = Global "P:Synthetic.current"
+              let b = Global "P:Synthetic.b"
+
+              let memoCalling (memo: int) (arg: NodeRef) =
+                  [ Create(line memo, NodeKind.Memo, false, [ ModuleInit ])
+                    Call(keep.Key, [ Some arg ], line memo, Must, [ Tracked(line memo, true); ModuleInit ]) ]
+
+              let g =
+                  joined
+                      [ keep ]
+                      (signalOnLine1
+                       @ [ Create(line 2, NodeKind.Signal, false, [ ModuleInit ])
+                           Bind(b, Node(line 2))
+                           Bind(current, s) ]
+                       @ memoCalling 3 s
+                       @ memoCalling 4 (Bound b)
+                       @ [ Read(Bound current, line 5, Must, [ Body keep.Key ])
+                           Bind(current, Param(keep.Key, 0)) ])
+
+              Expect.contains g.Readers[line 2] (line 3, May) "m1's call may read the b m2's call stored"
+
+          testCase "a public function called in the project still has callers outside it"
+          <| fun () ->
+              // let bump () = s.Value <- 1, public, and do bump ()
+              let bump = { privateFn "bump" 1 with Public = true }
+
+              let g =
+                  joined
+                      [ bump ]
+                      (signalOnLine1
+                       @ [ Write(s, line 2, Must, Computed([], false), line 2, [ Body bump.Key ])
+                           Call(bump.Key, [ None ], line 3, Must, [ ModuleInit ]) ])
+
+              let contexts = g.Writes.Head.Contexts
+              Expect.equal contexts [ TopLevel; UnknownContext ] "module init calls bump, and so may any code"
+
+          testCase "a function no project code calls has callers the graph cannot see"
+          <| fun () ->
+              // let private onDispose () = s.Value <- 0, run only through an interface: no Call event.
+              let onDispose = privateFn "onDispose" 1
+
+              let g =
+                  joined
+                      [ onDispose ]
+                      (signalOnLine1 @ [ Write(s, line 2, Must, Computed([], false), line 2, [ Body onDispose.Key ]) ])
+
+              Expect.equal g.Writes.Head.Contexts [ UnknownContext ] "the write's context is unknown"
+              Expect.equal g.Writes.Head.Writer None "and so is its writer"
+
+          testCase "a node given to a function with no Definition escapes"
+          <| fun () ->
+              // A callee in a skipped unit or outside the fragments is opaque.
+              let keep = Call(Global "M:Elsewhere.keep", [ Some s ], line 2, Must, [ ModuleInit ])
+              let g = joined [] (signalOnLine1 @ [ keep ])
+
+              Expect.isTrue g.Nodes[line 1].Escapes "keep may read, write or keep s"
+
+          testCase "a create walked more than once is many"
+          <| fun () ->
+              // A local function inlined at two calls in make, which module init calls once.
+              let make = privateFn "make" 1
+              let create = Create(line 2, NodeKind.Signal, false, [ Body make.Key ])
+              let g = joined [ make ] [ create; create; Call(make.Key, [ None ], line 3, Must, [ ModuleInit ]) ]
+              Expect.isTrue g.Nodes[line 2].Many "the create runs on each inlined call" ]

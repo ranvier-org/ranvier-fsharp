@@ -1,5 +1,7 @@
 namespace Rfs.Reactive
 
+open System.Collections.Generic
+
 /// A source range: 1-based lines, 0-based columns, as FCS gives them. File is the full path.
 type Site =
     { File: string
@@ -161,3 +163,54 @@ module Fragment =
                 StartLine = newStartLine
                 Events = List.map event fragment.Events
                 Defines = List.map definition fragment.Defines }
+
+/// Where a write runs, which decides when the effects it wakes run (spec §6.2, call context).
+type Context =
+    /// Outside any batch and tracked body: the write flushes on its own.
+    | TopLevel
+    /// Inside batch: the flush waits for the batch to end.
+    | InBatch
+    /// Inside the tracked body of the computation at that site: the flush waits for the current update to end.
+    | InTracked of Site
+    /// Reached from code the graph cannot see: a public function's callers, or a lambda given to opaque code.
+    | UnknownContext
+
+/// One abstract node: a create call site.
+type NodeInfo =
+    { Kind: NodeKind
+      /// The module value it is created into, else its kind and line ("signal at line 6"): fragments carry no local
+      /// names.
+      Name: string
+      /// The call site may run more than once, so the node stands for many instances.
+      Many: bool
+      /// A reference to it reaches code the graph cannot see, which may read, write or keep it. Readers may lack an
+      /// edge from it: a read through opaque code or through an unknown reference is not an edge.
+      Escapes: bool
+      /// A tracked read of it may run in a computation the graph cannot see: in a lambda given to opaque code, or in
+      /// a function called from outside the project.
+      UnknownReaders: bool
+      CustomComparer: bool }
+
+type WriteInfo =
+    { At: Site
+      /// The nodes it may write; empty with TargetUnknown: an unknown target.
+      Targets: Site list
+      /// The target may be a node the graph cannot name.
+      TargetUnknown: bool
+      /// Every context the write may run in, through calls, sorted.
+      Contexts: Context list
+      /// Must when the write happens on every run of its enclosing body, in every context, to one known target.
+      Certainty: Certainty
+      Value: WrittenValue
+      /// The computation whose tracked body the write runs in, through calls too. None when there is none, or when
+      /// it may be more than one, or one the graph cannot see.
+      Writer: Site option
+      Block: Site }
+
+type ReactiveGraph =
+    { Nodes: IReadOnlyDictionary<Site, NodeInfo>
+      /// Tracked edges: node -> each computation that reads it, and the edge's certainty
+      Readers: IReadOnlyDictionary<Site, (Site * Certainty) list>
+      Writes: WriteInfo list
+      /// False when any fragment is Opaque.
+      Complete: bool }

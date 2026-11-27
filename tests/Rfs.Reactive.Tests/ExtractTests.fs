@@ -3,11 +3,9 @@ module Rfs.Reactive.Tests.ExtractTests
 open System
 open System.Collections.Concurrent
 open System.IO
-open System.Threading
 open Expecto
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Symbols
-open Rfs.Checker
 open Rfs.Reactive
 
 /// The fixture file's results key, its fresh check results and its declaration spans, once per file.
@@ -33,29 +31,6 @@ let private loaded (file: string) : Loaded =
         )
         .Force()
 
-/// Runs f on a thread with the stack every caller of the walk gives it.
-let private onLargeStack (f: unit -> 'T) : 'T =
-    let mutable result = Unchecked.defaultof<'T>
-    let mutable error: exn = null
-
-    let t =
-        Thread(
-            (fun () ->
-                try
-                    result <- f ()
-                with e ->
-                    error <- e),
-            GraphHost.StackSize
-        )
-
-    t.Start()
-    t.Join()
-
-    if not (isNull error) then
-        raise (Exception("the walk failed", error))
-
-    result
-
 /// The span (start, end) holding the marked line.
 let private spanOf (file: string) (marker: string) : int * int =
     let line = Fixture.line file marker
@@ -72,7 +47,7 @@ let private fragmentAt (file: string) (marker: string) : Fragment =
         | None -> failwithf "%s has no implementation file" file
 
     let _, leaves = Extract.units impl l.Spans |> Array.find (fun (s, _) -> s = start)
-    onLargeStack (fun () -> Extract.extract ApiModel.core l.Path start leaves)
+    Fixture.onLargeStack (fun () -> Extract.extract ApiModel.core l.Path start leaves)
 
 let private onLine (file: string) (marker: string) (s: Site) =
     (Path.GetFileName s.File, s.Line) = Fixture.at file marker
