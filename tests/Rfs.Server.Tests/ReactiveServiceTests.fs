@@ -17,6 +17,8 @@ open Rfs.Server.Tests.PublishTests
 let private appDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveApp")
 let private appProject = Path.Combine(appDir, "ReactiveApp.fsproj")
 let private basics = Path.Combine(appDir, "Basics.fs")
+let private hazards = Path.Combine(appDir, "Hazards.fs")
+let private unknowns = Path.Combine(appDir, "Unknowns.fs")
 
 /// The names the operating system gives this process's threads, where it can name them: a managed thread's name is
 /// its OS thread description on Windows and its comm on Linux.
@@ -100,6 +102,14 @@ let private append (s: Session) (path: string) (text: string) : Edit =
 
 let private hasRanvierDiagnostic (s: Session) =
     s.Published.ToArray() |> Array.exists (fun (_, _, list) -> list |> List.exists (fun d -> d.Source = "Ranvier"))
+
+/// The Ranvier diagnostics of the last publish of `path`
+let private ranvierOf (s: Session) (path: string) : Rfs.Lsp.Diagnostic list =
+    match publishesOf s path with
+    | [||] -> []
+    | all ->
+        let _, _, list = Array.last all
+        list |> List.filter (fun d -> d.Source = "Ranvier")
 
 /// The node at the member names `path` below `n`; null when one is missing
 let private below (path: string list) (n: JsonNode) : JsonNode =
@@ -272,7 +282,7 @@ let tests =
 
               // Fixed, the file is extracted again: the error is what kept the graph
               do! s.Lsp.DidChange(basics, 2, replace s basics "let broken : int = \"x\"" "let mended : int = 1")
-              do! eventually "the fix published" (fun () -> publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 2 && list.IsEmpty))
+              do! eventually "the fix published" (fun () -> publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 2 && list |> List.forall (fun d -> d.Source = "Ranvier")))
               do! s.Server.Publisher.Barrier()
               do! idle reactive
 
@@ -682,4 +692,68 @@ let tests =
 
               for l in after do
                   Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
+          }
+
+          testTask "a violated hazard is a warning on the write" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              do! s.Server.Publisher.Flushed()
+              do! eventually "the hazards are published" (fun () -> (ranvierOf s hazards).Length >= 2)
+              let found = ranvierOf s hazards
+
+              let at (code: string) (marker: string) =
+                  match found |> List.filter (fun d -> d.Code = code && d.Range.Start.Line = markerLine s hazards marker) with
+                  | [ d ] -> d
+                  | other -> failtest $"expected one %s{code} at %s{marker}, found %d{other.Length}"
+
+              let w2 = at "RVR002" "@w2"
+              let dead = at "RVR003" "@deadWrite"
+              Expect.equal w2.Severity 2 "a warning"
+              Expect.equal w2.Source "Ranvier" "its own source"
+              Expect.equal dead.Severity 2 "a warning"
+              Expect.equal dead.Source "Ranvier" "its own source"
+              Expect.isTrue (found |> List.forall (fun d -> d.Severity = 2)) "only warnings"
+          }
+
+          testTask "compiler diagnostics are not held for hazards" {
+              let walks = new Threading.ManualResetEventSlim(false)
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ hazards ]
+              reactive.HoldWalks walks
+
+              try
+                  do! s.Lsp.DidChange(hazards, 1, append s hazards "\nlet brokenOnPurpose : int = \"text\"\n")
+
+                  do!
+                      eventually "the compiler's diagnostic is published with the walks held" (fun () ->
+                          publishesOf s hazards
+                          |> Array.exists (fun (_, v, list) ->
+                              v = Some 1 && list |> List.exists (fun d -> d.Source <> "Ranvier" && d.Severity = 1)))
+              finally
+                  walks.Set()
+
+              do! idle reactive
+          }
+
+          testTask "unknown verdicts publish nothing" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ unknowns ]
+              do! s.Server.Publisher.Flushed()
+              let line = markerLine s unknowns "@writeO"
+              Expect.isEmpty (ranvierOf s unknowns |> List.filter (fun d -> d.Range.Start.Line = line)) "nothing at the unknown write"
+          }
+
+          testTask "turning it off withdraws hazards" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s hazards).IsEmpty)
+              off s.Server
+              do! s.Server.Publisher.Flushed()
+              let _, _, list = publishesOf s hazards |> Array.last
+              Expect.isFalse (list |> List.exists (fun d -> d.Source = "Ranvier")) "the last publish has no Ranvier diagnostic"
           } ]

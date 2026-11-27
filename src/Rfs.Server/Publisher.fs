@@ -149,6 +149,8 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
     let mutable rootOwner: Owner = Unchecked.defaultof<_>
     let mutable rows: Signal<Map<string, Row>> = Unchecked.defaultof<_>
     let mutable analyzerFlags: Signal<AnalyzerFlags> = Unchecked.defaultof<_>
+    // The Ranvier hazard diagnostics by row key: empty while the analysis is off
+    let mutable ranvier: Signal<Map<string, Rfs.Lsp.Diagnostic list>> = Unchecked.defaultof<_>
     let mutable workspaceDiags = false
     let mutable epoch = 0L
     let mutable foundStamp = 0L
@@ -725,7 +727,8 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
 
                         let fresh = r.Epoch <> sent
                         sent <- r.Epoch
-                        send r.Path r.Uri (Some r.LspVersion) ((union r.Path found) @ extraAnalyzers) fresh true
+                        let hazards = ranvier.Value |> Map.tryFind (rowKey r.Path) |> Option.defaultValue []
+                        send r.Path r.Uri (Some r.LspVersion) ((union r.Path found) @ extraAnalyzers @ hazards) fresh true
 
                         if fresh then
                             notifyChecks ()
@@ -784,6 +787,7 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
                 let cfg = readConfig ()
                 rows <- createSignal Map.empty
                 analyzerFlags <- createSignal (flagsOf cfg)
+                ranvier <- createSignal Map.empty
                 workspaceDiags <- cfg.WorkspaceDiagnostics
 
                 projection <-
@@ -1090,6 +1094,23 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
                                 send p uri None [] true false
                                 lastKeys.Remove p |> ignore
                                 publishedClosed.Remove p |> ignore))
+
+    /// Replaces the Ranvier hazard diagnostics of the open documents with `byPath` (paths compared without case): a
+    /// path it does not name has none. Posts to the graph thread, and writes the signal only when the set differs, so
+    /// a row whose list is unchanged is not sent again.
+    member internal _.SetRanvierDiagnostics(byPath: IReadOnlyDictionary<string, Rfs.Lsp.Diagnostic list>) : unit =
+        let next =
+            Map.ofSeq [ for KeyValue(p, l) in byPath do if not l.IsEmpty then rowKey p, l ]
+
+        post (fun () ->
+            if not (isNull (box ranvier)) && ranvier.Value <> next then
+                ranvier.Value <- next)
+
+    /// Withdraws every Ranvier hazard diagnostic
+    member internal _.ClearRanvierDiagnostics() : unit =
+        post (fun () ->
+            if not (isNull (box ranvier)) && not ranvier.Value.IsEmpty then
+                ranvier.Value <- Map.empty)
 
     /// Runs `hook` with the LSP version of a file's own list before it is sent, holding the sends queued after it. For
     /// tests.

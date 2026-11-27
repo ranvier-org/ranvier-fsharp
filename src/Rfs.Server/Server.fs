@@ -117,6 +117,8 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable progress: Progress option = None
     // Graph thread: the (path, line, title) of every Ranvier lens the client was last told about
     let mutable lensTitles: Set<string * int * string> = Set.empty
+    // Graph thread: each project's hazard diagnostics, with the path they were found under
+    let hazardsOf = System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list>(HashIdentity.Reference)
 
     /// Graph thread: asks the client for its lenses again when the Ranvier lenses of the open documents are not the ones
     /// it last saw
@@ -156,9 +158,36 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                     askForLenses ()
         | None -> lensTitles <- Set.empty
 
+    /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
+    let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
+        hazardsOf[graph] <- hazards
+
+        // A project that is gone takes its hazards with it
+        for g in hazardsOf.Keys |> Seq.toArray do
+            if not (workspace.Projects |> Seq.exists (fun p -> obj.ReferenceEquals(p, g))) then
+                hazardsOf.Remove g |> ignore
+
+        let merged = System.Collections.Generic.Dictionary<string, Rfs.Lsp.Diagnostic list>(StringComparer.OrdinalIgnoreCase)
+
+        for list in hazardsOf.Values do
+            for path, d in list do
+                merged[path] <- (match merged.TryGetValue path with
+                                 | true, l -> if List.contains d l then l else l @ [ d ]
+                                 | _ -> [ d ])
+
+        publisher.SetRanvierDiagnostics merged
+
     /// Off the graph thread, after a project's graph is rebuilt: the consumers of it
-    let onGraph (_: ProjectGraph) (_: Rfs.Reactive.ReactiveGraph) =
+    let onGraph (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
+        // The hazards are read here, off the graph thread
+        let hazards = RanvierDiagnostics.ofGraph built
+
         try
+            host.Post(fun () ->
+                // The option may have turned off since: its withdrawal has been posted, and this must not undo it
+                if (Volatile.Read &reactive).IsSome then
+                    publishHazards graph hazards)
+
             host.Post refreshLenses
         with :? ObjectDisposedException ->
             ()
@@ -176,6 +205,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 ()
         | Some service when not on ->
             Volatile.Write(&reactive, None)
+            // Before the disposal: the hazards are withdrawn whatever the service is doing
+            publisher.ClearRanvierDiagnostics()
+
+            try
+                host.Post(fun () -> hazardsOf.Clear())
+            with :? ObjectDisposedException ->
+                ()
+
             service.Dispose()
 
             // After the disposal, on the graph thread, where the sent set lives

@@ -959,3 +959,29 @@ type internal ReactiveService
 
     interface IDisposable with
         member this.Dispose() = this.Dispose()
+
+/// What the Ranvier analysis publishes as editor diagnostics (spec §6.4 item 9)
+module internal RanvierDiagnostics =
+    /// The violated hazards of a project's graph as warnings on their writes, with the path the job ran with. An
+    /// unknown or proven verdict publishes nothing.
+    let ofGraph (graph: ReactiveGraph) : (string * Rfs.Lsp.Diagnostic) list =
+        [ for h in Hazards.all graph do
+              match h.Verdict with
+              | Hazards.Verdict.Violated ->
+                  let at = h.At
+
+                  yield
+                      at.File,
+                      { File = at.File
+                        Range =
+                          { Start =
+                              { Line = max 0 (at.Line - 1)
+                                Character = max 0 at.Column }
+                            End =
+                              { Line = max 0 (at.EndLine - 1)
+                                Character = max 0 at.EndColumn } }
+                        Severity = 2
+                        Code = h.Code
+                        Message = h.Message
+                        Source = "Ranvier" }
+              | _ -> () ]
