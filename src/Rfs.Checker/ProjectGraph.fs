@@ -1787,6 +1787,11 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
     /// as parse.checked and dependencies.checked once past their check. For tests.
     member internal _.OnFlight(hook: string -> string -> CancellationToken -> unit) : unit = project.FlightHook <- hook
 
+    /// Runs `hook`, when given, on the uses flight's thread for each whole-checked result of a file, once its uses are built,
+    /// with the file's path, its text version and the check results the uses were built from. None clears it.
+    member internal _.OnWholeCheck(hook: (string -> int64 -> FSharpCheckFileResults -> unit) option) : unit =
+        project.WholeCheckHook <- hook
+
     /// Runs on the graph thread after each file a read in one turn reads (ReadInOneTurn), between that file and the next.
     member internal _.OnTurnFile(hook: TurnFile -> unit) : unit = turnFileHook <- hook
 

@@ -815,4 +815,22 @@ type DerivedCtor(seed: int) =
               worker.Start()
               worker.Join()
               Expect.isNone failure "AstIndex.build must not overflow or fail on a 256KB stack"
-              Expect.equal callableCount 2 "Records both top-level binding and nested function inside deep pipeline" ]
+              Expect.equal callableCount 2 "Records both top-level binding and nested function inside deep pipeline"
+
+          testTask "the whole-check hook sees the results the uses were built from" {
+              let! (s: Session) = startWith FileMode.FileLevel
+              use _ = (s :> IAsyncDisposable)
+              let seen = System.Collections.Concurrent.ConcurrentQueue<struct (string * int64 * bool)>()
+
+              s.Graph.OnWholeCheck(
+                  Some(fun path version (cr: FSharpCheckFileResults) ->
+                      seen.Enqueue(struct (path, version, cr.ImplementationFile.IsSome)))
+              )
+
+              let! (_: FileUses) = readUsesOf s.Graph a
+              let ours = seen |> Seq.filter (fun (struct (p, _, _)) -> String.Equals(p, a, StringComparison.OrdinalIgnoreCase)) |> Seq.toArray
+              Expect.equal ours.Length 1 "one whole-checked result's uses were built for the file"
+              let struct (_, _, hadImplementation) = ours[0]
+              Expect.isTrue hadImplementation "the hook gets the check results the uses were built from"
+              s.Graph.OnWholeCheck None
+          } ]

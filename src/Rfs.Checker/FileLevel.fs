@@ -448,7 +448,15 @@ module internal WholeFile =
                                         let attempt =
                                             try
                                                 project.FlightHook "uses" path ct
-                                                ValueSome(SymbolUses.ofCheckWithParse (box result) (Some parseTree) result.CheckResultsNotKept ct)
+                                                let checkResults = result.CheckResultsNotKept
+                                                let fileUses = SymbolUses.ofCheckWithParse (box result) (Some parseTree) checkResults ct
+
+                                                if lock.IsNone then
+                                                    match project.WholeCheckHook with
+                                                    | Some hook -> hook path version checkResults
+                                                    | None -> ()
+
+                                                ValueSome fileUses
                                             with :? SupersededLineDirectivesException when clock.Elapsed < Setup.DirectiveWait ->
                                                 ValueNone
 
