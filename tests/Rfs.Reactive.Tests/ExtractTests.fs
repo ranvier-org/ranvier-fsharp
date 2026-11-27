@@ -309,6 +309,16 @@ let tests =
                       (opaque || reads |> List.exists (fun r -> r.IsUnknown))
                       $"@{marker} depends on the caller's argument: %A{reads}, opaque = {opaque}"
 
+          testCase "a parameter of a Ranvier data type in a written value is unknown"
+          <| fun () ->
+              // KeyChange is an enum and PositionalChange a union: Ranvier entities that are data, not nodes.
+              for marker in [ "viaRanvierEnum"; "viaRanvierUnion" ] do
+                  let reads, opaque = computedOn "Values.fs" marker
+
+                  Expect.isTrue
+                      (opaque || reads |> List.exists (fun r -> r.IsUnknown))
+                      $"@{marker} depends on the caller's argument: %A{reads}, opaque = {opaque}"
+
           testCase "Signal.update's argument may hold a node"
           <| fun () ->
               let fragment = fragmentAt "Values.fs" "viaNested"

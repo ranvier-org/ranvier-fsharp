@@ -21,6 +21,21 @@ let private attempt (fallback: 'T) (f: unit -> 'T) : 'T =
 let private isRanvierEntity (e: FSharpEntity) =
     attempt true (fun () -> e.Assembly.SimpleName = "Ranvier")
 
+/// A Ranvier class or interface: a node, or a service object such as an owner. A Ranvier record, union, enum or struct
+/// (KeyChange, PositionalChange, TimedOptions) is data, not a node. fallback answers when the entity cannot be read.
+let private isRanvierObjectOr (fallback: bool) (e: FSharpEntity) =
+    attempt fallback (fun () ->
+        e.Assembly.SimpleName = "Ranvier"
+        && (e.IsClass || e.IsInterface)
+        && not (
+            e.IsFSharpRecord
+            || e.IsFSharpUnion
+            || e.IsEnum
+            || e.IsValueType
+            || e.IsDelegate
+            || e.IsFSharpExceptionDeclaration
+        ))
+
 /// The current compilation's assembly has no file name; referenced assemblies have one.
 let private inProjectEntity (e: FSharpEntity) =
     attempt true (fun () -> e.Assembly.FileName.IsNone)
@@ -80,7 +95,8 @@ let private byValue =
           "System.String"; "Microsoft.FSharp.Core.Unit" ]
 
 /// A value of this type can be a node, or a tuple or option holding one. A collection or record of nodes is not one:
-/// storing a node in it is an Escape, and taking one out is Unknown.
+/// storing a node in it is an Escape, and taking one out is Unknown. Nor is a Ranvier data type: a parameter of one
+/// is then unbound, and using it in a written value is opaque.
 let rec private canBeNode (t: FSharpType) : bool =
     attempt true (fun () ->
         if t.IsAbbreviation then
@@ -94,7 +110,7 @@ let rec private canBeNode (t: FSharpType) : bool =
         elif t.HasTypeDefinition then
             let e = t.TypeDefinition
 
-            isRanvierEntity e
+            isRanvierObjectOr true e
             || e.IsInterface
             || (match e.TryFullName with
                 | Some "System.Object" -> true
@@ -978,7 +994,8 @@ type private Walker(model: ApiModel, file: string) =
                     let isFunction = attempt true (fun () -> (stripAbbrev a.Type).IsFunctionType)
 
                     let typed =
-                        declaredType |> Option.exists (mentionsOr false isRanvierEntity false) && not isFunction
+                        declaredType |> Option.exists (mentionsOr false (isRanvierObjectOr false) false)
+                        && not isFunction
 
                     match refs with
                     | [] -> None
@@ -1242,10 +1259,11 @@ type private Walker(model: ApiModel, file: string) =
             |> List.fold
                 (fun (env: Env) (i, p) ->
                     if attempt true (fun () -> canBeNode p.FullType || (stripAbbrev p.FullType).IsFunctionType) then
+                        // Unreadable counts as not a node type: the answer that gives the opaque taint.
                         let isNodeType =
                             attempt false (fun () ->
                                 let t = stripAbbrev p.FullType
-                                t.HasTypeDefinition && isRanvierEntity t.TypeDefinition)
+                                t.HasTypeDefinition && isRanvierObjectOr false t.TypeDefinition)
 
                         let entry: Taint =
                             { Reads = []

@@ -87,3 +87,10 @@ let viaTree () =
         | Some n when flag.Value -> c.Value <- n * 3 // @viaTree
         | Some n -> ignore n
         | None -> ())
+
+let applyKind (s: Signal<int>) (k: KeyChange) = s.Value <- (if k = KeyChange.Added then 1 else 0) // @viaRanvierEnum
+
+let applyChange (s: Signal<int>) (ch: PositionalChange<int>) =
+    match ch with
+    | PositionalChange.RemoveAt i -> s.Value <- i // @viaRanvierUnion
+    | _ -> ()
