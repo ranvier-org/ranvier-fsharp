@@ -1,0 +1,266 @@
+module Rfs.Reactive.Tests.ExtractTests
+
+open System
+open System.Collections.Concurrent
+open System.IO
+open System.Threading
+open Expecto
+open FSharp.Compiler.CodeAnalysis
+open Rfs.Checker
+open Rfs.Reactive
+
+/// The fixture file's results key, its fresh check results and its declaration spans, once per file.
+type private Loaded =
+    { Path: string
+      Results: FSharpCheckFileResults
+      Spans: (int * int)[] }
+
+let private loadedFiles = ConcurrentDictionary<string, Lazy<Loaded>>()
+
+let private loaded (file: string) : Loaded =
+    loadedFiles
+        .GetOrAdd(
+            file,
+            fun file ->
+                lazy
+                    (let graph, _ = Fixture.load ()
+                     let path, results = Fixture.checkResults file
+
+                     { Path = path
+                       Results = results
+                       Spans = graph.DeclarationLines(path, File.ReadAllText path) })
+        )
+        .Force()
+
+/// Runs f on a thread with the stack every caller of the walk gives it.
+let private onLargeStack (f: unit -> 'T) : 'T =
+    let mutable result = Unchecked.defaultof<'T>
+    let mutable error: exn = null
+
+    let t =
+        Thread(
+            (fun () ->
+                try
+                    result <- f ()
+                with e ->
+                    error <- e),
+            GraphHost.StackSize
+        )
+
+    t.Start()
+    t.Join()
+
+    if not (isNull error) then
+        raise (Exception("the walk failed", error))
+
+    result
+
+/// The span (start, end) holding the marked line.
+let private spanOf (file: string) (marker: string) : int * int =
+    let line = Fixture.line file marker
+    (loaded file).Spans |> Array.find (fun (s, e) -> s <= line && line <= e)
+
+/// The fragment of the unit holding the marked line.
+let private fragmentAt (file: string) (marker: string) : Fragment =
+    let l = loaded file
+    let start, _ = spanOf file marker
+
+    let impl =
+        match l.Results.ImplementationFile with
+        | Some impl -> impl
+        | None -> failwithf "%s has no implementation file" file
+
+    let _, leaves = Extract.units impl l.Spans |> Array.find (fun (s, _) -> s = start)
+    onLargeStack (fun () -> Extract.extract ApiModel.core l.Path start leaves)
+
+let private onLine (file: string) (marker: string) (s: Site) =
+    (Path.GetFileName s.File, s.Line) = Fixture.at file marker
+
+/// The definition site (line, column) of the value named on the marked line.
+let private definedAt (file: string) (marker: string) (name: string) : int * int =
+    let line = Fixture.line file marker
+
+    (loaded file).Results.GetAllUsesOfAllSymbolsInFile()
+    |> Seq.pick (fun su ->
+        if su.IsFromDefinition && su.Range.StartLine = line && su.Symbol.DisplayName = name then
+            Some(su.Range.StartLine, su.Range.StartColumn)
+        else
+            None)
+
+/// True when the reference is the let-bound value named on the marked line.
+let private isLocal (file: string) (marker: string) (name: string) (r: NodeRef) =
+    match r with
+    | Bound(Local s) -> Path.GetFileName s.File = file && (s.Line, s.Column) = definedAt file marker name
+    | _ -> false
+
+/// The innermost of Tracked and Untracked in the frames is Tracked.
+let private isTracked (frames: Frame list) =
+    frames
+    |> List.tryPick (fun f ->
+        match f with
+        | Tracked _ -> Some true
+        | Untracked -> Some false
+        | _ -> None)
+    |> Option.defaultValue false
+
+let private readsOn (fragment: Fragment) (file: string) (marker: string) =
+    fragment.Events
+    |> List.choose (fun e ->
+        match e with
+        | Read(target, at, certainty, frames) when onLine file marker at -> Some(target, certainty, frames)
+        | _ -> None)
+
+let private writeOn (fragment: Fragment) (file: string) (marker: string) =
+    let writes =
+        fragment.Events
+        |> List.choose (fun e ->
+            match e with
+            | Write(target, at, certainty, value, _, frames) when onLine file marker at ->
+                Some(target, certainty, value, frames)
+            | _ -> None)
+
+    match writes with
+    | [ w ] -> w
+    | _ -> failtestf "expected one write on @%s, found %A in %A" marker writes fragment.Events
+
+[<Tests>]
+let tests =
+    testList
+        "Reactive.Extract"
+        [ testCase "a create call is a node at its site"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "count"
+
+              let createdOn marker kind =
+                  fragment.Events
+                  |> List.exists (fun e ->
+                      match e with
+                      | Create(site, k, _, _) -> k = kind && onLine "Basics.fs" marker site
+                      | _ -> false)
+
+              Expect.isTrue (createdOn "count" NodeKind.Signal) $"a Signal at @count in %A{fragment.Events}"
+              Expect.isTrue (createdOn "doubled" NodeKind.Memo) "a Memo at @doubled"
+              Expect.isTrue (createdOn "logEffect" NodeKind.Effect) "an Effect at @logEffect"
+
+          testCase "a read in a memo body is tracked and must"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "count"
+
+              let hit =
+                  readsOn fragment "Basics.fs" "doubled"
+                  |> List.exists (fun (target, certainty, frames) ->
+                      isLocal "Basics.fs" "count" "count" target
+                      && certainty = Must
+                      && (match frames with
+                          | Tracked(c, true) :: _ -> onLine "Basics.fs" "doubled" c
+                          | _ -> false))
+
+              Expect.isTrue hit $"a must read of count in the memo's tracked frame, in %A{fragment.Events}"
+
+          testCase "a write outside any body has no tracked frame"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "write1"
+              let _, certainty, _, frames = writeOn fragment "Basics.fs" "write1"
+              Expect.equal certainty Must "the write runs on every run of counter"
+              Expect.equal frames [ Body(Global "M:Basics.counter") ] "the write's frames"
+
+          testCase "a write in batch has a Batched frame"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "write2"
+              let _, _, _, frames = writeOn fragment "Basics.fs" "write2"
+              Expect.equal (List.tryHead frames) (Some Batched) $"the innermost frame of %A{frames}"
+
+          testCase "untrack hides a read"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "readsA"
+              let reads = readsOn fragment "Basics.fs" "readsA"
+              let ofA (t, _, _) = isLocal "Basics.fs" "a" "a" t
+              let ofB (t, _, _) = isLocal "Basics.fs" "b" "b" t
+              let tracked (_, _, frames) = isTracked frames
+
+              Expect.isTrue (reads |> List.exists (fun r -> ofA r && tracked r)) $"a tracked read of a in %A{reads}"
+              Expect.isTrue (reads |> List.exists ofB) "the read of b is recorded"
+              Expect.isFalse (reads |> List.exists (fun r -> ofB r && tracked r)) "no tracked read of b"
+
+          testCase "createEffectOn's act is untracked"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "onA"
+              let reads = readsOn fragment "Basics.fs" "onA"
+              let ofA (t, _, _) = isLocal "Basics.fs" "a" "a" t
+              let ofB (t, _, _) = isLocal "Basics.fs" "b" "b" t
+              let tracked (_, _, frames) = isTracked frames
+
+              Expect.isTrue (reads |> List.exists (fun r -> ofA r && tracked r)) $"a tracked read of a in %A{reads}"
+              Expect.isTrue (reads |> List.exists ofB) "the read of b in act is recorded"
+              Expect.isFalse (reads |> List.exists (fun r -> ofB r && tracked r)) "no tracked read of b"
+
+          testCase "a read under if is may"
+          <| fun () ->
+              let fragment = fragmentAt "Basics.fs" "mayRead"
+
+              let reads =
+                  readsOn fragment "Basics.fs" "mayRead"
+                  |> List.filter (fun (t, _, _) -> isLocal "Basics.fs" "s" "s" t)
+
+              Expect.isNonEmpty reads "the read of s is recorded"
+              Expect.all reads (fun (_, certainty, _) -> certainty = May) $"every read of s is May: %A{reads}"
+
+          testCase "a counter increment always differs"
+          <| fun () ->
+              let _, _, value, _ = writeOn (fragmentAt "Unknowns.fs" "inc") "Unknowns.fs" "inc"
+              Expect.equal value AlwaysDiffers "c.Value <- c.Value + 1"
+
+              let _, _, updated, _ =
+                  writeOn (fragmentAt "Unknowns.fs" "update") "Unknowns.fs" "update"
+
+              Expect.equal updated AlwaysDiffers "Signal.update u (fun v -> v + 1)"
+
+          testCase "a trait call on a node is an unknown edge"
+          <| fun () ->
+              let fragment = fragmentAt "Unknowns.fs" "traitRead"
+              let ofT = isLocal "Unknowns.fs" "t" "t"
+
+              let unknownEdge =
+                  fragment.Events
+                  |> List.exists (fun e ->
+                      match e with
+                      | Read(Unknown _, at, _, _) -> onLine "Unknowns.fs" "traitRead" at
+                      | Escape(target, at, _) -> ofT target && onLine "Unknowns.fs" "traitRead" at
+                      | _ -> false)
+
+              let resolvedRead =
+                  readsOn fragment "Unknowns.fs" "traitRead"
+                  |> List.exists (fun (target, _, _) ->
+                      match target with
+                      | Node site -> onLine "Unknowns.fs" "t" site
+                      | _ -> ofT target)
+
+              Expect.isTrue unknownEdge $"an unknown read or an escape of t, in %A{fragment.Events}"
+              Expect.isFalse resolvedRead "no read of t resolved to its node"
+
+          testCase "a node passed to opaque code escapes"
+          <| fun () ->
+              let fragment = fragmentAt "Unknowns.fs" "escape"
+
+              let escapes =
+                  fragment.Events
+                  |> List.exists (fun e ->
+                      match e with
+                      | Escape(target, at, _) -> isLocal "Unknowns.fs" "o" "o" target && onLine "Unknowns.fs" "escape" at
+                      | _ -> false)
+
+              Expect.isTrue escapes $"an escape of o at @escape, in %A{fragment.Events}"
+
+          testCase "a unit that never touches Ranvier is skipped"
+          <| fun () ->
+              let usesIn (file: string) (marker: string) =
+                  let s, e = spanOf file marker
+
+                  (loaded file).Results.GetAllUsesOfAllSymbolsInFile()
+                  |> Seq.filter (fun su -> su.Range.StartLine >= s && su.Range.StartLine <= e)
+                  |> Seq.toArray
+
+              let plain = usesIn "Basics.fs" "plain"
+              Expect.isNonEmpty plain "the span of plain has symbol uses"
+              Expect.isTrue (Extract.canSkip ApiModel.core plain) "plain never touches Ranvier"
+              Expect.isFalse (Extract.canSkip ApiModel.core (usesIn "Basics.fs" "count")) "counter creates nodes" ]

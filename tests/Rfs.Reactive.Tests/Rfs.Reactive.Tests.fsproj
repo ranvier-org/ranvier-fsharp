@@ -5,6 +5,7 @@
   <ItemGroup>
     <Compile Include="Fixture.fs" />
     <Compile Include="ApiModelTests.fs" />
+    <Compile Include="ExtractTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

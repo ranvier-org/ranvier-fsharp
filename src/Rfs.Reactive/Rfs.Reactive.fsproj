@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="Model.fs" />
     <Compile Include="ApiModel.fs" />
+    <Compile Include="Extract.fs" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Rfs.Reactive.Tests" />

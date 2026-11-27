@@ -8,21 +8,22 @@ open FSharp.Compiler.Symbols
 open Microsoft.FSharp.Reflection
 open Rfs.Reactive
 
-let private checkResults (file: string) : FSharpCheckFileResults =
-    let _, results = Fixture.load ()
-    let key = results.Keys |> Seq.find (fun k -> IO.Path.GetFileName k = file)
-    results[key].CheckResultsNotKept
+let private checkResults (file: string) : FSharpCheckFileResults = snd (Fixture.checkResults file)
 
-/// The member used on the marked line of Basics.fs under the display name.
-let private memberOn (marker: string) (displayName: string) : FSharpMemberOrFunctionOrValue =
-    let line = Fixture.line "Basics.fs" marker
+/// The member used on the marked line of the fixture file under the display name.
+let private memberIn (file: string) (marker: string) (displayName: string) : FSharpMemberOrFunctionOrValue =
+    let line = Fixture.line file marker
 
-    (checkResults "Basics.fs").GetAllUsesOfAllSymbolsInFile()
+    (checkResults file).GetAllUsesOfAllSymbolsInFile()
     |> Seq.pick (fun su ->
         match su.Symbol with
         | :? FSharpMemberOrFunctionOrValue as m when su.Range.StartLine = line && m.DisplayName = displayName ->
             Some m
         | _ -> None)
+
+/// The member used on the marked line of Basics.fs under the display name.
+let private memberOn (marker: string) (displayName: string) : FSharpMemberOrFunctionOrValue =
+    memberIn "Basics.fs" marker displayName
 
 let rec private entitiesOf (e: FSharpEntity) : seq<FSharpEntity> =
     seq {
@@ -66,6 +67,11 @@ let tests =
                   (ApiModel.roleOf ApiModel.core mfv)
                   (Some(Creates(NodeKind.Effect, [ 0, Slot.Tracked; 1, Slot.Untracked ], false)))
                   ""
+
+          testCase "Signal.update is an update"
+          <| fun () ->
+              let mfv = memberIn "Unknowns.fs" "update" "update"
+              Expect.equal (ApiModel.roleOf ApiModel.core mfv) (Some Updates) ""
 
           testCase "the model holds no compiler objects"
           <| fun () ->

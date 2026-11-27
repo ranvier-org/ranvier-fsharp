@@ -90,7 +90,8 @@ module ApiModel =
             api "onCleanup", Scope(0, Slot.Deferred)
             api "getOwner", NoNodeEffect
             api "tryGetOwner", NoNodeEffect
-            "Ranvier.Signal.update", Updates ]
+            // module Signal carries ModuleSuffix beside type Signal<'T>: FCS names it SignalModule.
+            "Ranvier.SignalModule.update", Updates ]
         @ accessors
 
     /// The roles of Ranvier core.

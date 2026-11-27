@@ -51,6 +51,8 @@ type Frame =
     | Body of SymbolKey
     /// A module-level do or let, or an entry point.
     | ModuleInit
+    /// The condition or body of a for or while loop: what runs inside may run more than once. Its context is the frame outside it.
+    | Loop
 
 type WrittenValue =
     /// The target's own value (.Value, .Peek or Signal.update's argument) plus or minus a nonzero integer literal,
@@ -129,7 +131,8 @@ module Fragment =
                 | Body k -> Body(key k)
                 | Untracked
                 | Batched
-                | ModuleInit -> f
+                | ModuleInit
+                | Loop -> f
 
             let frames = List.map frame
 

@@ -50,6 +50,23 @@ let load () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = loaded.Fo
 /// The full path of a fixture file.
 let path (file: string) = Path.Combine(dir, file)
 
+let private checkedFiles =
+    Collections.Concurrent.ConcurrentDictionary<string, Lazy<string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults>>()
+
+/// The results key and the check results (CheckResultsNotKept) of a fixture file, checked once per run: checking the
+/// file again could change the typed trees another test is walking.
+let checkResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    checkedFiles
+        .GetOrAdd(
+            file,
+            fun file ->
+                lazy
+                    (let _, results = load ()
+                     let key = results.Keys |> Seq.find (fun k -> Path.GetFileName k = file)
+                     key, results[key].CheckResultsNotKept)
+        )
+        .Force()
+
 /// The 1-based line that ends with "// @marker".
 let line (file: string) (marker: string) : int =
     let suffix = "// @" + marker

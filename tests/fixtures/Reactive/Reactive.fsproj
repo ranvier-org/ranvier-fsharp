@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Basics.fs" />
+    <Compile Include="Unknowns.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Ranvier" Version="0.2.0" />
