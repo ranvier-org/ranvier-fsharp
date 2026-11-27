@@ -1158,7 +1158,7 @@ type private Walker(model: ApiModel, file: string) =
 
         match role with
         | Creates(kind, slots, custom) ->
-            emit (Create(at, kind, custom, ctx.Frames))
+            emit (Create(at, kind, custom, ctx.Certainty, ctx.Frames))
             callsOpaque ()
             w.EscapeRefs(ctx, at, receiver ())
 
@@ -1376,7 +1376,7 @@ type private Walker(model: ApiModel, file: string) =
             // ends on return! m, m.
             let create (kind: NodeKind) (walks: unit -> Flow list) =
                 let created = events.Count
-                emit (Create(at, kind, false, ctx.Frames))
+                emit (Create(at, kind, false, ctx.Certainty, ctx.Frames))
                 callsOpaque ()
 
                 for h in Option.toList header do
@@ -1388,7 +1388,7 @@ type private Walker(model: ApiModel, file: string) =
                 mayInRun (created + 1) at
 
                 if state.Custom then
-                    events[created] <- Create(at, kind, true, ctx.Frames)
+                    events[created] <- Create(at, kind, true, ctx.Certainty, ctx.Frames)
 
                 if fullNameOf e.Type = Some "Microsoft.FSharp.Core.Unit" then
                     Refs []

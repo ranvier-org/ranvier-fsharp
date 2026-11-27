@@ -138,3 +138,13 @@ let private tc =
         for f in tcbs do
             f ())
 let private td = createEffect (fun () -> if tu.Value = 1 then tn.Value <- 2) // @tdWrite
+
+// H2: the entry point writes both nodes, then calls the function that creates the effect reading them: the effect does
+// not exist when the writes run, so it runs once.
+let private width = createSignal 0 // @width
+let private height = createSignal 0 // @height
+let internal loadConfig () =
+    width.Value <- 800 // @cfgW1
+    height.Value <- 600 // @cfgW2
+let internal startUi () =
+    createEffect (fun () -> ignore (width.Value + height.Value)) |> ignore // @uiEffect

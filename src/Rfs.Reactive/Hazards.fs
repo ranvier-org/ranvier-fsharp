@@ -235,14 +235,21 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
         let known =
             w1.Contexts = [ TopLevel ] && w2.Contexts = [ TopLevel ]
 
+        // Writes whose only context is TopLevel run from the entry point, after every file's initialisation: an effect
+        // created there exists when they run. One created anywhere else may not exist yet (the entry point may call the
+        // function that creates it after the writes), and then it runs once.
+        let existsFirst (e: Site) =
+            infoOf graph e |> Option.exists (fun i -> i.CreatedAtInit)
+
         let verdict, effect =
-            match Seq.tryHead strictBoth, Seq.tryHead looseBoth with
-            | Some e, _ when known -> Some Verdict.Violated, Some e
-            | Some e, _ -> Some(Verdict.Unknown "the caller context of the writes is unknown"), Some e
-            | None, Some e ->
+            match strictBoth |> Seq.tryFind existsFirst, Seq.tryHead strictBoth, Seq.tryHead looseBoth with
+            | Some e, _, _ when known -> Some Verdict.Violated, Some e
+            | _, Some e, _ when known -> Some(Verdict.Unknown "the effect may not exist yet when the first write runs"), Some e
+            | _, Some e, _ -> Some(Verdict.Unknown "the caller context of the writes is unknown"), Some e
+            | _, None, Some e ->
                 Some(Verdict.Unknown "a path to the effect is conditional, passes an async value or crosses many instances"),
                 Some e
-            | None, None -> None, None
+            | _, None, None -> None, None
 
         match verdict, effect with
         | Some v, Some e ->

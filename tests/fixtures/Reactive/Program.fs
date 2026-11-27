@@ -8,4 +8,6 @@ let main _ =
     Hazards.batched ()
     Hazards.asyncWrites ()
     Hazards.lateEffect ()
+    Hazards.loadConfig ()
+    Hazards.startUi ()
     0

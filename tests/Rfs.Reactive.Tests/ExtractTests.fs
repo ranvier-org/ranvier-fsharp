@@ -125,7 +125,7 @@ let tests =
                   fragment.Events
                   |> List.exists (fun e ->
                       match e with
-                      | Create(site, k, _, _) -> k = kind && onLine "Basics.fs" marker site
+                      | Create(site, k, _, _, _) -> k = kind && onLine "Basics.fs" marker site
                       | _ -> false)
 
               Expect.isTrue (createdOn "count" NodeKind.Signal) $"a Signal at @count in %A{fragment.Events}"

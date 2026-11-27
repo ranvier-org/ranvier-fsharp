@@ -54,7 +54,7 @@ let private joined (defines: Definition list) (events: Event list) : ReactiveGra
 
 /// A private module value s holding the signal created on line 1.
 let private signalOnLine1 =
-    [ Create(line 1, NodeKind.Signal, false, [ ModuleInit ])
+    [ Create(line 1, NodeKind.Signal, false, Must, [ ModuleInit ])
       Bind(Global "P:Synthetic.s", Node(line 1)) ]
 
 let private s = Bound(Global "P:Synthetic.s")
@@ -169,7 +169,7 @@ let tests =
               let g =
                   joined
                       [ get ]
-                      [ Create(line 3, NodeKind.Memo, false, [ ModuleInit ])
+                      [ Create(line 3, NodeKind.Memo, false, Must, [ ModuleInit ])
                         Call(get.Key, [ Some(Unknown "opaque ()") ], line 3, Must, inMemo)
                         Read(Param(get.Key, 0), line 5, Must, [ Body get.Key ]) ]
 
@@ -186,7 +186,7 @@ let tests =
                   joined
                       [ watch ]
                       (signalOnLine1
-                       @ [ Create(memo, NodeKind.Memo, false, [ Body watch.Key ])
+                       @ [ Create(memo, NodeKind.Memo, false, Must, [ Body watch.Key ])
                            Escape(Param(watch.Key, 0), memo, [ Tracked(memo, true); Body watch.Key ])
                            LambdaArg(line 3, watch.Key, 0, [ ModuleInit ])
                            Read(s, line 3, May, [ Lambda(line 3); ModuleInit ])
@@ -204,14 +204,14 @@ let tests =
               let b = Global "P:Synthetic.b"
 
               let memoCalling (memo: int) (arg: NodeRef) =
-                  [ Create(line memo, NodeKind.Memo, false, [ ModuleInit ])
+                  [ Create(line memo, NodeKind.Memo, false, Must, [ ModuleInit ])
                     Call(get.Key, [ Some arg ], line memo, Must, [ Tracked(line memo, true); ModuleInit ]) ]
 
               let g =
                   joined
                       [ get ]
                       (signalOnLine1
-                       @ [ Create(line 2, NodeKind.Signal, false, [ ModuleInit ]); Bind(b, Node(line 2)) ]
+                       @ [ Create(line 2, NodeKind.Signal, false, Must, [ ModuleInit ]); Bind(b, Node(line 2)) ]
                        @ memoCalling 3 s
                        @ memoCalling 4 (Bound b)
                        @ [ Read(Param(get.Key, 0), line 5, Must, [ Body get.Key ]) ])
@@ -229,14 +229,14 @@ let tests =
               let b = Global "P:Synthetic.b"
 
               let memoCalling (memo: int) (arg: NodeRef) =
-                  [ Create(line memo, NodeKind.Memo, false, [ ModuleInit ])
+                  [ Create(line memo, NodeKind.Memo, false, Must, [ ModuleInit ])
                     Call(keep.Key, [ Some arg ], line memo, Must, [ Tracked(line memo, true); ModuleInit ]) ]
 
               let g =
                   joined
                       [ keep ]
                       (signalOnLine1
-                       @ [ Create(line 2, NodeKind.Signal, false, [ ModuleInit ])
+                       @ [ Create(line 2, NodeKind.Signal, false, Must, [ ModuleInit ])
                            Bind(b, Node(line 2))
                            Bind(current, s) ]
                        @ memoCalling 3 s
@@ -273,8 +273,8 @@ let tests =
                   joined
                       [ copy ]
                       (signalOnLine1
-                       @ [ Create(line 2, NodeKind.Signal, false, [ EntryPoint ])
-                           Create(line 3, NodeKind.Signal, false, [ EntryPoint ])
+                       @ [ Create(line 2, NodeKind.Signal, false, Must, [ EntryPoint ])
+                           Create(line 3, NodeKind.Signal, false, Must, [ EntryPoint ])
                            Write(s, line 5, Must, viaParam, line 5, [ Body copy.Key ])
                            Write(s, line 7, Must, unresolved, line 7, [ EntryPoint ])
                            fromMain 2
@@ -293,7 +293,7 @@ let tests =
                   joined
                       [ readIt ]
                       (signalOnLine1
-                       @ [ Create(line 3, NodeKind.Memo, false, [ ModuleInit ])
+                       @ [ Create(line 3, NodeKind.Memo, false, Must, [ ModuleInit ])
                            Call(readIt.Key, [ Some s ], line 3, May, [ Tracked(line 3, true); ModuleInit ])
                            Read(Param(readIt.Key, 0), line 5, Must, [ Body readIt.Key ]) ])
 
@@ -324,6 +324,22 @@ let tests =
           <| fun () ->
               // A local function inlined at two calls in make, which module init calls once.
               let make = privateFn "make" 1
-              let create = Create(line 2, NodeKind.Signal, false, [ Body make.Key ])
+              let create = Create(line 2, NodeKind.Signal, false, Must, [ Body make.Key ])
               let g = joined [ make ] [ create; create; Call(make.Key, [ None ], line 3, Must, [ ModuleInit ]) ]
-              Expect.isTrue g.Nodes[line 2].Many "the create runs on each inlined call" ]
+              Expect.isTrue g.Nodes[line 2].Many "the create runs on each inlined call"
+
+          testCase "a node is created at init only when every create runs on every module initialisation"
+          <| fun () ->
+              let g =
+                  joined
+                      []
+                      [ Create(line 1, NodeKind.Effect, false, Must, [ ModuleInit ])
+                        Create(line 2, NodeKind.Effect, false, May, [ ModuleInit ])
+                        Create(line 3, NodeKind.Effect, false, Must, [ EntryPoint ])
+                        Create(line 4, NodeKind.Effect, false, Must, [ ModuleInit ])
+                        Create(line 4, NodeKind.Effect, false, Must, [ Loop; ModuleInit ]) ]
+
+              Expect.isTrue g.Nodes[line 1].CreatedAtInit "a module-level create"
+              Expect.isFalse g.Nodes[line 2].CreatedAtInit "a conditional create may not run"
+              Expect.isFalse g.Nodes[line 3].CreatedAtInit "a create in the entry point runs after the writes before it"
+              Expect.isFalse g.Nodes[line 4].CreatedAtInit "one of its creates runs in a loop" ]

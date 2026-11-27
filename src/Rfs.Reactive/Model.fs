@@ -68,7 +68,8 @@ type WrittenValue =
     | Computed of reads: NodeRef list * opaque: bool
 
 type Event =
-    | Create of node: Site * kind: NodeKind * customComparer: bool * frames: Frame list
+    /// certainty: Must when the create runs on every run of its enclosing code.
+    | Create of node: Site * kind: NodeKind * customComparer: bool * certainty: Certainty * frames: Frame list
     | Bind of SymbolKey * NodeRef
     | Read of target: NodeRef * at: Site * certainty: Certainty * frames: Frame list
     | Write of
@@ -152,7 +153,7 @@ module Fragment =
 
             let event e =
                 match e with
-                | Create(n, kind, custom, fs) -> Create(site n, kind, custom, frames fs)
+                | Create(n, kind, custom, c, fs) -> Create(site n, kind, custom, c, frames fs)
                 | Bind(k, r) -> Bind(key k, nodeRef r)
                 | Read(t, at, c, fs) -> Read(nodeRef t, site at, c, frames fs)
                 | Write(t, at, c, v, block, fs) -> Write(nodeRef t, site at, c, written v, site block, frames fs)
@@ -202,7 +203,11 @@ type NodeInfo =
       /// The computation has a tracked read whose node the project graph cannot resolve: in its body, through a call,
       /// or through a parameter that resolves to Unknown. It may be woken by nodes its Readers edges do not show.
       ReadsUnknown: bool
-      CustomComparer: bool }
+      CustomComparer: bool
+      /// Every create of it runs at module initialisation, on every run of it, outside any function, lambda or loop.
+      /// In an exe every file's initialisation runs before the entry point, so the node exists before any write that
+      /// runs at top level.
+      CreatedAtInit: bool }
 
 type WriteInfo =
     { At: Site

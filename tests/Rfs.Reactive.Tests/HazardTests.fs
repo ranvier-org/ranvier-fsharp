@@ -114,6 +114,14 @@ let tests =
           testCase "an effect created after the writes is not woken twice"
           <| fun () -> noHazard "RVR002" "Hazards.fs" "lateW2"
 
+          testCase "an effect another function creates after the writes is unknown, not violated"
+          <| fun () ->
+              let h = hazard "RVR002" "Hazards.fs" "cfgW2"
+
+              Expect.isTrue
+                  (isUnknownBecause "may not exist" h)
+                  $"main writes width and height, then startUi creates the effect: it runs once (%A{h.Verdict})"
+
           // Fix round 2: a batch hides UnknownContext, not the unseen writer.
           testCase "a closure that batches its write from unseen code is not proven"
           <| fun () ->

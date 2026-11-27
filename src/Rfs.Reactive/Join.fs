@@ -313,7 +313,7 @@ type private Project(fragments: Fragment list) =
 
 let private framesOf (e: Event) =
     match e with
-    | Create(_, _, _, fs)
+    | Create(_, _, _, _, fs)
     | Read(_, _, _, fs)
     | Write(_, _, _, _, _, fs)
     | Call(_, _, _, _, fs)
@@ -433,6 +433,8 @@ let build (fragments: Fragment list) : ReactiveGraph =
     let framesMany = runsMany p
     let framesRepeat = repeatsWithin p
     let creates = Dictionary<Site, NodeKind * bool * bool * int>()
+    // Sites with a create that is not one of module initialisation's, on every run of it
+    let createdLater = HashSet<Site>()
     let names = Dictionary<Site, string>()
     let escapes = HashSet<Site>()
     let unknownReaders = HashSet<Site>()
@@ -463,8 +465,11 @@ let build (fragments: Fragment list) : ReactiveGraph =
 
     for e in p.Events do
         match e with
-        | Create(site, kind, custom, frames) ->
+        | Create(site, kind, custom, certainty, frames) ->
             let many' = framesMany frames
+
+            if certainty <> Must || frames <> [ ModuleInit ] then
+                createdLater.Add site |> ignore
 
             match creates.TryGetValue site with
             | true, (k, c, m, n) -> creates[site] <- (k, c || custom, m || many', n + 1)
@@ -599,7 +604,8 @@ let build (fragments: Fragment list) : ReactiveGraph =
               Escapes = escapes.Contains site
               UnknownReaders = unknownReaders.Contains site
               ReadsUnknown = readsUnknown.Contains site
-              CustomComparer = custom }
+              CustomComparer = custom
+              CreatedAtInit = not (createdLater.Contains site) }
 
         readers[site] <-
             match edges.TryGetValue site with
