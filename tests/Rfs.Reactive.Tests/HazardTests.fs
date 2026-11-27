@@ -114,6 +114,19 @@ let tests =
           testCase "an effect created after the writes is not woken twice"
           <| fun () -> noHazard "RVR002" "Hazards.fs" "lateW2"
 
+          // Fix round 2: a batch hides UnknownContext, not the unseen writer.
+          testCase "a closure that batches its write from unseen code is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "batchRunnerWrite")) "bcbs runs inside the effect"
+
+          testCase "a public function that batches its write is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "pubRunnerWrite")) "callers may run it inside the effect"
+
+          testCase "a third effect fed by an unseen write is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "tcWrite")) "td writes tn when the closure fires"
+
           testCase "a write nothing reads is dead"
           <| fun () -> Expect.equal (hazard "RVR003" "Hazards.fs" "deadWrite").Verdict Verdict.Violated "orphan has no readers"
 

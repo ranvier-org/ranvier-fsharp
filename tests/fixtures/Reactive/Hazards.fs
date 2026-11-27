@@ -106,3 +106,35 @@ let private memoSelf =
     createMemo (fun _ ->
         mm.Value <- mm.Value + 1 // @memoWrite
         mm.Value)
+
+// Fix round 2. A closure that batches its write: its context is InBatch, yet it runs where the graph cannot see.
+let private bn = createSignal 0 // @bn
+let private bcbs = ResizeArray<unit -> unit>()
+do bcbs.Add(fun () -> batch (fun () -> bn.Value <- 9)) // @bcbWrite
+let private batchRunner =
+    createEffect (fun () ->
+        ignore bn.Value
+        bn.Value <- 1 // @batchRunnerWrite
+        for f in bcbs do
+            f ())
+
+// A public function whose body batches its write to a node an effect reads and writes.
+let private pn = createSignal 0 // @pn
+let publicBatched () = batch (fun () -> pn.Value <- 9) // @pbWrite
+let private pubRunner =
+    createEffect (fun () ->
+        ignore pn.Value
+        pn.Value <- 1) // @pubRunnerWrite
+
+// A third effect reads a node that an unseen closure writes, and writes the node the loop reads.
+let private tn = createSignal 0 // @tn
+let private tu = createSignal 0 // @tu
+let private tcbs = ResizeArray<unit -> unit>()
+do tcbs.Add(fun () -> batch (fun () -> tu.Value <- 1)) // @tcbWrite
+let private tc =
+    createEffect (fun () ->
+        ignore tn.Value
+        tn.Value <- 1 // @tcWrite
+        for f in tcbs do
+            f ())
+let private td = createEffect (fun () -> if tu.Value = 1 then tn.Value <- 2) // @tdWrite

@@ -553,7 +553,8 @@ let build (fragments: Fragment list) : ReactiveGraph =
                   Block = block
                   MayRepeat =
                     framesRepeat frames
-                    || (es |> List.countBy (fun e -> e.Context) |> List.exists (fun (_, n) -> n > 1)) }
+                    || (es |> List.countBy (fun e -> e.Context) |> List.exists (fun (_, n) -> n > 1))
+                  MayRunUnseen = es |> List.exists (fun e -> e.Writer = WriterUnknown) }
 
             match writes.TryGetValue at with
             | true, known ->
@@ -576,7 +577,8 @@ let build (fragments: Fragment list) : ReactiveGraph =
                         Value = value
                         Writer = (if known.Writer = info.Writer then known.Writer else None)
                         // Walked more than once.
-                        MayRepeat = true }
+                        MayRepeat = true
+                        MayRunUnseen = known.MayRunUnseen || info.MayRunUnseen }
             | _ ->
                 writes[at] <- info
                 order.Add at

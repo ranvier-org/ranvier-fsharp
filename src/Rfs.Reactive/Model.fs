@@ -223,7 +223,10 @@ type WriteInfo =
       Block: Site
       /// The write may run more than once in one run of its enclosing code: under a loop or a lambda, in a function
       /// called more than once, or walked in more than one environment of the same context.
-      MayRepeat: bool }
+      MayRepeat: bool
+      /// The write may run in code the graph cannot see: a closure handed to opaque code, or a function called from
+      /// outside the project. A batch around the write hides it from Contexts, but not from here.
+      MayRunUnseen: bool }
 
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>

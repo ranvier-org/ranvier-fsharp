@@ -69,6 +69,10 @@ let private effectsIn (graph: ReactiveGraph) (reached: HashSet<Site>) =
 let private runsIn (c: Site) (w: WriteInfo) =
     w.Writer = Some c || List.contains (InTracked c) w.Contexts
 
+/// Whether the write may run in code the graph cannot see.
+let private unseen (w: WriteInfo) =
+    w.MayRunUnseen || List.contains UnknownContext w.Contexts
+
 /// What a change of n can touch: the computations that read it, the nodes those computations write, and what reads
 /// those. The flag is set when a computation reached writes a node the graph cannot name.
 let private feedbackRegion (graph: ReactiveGraph) (n: Site) : HashSet<Site> * bool =
@@ -144,25 +148,29 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                         // Another write to the node in the loop, or one from a context the graph cannot see: the node
                         // may change on every run. A write whose target the graph cannot name needs a reference to
                         // the node, which makes it Escape (checked below) unless a project call passes it.
+                        // Written from code the graph cannot see (a closure handed to opaque code, a public function, a
+                        // batch around the write does not change that), which may run inside the loop.
+                        let unseenWritten =
+                            graph.Writes
+                            |> List.filter unseen
+                            |> List.collect (fun w' -> w'.Targets)
+                            |> Set.ofList
+
+                        // What a node written from unseen code may wake joins the loop: its writes count as well.
+                        let scanned =
+                            HashSet<Site>(Seq.append region (reach graph false true unseenWritten))
+
                         let others =
                             graph.Writes
                             |> List.exists (fun w' ->
                                 w'.At <> w.At
                                 && List.contains n w'.Targets
-                                && (List.contains UnknownContext w'.Contexts || region |> Seq.exists (fun k -> runsIn k w')))
+                                && (unseen w' || scanned |> Seq.exists (fun k -> runsIn k w')))
 
                         let othersUnnamed =
                             graph.Writes
                             |> List.exists (fun w' ->
-                                w'.At <> w.At && w'.TargetUnknown && region |> Seq.exists (fun k -> runsIn k w'))
-
-                        // Written from a context the graph cannot see (a closure handed to opaque code, a public function),
-                        // which may run inside the loop.
-                        let unseenWritten =
-                            graph.Writes
-                            |> List.filter (fun w' -> List.contains UnknownContext w'.Contexts)
-                            |> List.collect (fun w' -> w'.Targets)
-                            |> Set.ofList
+                                w'.At <> w.At && w'.TargetUnknown && scanned |> Seq.exists (fun k -> runsIn k w'))
 
                         if target.CustomComparer then
                             Some(Verdict.Unknown $"`{target.Name}` has a custom comparer")
@@ -249,8 +257,9 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
     | _ -> None
 
 let private h2 (graph: ReactiveGraph) : Hazard list =
-    // Both writes run on every run of their block, and the block is outside every batch and tracked body, or its
-    // callers are unseen. A write that may run in a batch or a tracked body is not this hazard.
+    // Both writes run on every run of their block. Contexts of exactly [TopLevel] can be Violated; contexts that
+    // include UnknownContext give Unknown (the callers are unseen); anything else, such as [InBatch] or
+    // [TopLevel; InBatch], gives no hazard, as the rule leaves it.
     let eligible (w: WriteInfo) =
         w.Certainty = Must
         && not w.TargetUnknown
