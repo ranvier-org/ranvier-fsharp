@@ -43,7 +43,7 @@ type NodeRef =
 type Frame =
     /// A tracked slot of the create call at that site.
     | Tracked of computation: Site * runsEveryTime: bool
-    /// untrack, Peek scope, createEffectOn act, createRoot body.
+    /// untrack and untracked { }, Peek scope, createEffectOn act, onCleanup and cleanup { } bodies.
     | Untracked
     /// batch (fun () -> ...).
     | Batched

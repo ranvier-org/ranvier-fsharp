@@ -122,9 +122,21 @@ let private mayRunCodeOrHoldState (e: FSharpEntity) =
                 | None -> false)
         ))
 
+/// A Ranvier type implementing IReactive`1 or ITryReactive`1, value type or not: a node, or a struct holding one (an
+/// and! carrier, a withComparer or tryRead wrapper, an Editable, Projection or Lookup descriptor). True when the entity
+/// cannot be read.
+let private isReactiveEntity (e: FSharpEntity) =
+    attempt true (fun () ->
+        e.Assembly.SimpleName = "Ranvier"
+        && e.AllInterfaces
+           |> Seq.exists (fun i ->
+               match fullNameOf i with
+               | Some("Ranvier.IReactive`1" | "Ranvier.ITryReactive`1") -> true
+               | _ -> false))
+
 /// A value of this type can be a node, or a tuple or option holding one. A collection or record of nodes is not one:
-/// storing a node in it is an Escape, and taking one out is Unknown. Nor is a Ranvier data type: a parameter of one
-/// is then unbound, and using it in a written value is opaque.
+/// storing a node in it is an Escape, and taking one out is Unknown. Nor is a Ranvier data type, one that implements
+/// neither IReactive nor ITryReactive: a parameter of one is then unbound, and using it in a written value is opaque.
 let rec private canBeNode (t: FSharpType) : bool =
     attempt true (fun () ->
         if t.IsAbbreviation then
@@ -139,6 +151,7 @@ let rec private canBeNode (t: FSharpType) : bool =
             let e = t.TypeDefinition
 
             isRanvierObjectOr true e
+            || isReactiveEntity e
             || e.IsInterface
             || (match e.TryFullName with
                 | Some "System.Object" -> true
@@ -558,7 +571,7 @@ type private Walker(model: ApiModel, file: string) =
         | Lambda _ -> Fn(e, ctx.Env, w.NextFn())
         | Let((v, b, _), body) ->
             let flow, taint = w.Tainted(ctx, b)
-            w.Walk(w.BindLocal(ctx, v, flow, taint), body)
+            w.Walk(w.BindLocal(ctx, v, flow, taint, isEnvValue ctx b), body)
         | LetRec(binds, body) ->
             let inner = w.BindRec(ctx, [ for v, _, _ in binds -> v ], [ for _, b, _ in binds -> b ])
             w.Walk(inner, body)
@@ -751,14 +764,16 @@ type private Walker(model: ApiModel, file: string) =
             callsOpaque ()
             Refs []
 
-    member w.BindLocal(ctx: Ctx, v: FSharpMemberOrFunctionOrValue, flow: Flow, taint: Taint) : Ctx =
+    /// Binds a local to the flow and taint of its value. followed: the value is a name the walk follows, so the flow is
+    /// that name's, as Walk's type rule takes it (a builder's token value, which is not a node).
+    member w.BindLocal(ctx: Ctx, v: FSharpMemberOrFunctionOrValue, flow: Flow, taint: Taint, followed: bool) : Ctx =
         let key () =
             Local(site (attempt Range.range0 (fun () -> v.DeclarationLocation)))
 
         // The type rule, for a name: one that may hold a node but has no flow is Unknown.
         let flow =
             match flow with
-            | Refs [] when attempt true (fun () -> canBeNode v.FullType) ->
+            | Refs [] when not followed && attempt true (fun () -> canBeNode v.FullType) ->
                 Refs [ Unknown("the value " + attempt "" (fun () -> v.DisplayName)) ]
             | f -> f
 
@@ -850,7 +865,7 @@ type private Walker(model: ApiModel, file: string) =
                         (fun c (j, v) ->
                             // A target's variable is the union of what each success passes it, with their taints.
                             let args = [ for args in received[i] do if j < args.Length then args[j] ]
-                            w.BindLocal(c, v, w.Union(c, List.map fst args), merge c (List.map snd args)))
+                            w.BindLocal(c, v, w.Union(c, List.map fst args), merge c (List.map snd args), false))
                         (branch ctx body)
 
                 w.Walk(bound, body))
@@ -1158,6 +1173,34 @@ type private Walker(model: ApiModel, file: string) =
                 else
                     result
             | None -> Refs []
+        | PassesThrough index ->
+            w.EscapeRefs(ctx, at, receiver ())
+            others (Some index)
+
+            match List.tryItem index args with
+            | Some a -> w.Walk(ctx, a)
+            | None -> Refs []
+        | Runs slots ->
+            w.EscapeRefs(ctx, at, receiver ())
+
+            let results =
+                args
+                |> List.mapi (fun i a ->
+                    match slots |> List.tryFind (fun (j, _) -> j = i) with
+                    | Some(_, slot) -> Some(w.Slot(ctx, at, false, slot, a))
+                    | None ->
+                        w.Escape(ctx, at, w.Walk(ctx, a))
+                        None)
+
+            w.Union(ctx, List.choose id results)
+        | BindsToken index ->
+            w.EscapeRefs(ctx, at, receiver ())
+            others (Some index)
+
+            match List.tryItem index args with
+            // The token's value (the Owner root made) is a new object on each run, and not a node.
+            | Some a -> w.Slot(ctx, at, false, Slot.RunsNow, a, (Refs [], { untainted ctx with Fresh = true }))
+            | None -> Refs []
         | NoNodeEffect ->
             for a in Option.toList obj @ args do
                 w.Walk(ctx, a) |> ignore
@@ -1165,8 +1208,9 @@ type private Walker(model: ApiModel, file: string) =
             Refs []
         | Opaque -> w.OpaqueCall(ctx, at, obj, args)
 
-    /// Runs a lambda argument of a Ranvier call in its slot's frames, and gives its result.
-    member w.Slot(ctx: Ctx, at: Site, inCreate: bool, slot: Slot, a: FSharpExpr) : Flow =
+    /// Runs a lambda argument of a Ranvier call in its slot's frames, and gives its result. The lambda's parameter
+    /// holds given when there is one; otherwise it is a value the walk does not follow.
+    member w.Slot(ctx: Ctx, at: Site, inCreate: bool, slot: Slot, a: FSharpExpr, ?given: Flow * Taint) : Flow =
         let argSite = site a.Range
 
         let frames, certainty, keepsBlock =
@@ -1179,14 +1223,19 @@ type private Walker(model: ApiModel, file: string) =
             | Slot.Batch when inCreate -> Batched :: Tracked(at, false) :: ctx.Frames, May, false
             | Slot.Batch -> Batched :: ctx.Frames, ctx.Certainty, false
             | Slot.RunsNow -> ctx.Frames, ctx.Certainty, true
+            | Slot.MayRunNow -> ctx.Frames, May, false
+            // As a while loop's guard and body are walked.
+            | Slot.LoopGuard -> Loop :: ctx.Frames, ctx.Certainty, true
+            | Slot.Loop -> Loop :: ctx.Frames, May, false
             | Slot.Deferred -> Untracked :: Lambda argSite :: ctx.Frames, May, false
 
         match w.Walk(ctx, a) with
         | Fn(lambda, env, _) ->
-            let body =
-                match strip lambda with
-                | Lambda(_, b) -> b
-                | b -> b
+            let body, env =
+                match strip lambda, given with
+                | Lambda(p, b), Some(flow, taint) -> b, env.SetItem(p, LFlow(flow, taint))
+                | Lambda(_, b), None -> b, env
+                | b, _ -> b, env
 
             let inner =
                 { Frames = frames

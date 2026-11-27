@@ -7,6 +7,7 @@
     <Compile Include="ApiModelTests.fs" />
     <Compile Include="ExtractTests.fs" />
     <Compile Include="JoinTests.fs" />
+    <Compile Include="CeTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

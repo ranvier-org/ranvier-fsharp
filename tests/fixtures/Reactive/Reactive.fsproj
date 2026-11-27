@@ -8,9 +8,10 @@
     <Compile Include="Unknowns.fs" />
     <Compile Include="Values.fs" />
     <Compile Include="Calls.fs" />
+    <Compile Include="Ces.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Ranvier" Version="0.2.0" />
+    <PackageReference Include="Ranvier" Version="0.2.4" />
   </ItemGroup>
 </Project>
