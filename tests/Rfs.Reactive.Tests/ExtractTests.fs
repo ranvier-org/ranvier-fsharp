@@ -330,6 +330,21 @@ let tests =
                   (opaque || reads |> List.exists (fun r -> r.IsUnknown || r.IsParam))
                   $"which node the caller passes decides the value: %A{reads}, opaque = {opaque}"
 
+          // Pending: a known gap (Task 2 ledger). The rule looks only at Param refs the type test names directly
+          // (Extract.fs holdsParam), so a node parameter reached through a let alias, a match variable or a tuple
+          // pattern gives Computed([], false), which H1 could take as proven to settle. H1 Proven publishes nothing
+          // today; this test keeps the gap in view until it does.
+          ptestCase "a type test on a node parameter reached through a name is unknown"
+          <| fun () ->
+              let proven =
+                  [ for marker in [ "viaAliasType"; "viaMatchType"; "viaTupleType" ] do
+                        let reads, opaque = computedOn "Values.fs" marker
+
+                        if not (opaque || reads |> List.exists (fun r -> r.IsUnknown || r.IsParam)) then
+                            yield $"@%s{marker}: %A{reads}, opaque = {opaque}" ]
+
+              Expect.isEmpty proven ("which node the caller passes decides the value:\n" + String.concat "\n" proven)
+
           testCase "Signal.update's argument may hold a node"
           <| fun () ->
               let fragment = fragmentAt "Values.fs" "viaNested"

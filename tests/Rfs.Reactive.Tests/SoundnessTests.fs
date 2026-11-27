@@ -107,7 +107,8 @@ let tests =
                       | _ -> None)
 
               let edges = lines |> Array.filter (fun l -> l.Contains " -> ")
-              Expect.isNonEmpty edges "the traced runner prints the edges its runs create"
+              // The scenarios traced 40 edges when this floor was set: a runner that stops tracing some fails here
+              Expect.isGreaterThanOrEqual edges.Length 40 "the traced runner prints the edges its runs create"
               let projectGraph, _ = Fixture.load ()
               let graph = Join.build (Fixture.fragments ())
               let traced = nodes |> Array.choose (fst >> parseSite) |> HashSet

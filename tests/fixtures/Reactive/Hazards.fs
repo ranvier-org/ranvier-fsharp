@@ -165,3 +165,18 @@ let private writeFirstWoken =
         ignore wake.Value
         wg.Value <- wg.Peek + 1 // @wgWrite
         ignore wg.Value)
+
+// A known gap (pending test): vc's written value reads vr, which vd writes; vd is woken by vu, which a closure vc runs
+// writes from code the graph cannot see. vr is in neither the loop's region nor the nodes unseen code writes.
+let private vn = createSignal 0 // @vn
+let private vr = createSignal 0 // @vr
+let private vu = createSignal 0 // @vu
+let private vcbs = ResizeArray<unit -> unit>()
+do vcbs.Add(fun () -> vu.Value <- 1) // @vcbWrite
+let private vc =
+    createEffect (fun () ->
+        ignore vn.Value
+        vn.Value <- vr.Value // @vcWrite
+        for f in vcbs do
+            f ())
+let private vd = createEffect (fun () -> if vu.Value = 1 then vr.Value <- 2) // @vdWrite

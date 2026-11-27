@@ -163,4 +163,22 @@ let tests =
               Expect.isTrue (unknown (flagged effect (fun i -> { i with ReadsUnknown = true }))) "the computation reads unseen"
               Expect.isTrue (unknown (flagged count (fun i -> { i with Escapes = true }))) "an upstream signal escapes"
               Expect.isTrue (unknown { g with Complete = false }) "an incomplete graph"
-          ]
+
+          // The wake lens and H3 rest on it: a write whose target the graph cannot name can only hit an escaped node.
+          testCase "in every store shape the node written is named by the write or escapes"
+          <| fun () ->
+              let g = graph.Force()
+
+              let failures =
+                  [ for i in 1..20 do
+                        let a = g.Nodes.Keys |> Seq.filter (onLine "Stores.fs" $"a%d{i}") |> List.ofSeq |> one "node" $"a%d{i}"
+                        let w = g.Writes |> List.filter (fun w -> onLine "Stores.fs" $"w%d{i}" w.At) |> one "write" $"w%d{i}"
+                        let text = writeText "Stores.fs" $"w%d{i}"
+
+                        if not (List.contains a w.Targets || g.Nodes[a].Escapes) then
+                            yield $"case %d{i}: a%d{i} is neither a target of the write nor escaped"
+
+                        if w.TargetUnknown && not (text.EndsWith " + unknown") then
+                            yield $"case %d{i}: the write's target may be unnamed, yet its lens is \"%s{text}\"" ]
+
+              Expect.isEmpty failures ("each shape keeps the invariant:\n" + String.concat "\n" failures) ]

@@ -150,6 +150,14 @@ let tests =
           <| fun () ->
               Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "tcWrite")) "td writes tn when the closure fires"
 
+          // Pending: a known gap (Task 5 ledger). The Proven read check looks at the loop's region and the nodes unseen
+          // code writes, not at the nodes the computations those wake write (vd writes vr). H1 Proven publishes
+          // nothing today; this test keeps the gap in view until it does.
+          ptestCase "a value read that a computation woken by unseen code writes is not proven"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "vcWrite"
+              Expect.isTrue (isNotProven h) $"vd writes vr when the closure vc runs fires (%A{h.Verdict})"
+
           testCase "a write nothing reads is dead"
           <| fun () -> Expect.equal (hazard "RVR003" "Hazards.fs" "deadWrite").Verdict Verdict.Violated "orphan has no readers"
 

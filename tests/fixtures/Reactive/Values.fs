@@ -115,6 +115,19 @@ let mapWith (s: Signal<int>) (g: int -> int) =
 let pickByType (s: Signal<int>) (n: INode) =
     s.Value <- (match n with :? Signal<int> -> 1 | _ -> 0) // @viaNodeType
 
+// A known gap (pending test): the type test rule looks at a parameter only when the test names it directly.
+let pickByAlias (s: Signal<int>) (n: INode) =
+    let m = n
+    s.Value <- (match m with :? Signal<int> -> 1 | _ -> 0) // @viaAliasType
+
+let pickByMatch (s: Signal<int>) (n: INode) =
+    match n with
+    | m -> s.Value <- (match m with :? Signal<int> -> 1 | _ -> 0) // @viaMatchType
+
+let pickByTuple (s: Signal<int>) (n: INode) =
+    let m, _ = n, 0
+    s.Value <- (match m with :? Signal<int> -> 1 | _ -> 0) // @viaTupleType
+
 // Join: a write in batch inside an effect, directly and through a private function, waits for the effect's update.
 let private batchedTarget = createSignal 0
 let private setBatched () = batchedTarget.Value <- 2 // @setBatched
