@@ -148,3 +148,20 @@ let internal loadConfig () =
     height.Value <- 600 // @cfgW2
 let internal startUi () =
     createEffect (fun () -> ignore (width.Value + height.Value)) |> ignore // @uiEffect
+
+// H1: the effect writes the node before it reads it, and nothing else wakes it: its first run leaves no edge for the
+// write to wake, so it runs once.
+let private wf = createSignal 0 // @wf
+let private writeFirst =
+    createEffect (fun () ->
+        wf.Value <- wf.Peek + 1 // @wfWrite
+        ignore wf.Value)
+
+// H1: the same, with another node that wakes the effect: from its second run on the write wakes it again.
+let private wg = createSignal 0 // @wg
+let private wake = createSignal 0 // @wake
+let private writeFirstWoken =
+    createEffect (fun () ->
+        ignore wake.Value
+        wg.Value <- wg.Peek + 1 // @wgWrite
+        ignore wg.Value)

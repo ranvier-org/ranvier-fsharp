@@ -128,8 +128,21 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                     && not target.CustomComparer
                     && (reach graph true true [ n ]).Contains c
 
+                // A run's reads are the next run's edges (Ranvier keeps a previous run's): a run that writes n before
+                // its read of n wakes nothing, unless an earlier run read n. A read of n before the write gives each
+                // run that edge; a node that wakes C on every run gives it from C's second run on.
+                let ordered =
+                    List.contains n w.ReadBefore
+                    || graph.Readers
+                       |> Seq.exists (fun (KeyValue(m, rs)) -> m <> n && List.contains (c, Must) rs)
+
                 if violated && not pulled then
                     Some(Verdict.Unknown $"nothing pulls the {kindWord computation.Kind}, so it may never run")
+                elif violated && not ordered then
+                    Some(
+                        Verdict.Unknown
+                            $"the write may run before the {kindWord computation.Kind} reads `{target.Name}`, and nothing else is shown to wake it"
+                    )
                 elif violated then
                     Some Verdict.Violated
                 else

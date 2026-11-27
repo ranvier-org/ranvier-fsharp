@@ -231,7 +231,11 @@ type WriteInfo =
       MayRepeat: bool
       /// The write may run in code the graph cannot see: a closure handed to opaque code, or a function called from
       /// outside the project. A batch around the write hides it from Contexts, but not from here.
-      MayRunUnseen: bool }
+      MayRunUnseen: bool
+      /// The nodes Writer reads on every run before the write, in the same frames as the write (the same body, with no
+      /// call or lambda between), in every walk of it: when the write runs, the run already depends on them. Empty
+      /// when Writer is None.
+      ReadBefore: Site list }
 
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>

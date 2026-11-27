@@ -51,6 +51,21 @@ let tests =
               Expect.isTrue (isUnknownBecause "more than once" (hazard "RVR001" "Hazards.fs" "tw1")) "first of two writes"
               Expect.isTrue (isUnknownBecause "more than once" (hazard "RVR001" "Hazards.fs" "tw2")) "second of two writes"
 
+          testCase "a write before the computation reads the node, with nothing else waking it, is unknown"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "wfWrite"
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"its first run writes wf before reading it, so the write wakes nothing (%A{h.Verdict})"
+
+          testCase "a write before the computation reads the node is violated once something else wakes it"
+          <| fun () ->
+              Expect.equal
+                  (hazard "RVR001" "Hazards.fs" "wgWrite").Verdict
+                  Verdict.Violated
+                  "a run woken by wake finds wg among its last run's reads"
+
           testCase "a feedback message names the node and the kind of computation"
           <| fun () ->
               let h = hazard "RVR001" "Hazards.fs" "looper"

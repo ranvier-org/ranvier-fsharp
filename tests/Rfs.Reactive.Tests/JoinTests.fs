@@ -328,6 +328,15 @@ let tests =
               let g = joined [ make ] [ create; create; Call(make.Key, [ None ], line 3, Must, [ ModuleInit ]) ]
               Expect.isTrue g.Nodes[line 2].Many "the create runs on each inlined call"
 
+          testCase "a write knows the nodes its computation read before it"
+          <| fun () ->
+              Expect.equal
+                  (writeAt "Hazards.fs" "looper").ReadBefore
+                  [ nodeAt "Hazards.fs" "loop" ]
+                  "loop.Value <- loop.Value + 1 reads loop for its value first"
+
+              Expect.isEmpty (writeAt "Hazards.fs" "wfWrite").ReadBefore "wf is read after the write, and Peek is untracked"
+
           testCase "a node is created at init only when every create runs on every module initialisation"
           <| fun () ->
               let g =

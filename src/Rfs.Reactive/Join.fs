@@ -462,6 +462,9 @@ let build (fragments: Fragment list) : ReactiveGraph =
 
     let writes = Dictionary<Site, WriteInfo>()
     let order = ResizeArray<Site>()
+    // By frames, the (computation, node) pairs of the Must edges read so far in event order: a fragment's events are in
+    // the order its walk met them, and an inlined closure's events where it is applied.
+    let readSoFar = Dictionary<Frame list, HashSet<Site * Site>>(HashIdentity.Structural)
 
     for e in p.Events do
         match e with
@@ -501,7 +504,14 @@ let build (fragments: Fragment list) : ReactiveGraph =
 
                 for n in v.Nodes do
                     match env.Tracker with
-                    | Some c -> addEdge n c (both certainty (both env.Certainty one))
+                    | Some c ->
+                        let edge = both certainty (both env.Certainty one)
+                        addEdge n c edge
+
+                        if edge = Must then
+                            match readSoFar.TryGetValue frames with
+                            | true, pairs -> pairs.Add((c, n)) |> ignore
+                            | _ -> readSoFar[frames] <- HashSet [ c, n ]
                     | None -> ()
 
                     if env.Opaque then
@@ -559,7 +569,11 @@ let build (fragments: Fragment list) : ReactiveGraph =
                   MayRepeat =
                     framesRepeat frames
                     || (es |> List.countBy (fun e -> e.Context) |> List.exists (fun (_, n) -> n > 1))
-                  MayRunUnseen = es |> List.exists (fun e -> e.Writer = WriterUnknown) }
+                  MayRunUnseen = es |> List.exists (fun e -> e.Writer = WriterUnknown)
+                  ReadBefore =
+                    match writer, readSoFar.TryGetValue frames with
+                    | Some c, (true, pairs) -> [ for c', n in pairs do if c' = c then yield n ] |> List.sort
+                    | _ -> [] }
 
             match writes.TryGetValue at with
             | true, known ->
@@ -583,7 +597,13 @@ let build (fragments: Fragment list) : ReactiveGraph =
                         Writer = (if known.Writer = info.Writer then known.Writer else None)
                         // Walked more than once.
                         MayRepeat = true
-                        MayRunUnseen = known.MayRunUnseen || info.MayRunUnseen }
+                        MayRunUnseen = known.MayRunUnseen || info.MayRunUnseen
+                        // Read first in every walk.
+                        ReadBefore =
+                            if known.Writer = info.Writer then
+                                known.ReadBefore |> List.filter (fun n -> List.contains n info.ReadBefore)
+                            else
+                                [] }
             | _ ->
                 writes[at] <- info
                 order.Add at
