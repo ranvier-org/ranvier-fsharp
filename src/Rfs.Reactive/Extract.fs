@@ -25,6 +25,10 @@ let private isRanvierEntity (e: FSharpEntity) =
 let private inProjectEntity (e: FSharpEntity) =
     attempt true (fun () -> e.Assembly.FileName.IsNone)
 
+/// A value of this entity may be a project object: equality, hashing or ToString on it may run project code.
+let private mayBeProjectObject (e: FSharpEntity) =
+    inProjectEntity e || attempt true (fun () -> e.IsInterface || e.TryFullName = Some "System.Object")
+
 let private inProject (m: FSharpMemberOrFunctionOrValue) =
     attempt false (fun () -> m.Assembly.FileName.IsNone)
 
@@ -710,10 +714,11 @@ type private Walker(model: ApiModel, file: string) =
             w.Walk({ ctx with Certainty = May }, b) |> ignore
             Refs []
         | _ ->
-            // An FSharp.Core call given a project type may run project code (equality, ToString, operators).
+            // An FSharp.Core call given a project type, obj, an interface or a type parameter may run project code
+            // (equality, hashing, ToString, operators).
             let types = attempt [] (fun () -> e.Type :: [ for a in args -> a.Type ])
 
-            if (typeArgs @ types) |> List.exists (mentions inProjectEntity true) then
+            if (typeArgs @ types) |> List.exists (mentions mayBeProjectObject true) then
                 callsOpaque ()
 
             w.EscapeArgs(ctx, at, Option.toList obj @ args)
