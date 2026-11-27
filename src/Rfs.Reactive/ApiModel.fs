@@ -50,6 +50,19 @@ module ApiModel =
           "Ranvier.StreamMemo`1"
           "Ranvier.Timed`1" ]
 
+    /// Full names of the Ranvier types whose values are graph nodes: the types above, Effect, INode, and the projection
+    /// and collection nodes. Any other Ranvier type (an owner, a journal, an exception) is not a node.
+    let nodeTypeNames: Set<string> =
+        set (
+            nodeTypes
+            @ [ "Ranvier.Effect"
+                "Ranvier.INode"
+                "Ranvier.Projection`2"
+                "Ranvier.Lookup`2"
+                "Ranvier.KeyedCollection`2"
+                "Ranvier.Grouping`3" ]
+        )
+
     let private table: (string * Role) list =
         let creates names kind slots custom =
             [ for n in names -> api n, Creates(kind, slots, custom) ]

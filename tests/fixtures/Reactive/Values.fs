@@ -94,3 +94,23 @@ let applyChange (s: Signal<int>) (ch: PositionalChange<int>) =
     match ch with
     | PositionalChange.RemoveAt i -> s.Value <- i // @viaRanvierUnion
     | _ -> ()
+
+let report (s: Signal<string>) (e: JournalReplayedFailure) = s.Value <- string e // @viaRanvierClass
+
+let copyNodes (s: Signal<int>) (a: Signal<int>) (m: Memo<int>) = s.Value <- a.Value + m.Value // @viaNodeParams
+
+let viaJournal () =
+    let log = createSignal ""
+    let journal = MemoryJournal "log"
+    createEffect (fun () -> log.Value <- string journal) // @viaJournal
+
+let viaBuilder () =
+    let log = createSignal ""
+    let text = System.Text.StringBuilder()
+    createEffect (fun () -> log.Value <- string text) // @viaBuilder
+
+let mapWith (s: Signal<int>) (g: int -> int) =
+    createEffect (fun () -> s.Value <- List.sum (List.map g [ 1; 2 ])) // @viaFunctionParam
+
+let pickByType (s: Signal<int>) (n: INode) =
+    s.Value <- (match n with :? Signal<int> -> 1 | _ -> 0) // @viaNodeType

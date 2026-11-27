@@ -36,19 +36,18 @@ let private isRanvierObjectOr (fallback: bool) (e: FSharpEntity) =
             || e.IsFSharpExceptionDeclaration
         ))
 
+/// One of ApiModel.nodeTypeNames: a value of it is a node, and carries data only through its reads. False when the
+/// entity cannot be read.
+let private isNodeEntity (e: FSharpEntity) =
+    attempt false (fun () ->
+        e.Assembly.SimpleName = "Ranvier"
+        && (match e.TryFullName with
+            | Some name -> ApiModel.nodeTypeNames.Contains name
+            | None -> false))
+
 /// The current compilation's assembly has no file name; referenced assemblies have one.
 let private inProjectEntity (e: FSharpEntity) =
     attempt true (fun () -> e.Assembly.FileName.IsNone)
-
-/// A value of this entity may be a project object, whose equality, hashing or ToString may run project code, or
-/// mutable state (an array, a ref cell), which code earlier in the run may have filled from a node.
-let private mayRunCodeOrHoldState (e: FSharpEntity) =
-    inProjectEntity e
-    || attempt true (fun () ->
-        e.IsInterface
-        || e.IsArrayType
-        || e.TryFullName = Some "System.Object"
-        || e.TryFullName = Some "Microsoft.FSharp.Core.FSharpRef`1")
 
 /// Declared in the current compilation, or fallback when the compiler cannot tell.
 let private inProjectOr (fallback: bool) (s: FSharpSymbol) =
@@ -93,6 +92,35 @@ let private byValue =
         [ "System.Boolean"; "System.Char"; "System.SByte"; "System.Byte"; "System.Int16"; "System.UInt16"
           "System.Int32"; "System.UInt32"; "System.Int64"; "System.UInt64"; "System.IntPtr"; "System.UIntPtr"
           "System.String"; "Microsoft.FSharp.Core.Unit" ]
+
+/// Types whose FSharp.Core equality, hashing, comparison and formatting run no code the walk cannot see and read no
+/// mutable state. Their generic arguments are checked on their own.
+let private plainData =
+    byValue
+    + set
+        [ "System.Single"; "System.Double"; "System.Decimal"; "System.Numerics.BigInteger"; "System.DateTime"
+          "System.DateTimeOffset"; "System.TimeSpan"; "System.Guid"; "System.Nullable`1"
+          "System.Collections.Generic.KeyValuePair`2"; "Microsoft.FSharp.Core.FSharpOption`1"
+          "Microsoft.FSharp.Core.FSharpValueOption`1"; "Microsoft.FSharp.Core.FSharpResult`2"
+          "Microsoft.FSharp.Core.FSharpChoice`2"; "Microsoft.FSharp.Core.FSharpChoice`3"
+          "Microsoft.FSharp.Core.FSharpChoice`4"; "Microsoft.FSharp.Core.FSharpChoice`5"
+          "Microsoft.FSharp.Core.FSharpChoice`6"; "Microsoft.FSharp.Core.FSharpChoice`7"
+          "Microsoft.FSharp.Collections.FSharpList`1"; "Microsoft.FSharp.Collections.FSharpMap`2"
+          "Microsoft.FSharp.Collections.FSharpSet`1" ]
+
+/// FSharp.Core may run code or read state through a value of this entity: equality, hashing, comparison and ToString
+/// dispatch to it. Any class may do so (a project type, a Ranvier journal, a StringBuilder), and so may obj, an
+/// interface, an array or a ref cell. Only enums, measures and plainData outside the project are exempt.
+let private mayRunCodeOrHoldState (e: FSharpEntity) =
+    inProjectEntity e
+    || attempt true (fun () ->
+        not (
+            e.IsEnum
+            || e.IsMeasure
+            || (match e.TryFullName with
+                | Some name -> plainData.Contains name
+                | None -> false)
+        ))
 
 /// A value of this type can be a node, or a tuple or option holding one. A collection or record of nodes is not one:
 /// storing a node in it is an Escape, and taking one out is Unknown. Nor is a Ranvier data type: a parameter of one
@@ -566,9 +594,21 @@ type private Walker(model: ApiModel, file: string) =
         | UnionCaseGet(x, _, _, _)
         | UnionCaseTest(x, _, _)
         | UnionCaseTag(x, _)
-        | AnonRecordGet(x, _, _)
-        | TypeTest(_, x) ->
+        | AnonRecordGet(x, _, _) ->
             discard x
+            Refs []
+        | TypeTest(_, x) ->
+            // Which node a parameter holds is the caller's choice. In the caller's run, a test of its type is data
+            // from the caller that no read carries.
+            let rec holdsParam (f: Flow) =
+                match f with
+                | Refs rs -> rs |> List.exists (fun r -> r.IsParam)
+                | Tup items -> List.exists holdsParam items
+                | Fn _ -> false
+
+            if holdsParam (w.Walk(ctx, x)) && runOf ctx = None then
+                callsOpaque ()
+
             Refs []
         | FSharpFieldGet(obj, _, field) ->
             // A mutable field holds what code earlier in the run stored, which the walk does not follow.
@@ -944,9 +984,10 @@ type private Walker(model: ApiModel, file: string) =
             w.Walk({ ctx with Certainty = May }, b) |> ignore
             Refs []
         | _ ->
-            // An FSharp.Core call given a project type, obj, an interface or a type parameter may run project code
-            // (equality, hashing, ToString, operators); given an array or a ref cell, it reads state the walk does not
-            // follow. When the types cannot be read, the call is opaque.
+            // An FSharp.Core call runs what it is given: equality, hashing, comparison and ToString dispatch to a
+            // value, and a function value is applied. It is plain only when every type is plain data (a type parameter
+            // is not) and every function given is a lambda the walk has seen. When the types cannot be read, the call
+            // is opaque.
             let plain =
                 attempt false (fun () ->
                     e.Type :: [ for a in Option.toList obj @ args -> a.Type ] @ typeArgs
@@ -955,7 +996,17 @@ type private Walker(model: ApiModel, file: string) =
             if not plain then
                 callsOpaque ()
 
-            w.EscapeArgs(ctx, at, Option.toList obj @ args)
+            for a in Option.toList obj @ args do
+                match w.Walk(ctx, a) with
+                | Fn _ as f -> w.Escape(ctx, at, f)
+                | f ->
+                    // A function value the walk has not seen into, such as a parameter or a call's result.
+                    if attempt true (fun () -> (stripAbbrev a.Type).IsFunctionType) then
+                        callsOpaque ()
+
+                    w.Escape(ctx, at, f)
+
+            Refs []
 
     member w.EscapeArgs(ctx: Ctx, at: Site, args: FSharpExpr list) : Flow =
         for a in args do
@@ -1250,9 +1301,10 @@ type private Walker(model: ApiModel, file: string) =
         let ps = List.concat curried
         let isFunction = not ps.IsEmpty || attempt false (fun () -> v.IsMember)
 
-        // A function-typed parameter flows too: applying, storing or passing it on is an Escape of it. A parameter
-        // whose type is not itself a Ranvier entity (a tuple, an option, obj, an interface, a type parameter) may carry
-        // non-node data from the caller, so its taint is opaque: a value computed from it is not proven settled.
+        // A function-typed parameter flows too: applying, storing or passing it on is an Escape of it. Only a parameter
+        // of a node type (ApiModel.nodeTypeNames) carries nothing but a node. Any other (a tuple, an option, obj, a
+        // function, a type parameter, another interface or class, a Ranvier journal or exception among them) may carry
+        // data from the caller, so its taint is opaque: a value computed from it is not proven settled.
         let env =
             ps
             |> List.indexed
@@ -1263,7 +1315,7 @@ type private Walker(model: ApiModel, file: string) =
                         let isNodeType =
                             attempt false (fun () ->
                                 let t = stripAbbrev p.FullType
-                                t.HasTypeDefinition && isRanvierObjectOr false t.TypeDefinition)
+                                t.HasTypeDefinition && isNodeEntity t.TypeDefinition)
 
                         let entry: Taint =
                             { Reads = []

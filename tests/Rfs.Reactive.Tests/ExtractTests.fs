@@ -311,13 +311,49 @@ let tests =
 
           testCase "a parameter of a Ranvier data type in a written value is unknown"
           <| fun () ->
-              // KeyChange is an enum and PositionalChange a union: Ranvier entities that are data, not nodes.
-              for marker in [ "viaRanvierEnum"; "viaRanvierUnion" ] do
+              // KeyChange is an enum, PositionalChange a union and JournalReplayedFailure a class: Ranvier entities that
+              // are data, not nodes.
+              for marker in [ "viaRanvierEnum"; "viaRanvierUnion"; "viaRanvierClass" ] do
                   let reads, opaque = computedOn "Values.fs" marker
 
                   Expect.isTrue
                       (opaque || reads |> List.exists (fun r -> r.IsUnknown))
                       $"@{marker} depends on the caller's argument: %A{reads}, opaque = {opaque}"
+
+          testCase "a parameter of a node type in a written value is a plain read"
+          <| fun () ->
+              let reads, opaque = computedOn "Values.fs" "viaNodeParams"
+              Expect.isFalse opaque "a.Value + m.Value reads two node parameters, a Signal and a Memo"
+
+              let indexes =
+                  reads
+                  |> List.choose (fun r ->
+                      match r with
+                      | Param(_, i) -> Some i
+                      | _ -> None)
+
+              Expect.equal (List.sort indexes) [ 1; 2 ] $"the reads are a and m: %A{reads}"
+              Expect.equal reads.Length 2 $"only a and m are read: %A{reads}"
+
+          testCase "a value FSharp.Core formats from a stateful object is opaque"
+          <| fun () ->
+              // string calls ToString: MemoryJournal's counts its entries, and StringBuilder's returns its text.
+              for marker in [ "viaJournal"; "viaBuilder" ] do
+                  let _, opaque = computedOn "Values.fs" marker
+                  Expect.isTrue opaque $"@{marker} reads state that may change between runs"
+
+          testCase "a function value FSharp.Core runs in a written value is opaque"
+          <| fun () ->
+              let _, opaque = computedOn "Values.fs" "viaFunctionParam"
+              Expect.isTrue opaque "List.map runs g, the caller's code, which may read nodes"
+
+          testCase "a type test on a node parameter in a written value is unknown"
+          <| fun () ->
+              let reads, opaque = computedOn "Values.fs" "viaNodeType"
+
+              Expect.isTrue
+                  (opaque || reads |> List.exists (fun r -> r.IsUnknown || r.IsParam))
+                  $"which node the caller passes decides the value: %A{reads}, opaque = {opaque}"
 
           testCase "Signal.update's argument may hold a node"
           <| fun () ->
