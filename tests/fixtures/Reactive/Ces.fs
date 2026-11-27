@@ -230,3 +230,19 @@ let private boundHeaderE =
             return x
         }
         |> ignore)
+
+// Task 4: the lens shapes. An effect behind an async value, an effect behind an editable, a memo downstream of an
+// editable.
+let private qa = createSignal 0 // @lqa
+let private qb = createSignal 0 // @lqb
+
+let private qAsync =
+    createAsyncOn (fun () -> qa.Value) (fun k _ _ -> System.Threading.Tasks.Task.FromResult k) // @lqAsync
+
+let private qAsyncE = createEffect (fun () -> qAsync.Value |> ignore) // @lqAsyncE
+let private qe = createEditable (fun _ -> qb.Value) // @lqe
+let private qeE = createEffect (fun () -> qe.Value |> ignore) // @lqeE
+let private qm = createMemo (fun _ -> qe.Value * 2) // @lqm
+let internal writeBehindAsync () = batch (fun () -> qa.Value <- 1) // @lqWriteA
+let internal writeBehindEditable () = batch (fun () -> qb.Value <- 1) // @lqWriteE
+let internal edit () = qe.Value <- 5 // @lqEdit

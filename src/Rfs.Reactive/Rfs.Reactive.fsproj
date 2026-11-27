@@ -8,6 +8,7 @@
     <Compile Include="ApiModel.fs" />
     <Compile Include="Extract.fs" />
     <Compile Include="Join.fs" />
+    <Compile Include="Queries.fs" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Rfs.Reactive.Tests" />
