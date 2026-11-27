@@ -1,0 +1,67 @@
+/// Loads tests/fixtures/Reactive through Rfs.Checker, once per run.
+module Rfs.Reactive.Tests.Fixture
+
+open System
+open System.Collections.Generic
+open System.Diagnostics
+open System.IO
+open FSharp.Compiler.Declarations
+open Rfs.Checker
+open Rfs.Projects
+
+let private repoRoot =
+    let rec up (dir: DirectoryInfo) =
+        if File.Exists(Path.Combine(dir.FullName, "RanvierFSharp.slnx")) then dir.FullName
+        elif isNull dir.Parent then failwith "RanvierFSharp.slnx not found above the test binaries"
+        else up dir.Parent
+
+    up (DirectoryInfo AppContext.BaseDirectory)
+
+/// The fixture project folder.
+let dir = Path.Combine(repoRoot, "tests", "fixtures", "Reactive")
+
+let private fsproj = Path.Combine(dir, "Reactive.fsproj")
+
+/// The fixture needs a restore (project.assets.json) to load; run it once when it is missing.
+let private ensureRestored () =
+    if not (File.Exists(Path.Combine(dir, "obj", "project.assets.json"))) then
+        let psi = ProcessStartInfo("dotnet", $"restore \"{fsproj}\"")
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        use p = Process.Start psi
+        let output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()
+        p.WaitForExit()
+
+        if p.ExitCode <> 0 then
+            failwithf "dotnet restore of the Reactive fixture failed (%d):\n%s" p.ExitCode output
+
+let private loaded =
+    lazy
+        (ensureRestored ()
+         let spec = (ProjectSpec.loadFor fsproj "net10.0").GetAwaiter().GetResult() |> ProjectSpec.sequential
+         // The graph and host stay alive for the whole run.
+         let host = GraphHost.Start "reactive-fixture"
+         let graph = (ProjectGraph.Create(host, spec)).GetAwaiter().GetResult()
+         graph, graph.AllFileResults().GetAwaiter().GetResult())
+
+/// The fixture's graph and its file results, keyed by full path.
+let load () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = loaded.Force()
+
+/// The full path of a fixture file.
+let path (file: string) = Path.Combine(dir, file)
+
+/// The 1-based line that ends with "// @marker".
+let line (file: string) (marker: string) : int =
+    let suffix = "// @" + marker
+
+    let hits =
+        File.ReadAllLines(path file)
+        |> Array.indexed
+        |> Array.filter (fun (_, l) -> l.TrimEnd().EndsWith(suffix, StringComparison.Ordinal))
+
+    match hits with
+    | [| i, _ |] -> i + 1
+    | _ -> failwithf "marker @%s in %s matched %d lines" marker file hits.Length
+
+/// (file name, line) of a marker, for comparing with a Site.
+let at (file: string) (marker: string) : string * int = file, line file marker

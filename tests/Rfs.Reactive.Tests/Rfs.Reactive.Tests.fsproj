@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Fixture.fs" />
+    <Compile Include="ApiModelTests.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="FSharp.Compiler.Service">
+      <HintPath>$(FickleFcsDir)FSharp.Compiler.Service.dll</HintPath>
+    </Reference>
+    <PackageReference Include="Expecto" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rfs.Reactive\Rfs.Reactive.fsproj" />
+    <ProjectReference Include="..\..\src\Rfs.Checker\Rfs.Checker.fsproj" />
+    <ProjectReference Include="..\..\src\Rfs.Projects\Rfs.Projects.fsproj" />
+  </ItemGroup>
+</Project>
