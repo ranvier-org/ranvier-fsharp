@@ -454,6 +454,32 @@ iterate until no summary, context or param set changes
 
 ---
 
+### Task 3a: The server's own Ranvier moves to 0.2.4
+
+Added 2026-11-27 at the owner's request ("bump the server's Ranvier to 0.2.4 too"). This change ships to every user, option on or off, so its gate is every suite, and nothing else rides in its commit. It must stay one self-contained commit that could be cherry-picked into its own PR.
+
+**Files:**
+- Modify: `Directory.Packages.props`: `Ranvier` and `Ranvier.Traced` from `0.2.1` to `0.2.4`. Leave `Ranvier.Terminal` and `Ranvier.Terminal.Traced` at `0.1.3`, the newest on nuget.org (measured here, 2026-11-27).
+- Modify: product code only where 0.2.4 breaks the build, with the smallest change that keeps behaviour.
+- Create: `results/reactive/ranvier-0.2.4.md`, the evidence below.
+
+**Facts (measured here, 2026-11-27):**
+- `Ranvier.Terminal` 0.1.3 depends on `Ranvier.Terminal.View` 0.1.3, which depends on `Ranvier` ≥ 0.2.1. `Ranvier.Terminal.Traced` 0.1.3 depends on `Ranvier.Traced` ≥ 0.2.1 through `Ranvier.Terminal.View.Traced`. Those assemblies were compiled against 0.2.1, and `Rfs.Agent` will run them on 0.2.4.
+- Ranvier 0.2.4 was built from ranvier-org/Ranvier commit `74a347974b49447b2947bb2f0cf67a165c4c1e9c`.
+- `Rfs.Checker`, `Rfs.Agent`, `Rfs.Checker.Tests`, `Rfs.Server.Tests` and `Rfs.Reactive.Tests` (through `Rfs.Checker`) reference Ranvier.
+- Baseline at `e08da77` plus Task 1's slnx test fix (`d7053a3`): Rfs.Checker.Tests 444/444 in 51:09; Rfs.Server.Tests 746/747 in 11:39, the one failure being the slnx project-count test that `d7053a3` fixed.
+
+- [ ] **Step 1: Binary compatibility.** Write a script to a file (System.Reflection.Metadata, in the box). For every assembly in the `Ranvier.Terminal*` 0.1.3 packages' `lib/net10.0` (or nearest TFM) folders, list each TypeRef and MemberRef whose resolution scope is the assembly `Ranvier`, and check that it resolves in `Ranvier.dll` 0.2.4 by type full name, member name and signature blob (not by name alone). Run it for the plain and the `.Traced` packages.
+  Expected: zero unresolved references. If any is unresolved, stop with BLOCKED and list them. A third-party package cannot be fixed from here; the owner decides.
+- [ ] **Step 2: Bump and build.** Edit `Directory.Packages.props`, then build (Global Constraints). Also build `src/Rfs.Checker` and `src/Rfs.Agent` with `-p:RanvierTrace=true`.
+  Expected: 0 errors in all three builds; no new warnings.
+- [ ] **Step 3: Every suite, unfiltered.** Run each of `tests/Rfs.Checker.Tests`, `Rfs.Server.Tests`, `Rfs.Agent.Tests`, `Rfs.Lsp.Tests`, `Rfs.Harness.Tests`, `Rfs.Decl.Tests`, `Rfs.Checkpoint.Tests`, `Rfs.Reactive.Tests` once, one at a time, in the background, logging each to a file.
+  Expected: Rfs.Checker.Tests 444/444, Rfs.Server.Tests 747/747, the others all pass. For any failure, re-run that suite's failing tests at the parent commit (a detached worktree of `HEAD~`, never a stash). A test that also fails there is pre-existing: record it, don't fix it. One that passes there is caused by the bump: fix it in Step 2's way, or stop with BLOCKED if the fix would change behaviour.
+- [ ] **Step 4: Record** pass/fail counts and elapsed times per suite, the binary-compatibility result, and every code change in `results/reactive/ranvier-0.2.4.md`, every figure labelled measured here.
+- [ ] **Step 5: Commit** `build(deps): Ranvier and Ranvier.Traced 0.2.4`, containing only this task's changes.
+
+---
+
 ### Task 4: Lens queries and their text
 
 **Files:**
