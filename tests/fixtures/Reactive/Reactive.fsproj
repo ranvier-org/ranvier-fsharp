@@ -9,6 +9,7 @@
     <Compile Include="Values.fs" />
     <Compile Include="Calls.fs" />
     <Compile Include="Ces.fs" />
+    <Compile Include="Hazards.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

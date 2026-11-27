@@ -9,6 +9,7 @@
     <Compile Include="JoinTests.fs" />
     <Compile Include="CeTests.fs" />
     <Compile Include="QueryTests.fs" />
+    <Compile Include="HazardTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

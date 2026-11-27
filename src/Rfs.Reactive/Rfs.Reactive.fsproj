@@ -9,6 +9,7 @@
     <Compile Include="Extract.fs" />
     <Compile Include="Join.fs" />
     <Compile Include="Queries.fs" />
+    <Compile Include="Hazards.fs" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Rfs.Reactive.Tests" />
