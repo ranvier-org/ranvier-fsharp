@@ -330,6 +330,18 @@ let tests =
                   (opaque || reads |> List.exists (fun r -> r.IsUnknown || r.IsParam))
                   $"which node the caller passes decides the value: %A{reads}, opaque = {opaque}"
 
+          testCase "an internal definition is marked as visible to friend assemblies"
+          <| fun () ->
+              let definition file marker name =
+                  (fragmentAt file marker).Defines |> List.find (fun d -> d.Name = name)
+
+              let add = definition "Calls.fs" "add" "add"
+              let readIt = definition "Calls.fs" "readIt" "readIt"
+              let plain = definition "Basics.fs" "plain" "plain"
+              Expect.isTrue (add.Internal && not add.Public) "let internal add"
+              Expect.isFalse (readIt.Internal || readIt.Public) "let private readIt"
+              Expect.isTrue (plain.Public && not plain.Internal) "public plain is Public, not Internal"
+
           // Pending: a known gap (Task 2 ledger). The rule looks only at Param refs the type test names directly
           // (Extract.fs holdsParam), so a node parameter reached through a let alias, a match variable or a tuple
           // pattern gives Computed([], false), which H1 could take as proven to settle. H1 Proven publishes nothing

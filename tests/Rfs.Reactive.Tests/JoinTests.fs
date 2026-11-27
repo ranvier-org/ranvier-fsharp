@@ -42,15 +42,19 @@ let private privateFn (name: string) (parameters: int) : Definition =
       Name = name
       Params = parameters
       Public = false
+      Internal = false
       Site = line 0 }
 
-let private joined (defines: Definition list) (events: Event list) : ReactiveGraph =
-    Join.build
+let private joinedWith (friends: bool) (defines: Definition list) (events: Event list) : ReactiveGraph =
+    Join.buildWith
+        friends
         [ { File = "Synthetic.fs"
             StartLine = 1
             Events = events
             Defines = defines
             Opaque = false } ]
+
+let private joined (defines: Definition list) (events: Event list) : ReactiveGraph = joinedWith false defines events
 
 /// A private module value s holding the signal created on line 1.
 let private signalOnLine1 =
@@ -336,6 +340,33 @@ let tests =
                   "loop.Value <- loop.Value + 1 reads loop for its value first"
 
               Expect.isEmpty (writeAt "Hazards.fs" "wfWrite").ReadBefore "wf is read after the write, and Peek is untracked"
+
+          testCase "a friend assembly reaches what is internal"
+          <| fun () ->
+              // let internal s = createSignal 0 (line 1); let internal reset () = s.Value <- 0, which the entry point
+              // calls.
+              let value =
+                  { Key = Global "P:Synthetic.s"
+                    Name = "s"
+                    Params = 0
+                    Public = false
+                    Internal = true
+                    Site = line 1 }
+
+              let reset = { privateFn "reset" 0 with Internal = true }
+
+              let events =
+                  signalOnLine1
+                  @ [ Write(s, line 2, Must, Computed([], false), line 2, [ Body reset.Key ])
+                      Call(reset.Key, [], line 3, Must, [ EntryPoint ]) ]
+
+              let alone = joinedWith false [ value; reset ] events
+              let friends = joinedWith true [ value; reset ] events
+
+              Expect.isFalse alone.Nodes[line 1].Escapes "without friends, s stays in the assembly"
+              Expect.isTrue friends.Nodes[line 1].Escapes "a friend can read s"
+              Expect.equal alone.Writes.Head.Contexts [ TopLevel ] "reset runs from the entry point only"
+              Expect.equal friends.Writes.Head.Contexts [ TopLevel; UnknownContext ] "and from a friend's code"
 
           testCase "a node is created at init only when every create runs on every module initialisation"
           <| fun () ->

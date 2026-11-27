@@ -19,6 +19,8 @@ let private appProject = Path.Combine(appDir, "ReactiveApp.fsproj")
 let private basics = Path.Combine(appDir, "Basics.fs")
 let private hazards = Path.Combine(appDir, "Hazards.fs")
 let private unknowns = Path.Combine(appDir, "Unknowns.fs")
+let private friendsDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveFriends")
+let private friends = Path.Combine(friendsDir, "Friends.fs")
 
 /// The names the operating system gives this process's threads, where it can name them: a managed thread's name is
 /// its OS thread description on Windows and its comm on Linux.
@@ -767,6 +769,39 @@ let tests =
               do! s.Server.Publisher.Flushed()
               let line = markerLine s unknowns "@writeO"
               Expect.isEmpty (ranvierOf s unknowns |> List.filter (fun d -> d.Range.Start.Line = line)) "nothing at the unknown write"
+          }
+
+          testTask "a node a friend assembly may read is not dead" {
+              let project = Path.Combine(friendsDir, "ReactiveFriends.fsproj")
+              let! s = startSessionWith friendsDir [ project ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ friends ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s friends).IsEmpty)
+              let dead = ranvierOf s friends |> List.filter (fun d -> d.Code = "RVR003") |> List.map _.Range.Start.Line
+
+              Expect.contains dead (markerLine s friends "@touchAlone") "a private node nothing reads is dead"
+
+              Expect.isFalse
+                  (List.contains (markerLine s friends "@touchShared") dead)
+                  "InternalsVisibleTo lets Friend read the internal node"
+          }
+
+          testTask "an InternalsVisibleTo attribute in a source file opens the internal functions to friends" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              let w2 () = ranvierOf s hazards |> List.exists (fun d -> d.Code = "RVR002" && d.Range.Start.Line = markerLine s hazards "@w2")
+              do! eventually "RVR002 on @w2, where main is twoWrites' only caller" w2
+
+              let attribute = "\n[<assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Friend\")>]\ndo ()\n"
+              do! s.Lsp.DidChange(hazards, 1, append s hazards attribute)
+              do! eventually "the edit published" (fun () -> hasVersion s hazards 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle (serviceOf s)
+              do! s.Server.Host.Read ignore
+              do! s.Server.Publisher.Flushed()
+
+              Expect.isFalse (w2 ()) "Friend may call twoWrites, in a context the graph cannot see"
           }
 
           testTask "turning it off withdraws hazards" {

@@ -144,7 +144,9 @@ type private UnitEntry =
 type private FileEntry =
     { Stamp: string
       Units: UnitEntry[]
-      ByKey: IReadOnlyDictionary<DeclarationKey, UnitEntry> }
+      ByKey: IReadOnlyDictionary<DeclarationKey, UnitEntry>
+      /// The file's text names InternalsVisibleTo
+      Friends: bool }
 
 /// A unit of a result being read: FCS objects, kept only while its job runs
 [<NoEquality; NoComparison>]
@@ -164,6 +166,8 @@ type private Plan =
       Mark: int64
       Stamp: string
       Units: PlannedUnit[]
+      /// The file's text names InternalsVisibleTo
+      Friends: bool
       /// Builds the file's symbol uses: worker, under the file's lock, in a read of its own before the first walk. A plan
       /// whose units are all reused builds none.
       Uses: unit -> FSharpSymbolUse[] }
@@ -186,6 +190,21 @@ module private ReactivePlan =
 
     let isSignature (path: string) =
         path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase)
+
+    /// The text may give the assembly's internals to a friend assembly: it names InternalsVisibleTo. A text search, so a
+    /// mention in a comment counts too, which only makes more nodes escape.
+    let namesFriends (text: string) =
+        text.Contains("InternalsVisibleTo", StringComparison.Ordinal)
+
+    /// A file the build generates for the project (the SDK's AssemblyInfo, where `<InternalsVisibleTo>` items land)
+    /// names InternalsVisibleTo. One that cannot be read counts as naming it.
+    let generatedNameFriends (graph: ProjectGraph) =
+        graph.Spec.GeneratedFiles
+        |> List.exists (fun f ->
+            try
+                File.Exists f && namesFriends (File.ReadAllText f)
+            with _ ->
+                true)
 
     let private inFile (path: string) (r: range) =
         r.StartLine > 0 && String.Equals(r.FileName, path, StringComparison.OrdinalIgnoreCase)
@@ -276,6 +295,7 @@ module private ReactivePlan =
                   Mark = mark
                   Stamp = envStamp view
                   Units = units
+                  Friends = namesFriends view.Text
                   Uses =
                     fun () ->
                         results.GetAllUsesOfAllSymbolsInFile()
@@ -309,7 +329,7 @@ module private ReactivePlan =
           Text = u.Source
           Fragment = fragment }
 
-    let entry (stamp: string) (units: UnitEntry[]) : FileEntry =
+    let entry (plan: Plan) (units: UnitEntry[]) : FileEntry =
         let byKey = Dictionary<DeclarationKey, UnitEntry>(HashIdentity.Structural)
 
         for u in units do
@@ -317,9 +337,10 @@ module private ReactivePlan =
             | ValueSome key -> byKey[key] <- u
             | ValueNone -> ()
 
-        { Stamp = stamp
+        { Stamp = plan.Stamp
           Units = units
-          ByKey = byKey }
+          ByKey = byKey
+          Friends = plan.Friends }
 
 /// A job of the queue: its file, its token and, once it has planned, the result it reads
 [<Sealed; AllowNullLiteral>]
@@ -333,7 +354,9 @@ type private RunningJob(key: FileKey, cancellation: CancellationTokenSource) =
 [<NoEquality; NoComparison>]
 type private Attachment =
     { Checked: IDisposable
-      Watch: Ranvier.Owner }
+      Watch: Ranvier.Owner
+      /// A file the build generates for the project names InternalsVisibleTo: read once, by the graph's first job
+      GeneratedFriends: Lazy<bool> }
 
 /// <summary>
 /// The Ranvier analysis (spec §6.4), which exists only while <c>FSharpConfig.RanvierAnalysis</c> is on. It extracts the
@@ -529,7 +552,7 @@ type internal ReactiveService
             try
                 dropGone ()
 
-                let struct (live, previous) =
+                let struct (attachment, previous) =
                     lock gate (fun () ->
                         let previous =
                             match files.TryGetValue key.Graph with
@@ -539,11 +562,16 @@ type internal ReactiveService
                                 | _ -> ValueNone
                             | _ -> ValueNone
 
-                        struct (attached.ContainsKey key.Graph, previous))
+                        match attached.TryGetValue key.Graph with
+                        | true, a -> struct (ValueSome a, previous)
+                        | _ -> struct (ValueNone, previous))
 
-                if not live then
-                    return false
-                else
+                match attachment with
+                | ValueNone -> return false
+                | ValueSome attachment ->
+                    // Read here, off the gate, so the join finds it read
+                    attachment.GeneratedFriends.Force() |> ignore
+
                     match! openFile key ct with
                     | Kept(identity, planned) ->
                         mark <- planned
@@ -581,7 +609,7 @@ type internal ReactiveService
                             i <- i + 1
 
                         if not moved then
-                            commit key (ReactivePlan.entry plan.Stamp entries)
+                            commit key (ReactivePlan.entry plan entries)
 
                         return moved
             finally
@@ -596,30 +624,35 @@ type internal ReactiveService
             queued[key] <- result
             queue.Enqueue key
 
-    /// Under gate: the project's fragments, when some were stored since its last join and no job of it is queued
-    let toJoin (graph: ProjectGraph) : Fragment list option =
-        if
+    /// Under gate: the project's fragments, and whether the assembly gives its internals to friends, when some were
+    /// stored since its last join and no job of it is queued
+    let toJoin (graph: ProjectGraph) : struct (Fragment list * bool) voption =
+        match attached.TryGetValue graph with
+        | true, attachment when
             not disposed
             && unjoined.Contains graph
             && not (queued.Keys |> Seq.exists (fun k -> obj.ReferenceEquals(k.Graph, graph)))
-        then
+            ->
             unjoined.Remove graph |> ignore
 
-            [ match files.TryGetValue graph with
-              | true, byPath ->
-                  for f in byPath.Values do
+            let entries =
+                match files.TryGetValue graph with
+                | true, byPath -> List.ofSeq byPath.Values
+                | _ -> []
+
+            let fragments =
+                [ for f in entries do
                       for u in f.Units do
                           match u.Fragment with
                           | Some fragment -> yield fragment
-                          | None -> ()
-              | _ -> () ]
-            |> List.sortBy (fun f -> f.File, f.StartLine)
-            |> Some
-        else
-            None
+                          | None -> () ]
+                |> List.sortBy (fun f -> f.File, f.StartLine)
 
-    let join (graph: ProjectGraph) (fragments: Fragment list) =
-        let built = worker.Run(fun () -> Join.build fragments)
+            ValueSome(struct (fragments, attachment.GeneratedFriends.Value || entries |> List.exists _.Friends))
+        | _ -> ValueNone
+
+    let join (graph: ProjectGraph) (fragments: Fragment list) (friends: bool) =
+        let built = worker.Run(fun () -> Join.buildWith friends fragments)
 
         let stored =
             lock gate (fun () ->
@@ -652,8 +685,8 @@ type internal ReactiveService
                 take ()
 
     /// Under gate: the job ended. Its file is queued again when `again`; an offer queued since of the result it read is
-    /// done. The project's fragments when they are to be joined.
-    let finish (current: RunningJob) (again: bool) : Fragment list option =
+    /// done. What toJoin gives for the project.
+    let finish (current: RunningJob) (again: bool) : struct (Fragment list * bool) voption =
         let key = current.Key
         running <- null
 
@@ -695,13 +728,13 @@ type internal ReactiveService
                         }
 
                     match lock gate (fun () -> finish current again) with
-                    | Some fragments ->
+                    | ValueSome(struct (fragments, friends)) ->
                         try
-                            join current.Key.Graph fragments
+                            join current.Key.Graph fragments friends
                         with ex ->
                             if not (quietly ex) then
                                 log "joining the project graph failed" ex
-                    | None -> ()
+                    | ValueNone -> ()
 
                     current.Cancellation.Dispose()
                     current <- lock gate take
@@ -830,7 +863,8 @@ type internal ReactiveService
         else
             let attachment =
                 { Checked = graph.Checked.Subscribe(fun (_, path) -> onChecked graph path)
-                  Watch = watch graph }
+                  Watch = watch graph
+                  GeneratedFriends = lazy (ReactivePlan.generatedNameFriends graph) }
 
             graph.OnWholeCheck(Some(hookFor graph))
 

@@ -92,6 +92,9 @@ type Definition =
       /// Callable from code outside the project graph: accessible outside the assembly, or a member reached through
       /// dispatch (an override, an interface implementation). Its callers include unknown ones.
       Public: bool
+      /// Not Public, but accessible to the whole assembly (internal, inside entities that are public or internal): a
+      /// friend assembly (InternalsVisibleTo) can call it.
+      Internal: bool
       Site: Site }
 
 type Fragment =

@@ -121,8 +121,9 @@ let private kindName (kind: NodeKind) =
     | Boundary -> "boundary"
     | Editable -> "editable"
 
-/// The state of the fixpoint over the project's call graph, and the queries the graph is read with.
-type private Project(fragments: Fragment list) =
+/// The state of the fixpoint over the project's call graph, and the queries the graph is read with. With friends, the
+/// assembly gives its internals to friend assemblies, whose code the graph cannot see.
+type private Project(fragments: Fragment list, friends: bool) =
     let events = fragments |> List.collect (fun f -> f.Events)
     let defs = Dictionary<SymbolKey, Definition>()
     let binds = Dictionary<SymbolKey, ResizeArray<NodeRef>>()
@@ -137,6 +138,9 @@ type private Project(fragments: Fragment list) =
     do
         for fragment in fragments do
             for d in fragment.Defines do
+                // A friend assembly calls what is internal as code outside the assembly calls what is public
+                let d = if friends && d.Internal then { d with Public = true } else d
+
                 match defs.TryGetValue d.Key with
                 | true, known -> defs[d.Key] <- { known with Public = known.Public || d.Public }
                 | _ -> defs[d.Key] <- d
@@ -400,9 +404,10 @@ let private repeatsWithin (p: Project) : Frame list -> bool =
 
     inRepeated
 
-/// The project graph of the fragments of one project.
-let build (fragments: Fragment list) : ReactiveGraph =
-    let p = Project fragments
+/// The project graph of the fragments of one project. internalsVisible: the assembly carries InternalsVisibleTo, so
+/// friend assemblies may call its internal functions and read its internal values, as outside code does its public ones.
+let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGraph =
+    let p = Project(fragments, internalsVisible)
     p.Fixpoint()
 
     let bodies =
@@ -636,3 +641,6 @@ let build (fragments: Fragment list) : ReactiveGraph =
       Readers = readers :> IReadOnlyDictionary<_, _>
       Writes = [ for at in order -> writes[at] ]
       Complete = fragments |> List.forall (fun f -> not f.Opaque) }
+
+/// The project graph of the fragments of one project whose assembly gives no friend assembly its internals.
+let build (fragments: Fragment list) : ReactiveGraph = buildWith false fragments

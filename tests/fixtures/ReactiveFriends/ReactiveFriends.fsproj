@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Friends.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The SDK writes this into the AssemblyInfo it generates under obj: a friend assembly may read internal nodes -->
+    <InternalsVisibleTo Include="Friend" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Ranvier" Version="0.2.4" />
+  </ItemGroup>
+</Project>

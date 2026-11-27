@@ -427,6 +427,23 @@ let private isPublic (m: FSharpMemberOrFunctionOrValue) =
             | Some e -> entityPublic e
             | None -> true))
 
+/// Accessible to the whole assembly, so to a friend assembly too: public or internal, inside entities that are public
+/// or internal. Unreadable counts as accessible.
+let private isAssemblyWide (m: FSharpMemberOrFunctionOrValue) =
+    let wide (a: FSharpAccessibility) = a.IsPublic || a.IsInternal
+
+    let rec entityWide (e: FSharpEntity) =
+        wide e.Accessibility
+        && (match e.DeclaringEntity with
+            | Some p -> entityWide p
+            | None -> true)
+
+    attempt true (fun () ->
+        wide m.Accessibility
+        && (match m.DeclaringEntity with
+            | Some e -> entityWide e
+            | None -> true))
+
 /// A member reached through dispatch: an override, an interface implementation or a dispatch slot. A dispatched call
 /// is opaque to the walk, and code outside the project graph (string, a collection, the host) may make one. A readable
 /// module function or value never is; anything whose flags cannot be read counts as dispatched.
@@ -1759,10 +1776,13 @@ type private Walker(model: ApiModel, file: string) =
             for r in w.RefsOf(ctx, result) |> List.distinct do
                 emit (Bind(key, r))
 
+        let outside = isPublic v || isDispatched v
+
         { Key = key
           Name = attempt "" (fun () -> v.DisplayName)
           Params = ps.Length
-          Public = isPublic v || isDispatched v
+          Public = outside
+          Internal = not outside && isAssemblyWide v
           Site = site (locationOf file v body.Range) }
 
     member w.Init(action: FSharpExpr) : unit =
