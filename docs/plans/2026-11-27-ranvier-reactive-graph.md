@@ -17,7 +17,7 @@
 
 **Tech Stack:**
 - F# / .NET 10, the fickle-fsharp FCS fork (branch `fickle_decl`).
-- Ranvier 0.2.0 and Ranvier.Traced 0.2.0, in fixtures only.
+- Fixtures: Ranvier 0.2.4 and Ranvier.Traced 0.2.4 (Task 3b; Tasks 1–3 ran on 0.2.0). The server's own Ranvier is also 0.2.4 (Task 3a).
 - Ionide.LanguageServerProtocol 0.7.0, Expecto 11.1.1.
 - No new NuGet package, and no new package reference in any shipped project.
 
@@ -480,6 +480,171 @@ Added 2026-11-27 at the owner's request ("bump the server's Ranvier to 0.2.4 too
 
 ---
 
+### Task 3b: Ranvier 0.2.4 in the analysis, two soundness fixes, scope CEs
+
+Added 2026-11-27 (owner: "use newest ranvier too; check compatibility with CEs"). Spec §6.3.1 holds the rules. `docs/research/2026-11-27-ranvier-0.2.4-ce-semantics.md` holds the evidence: §6 for typed-tree shapes and keys, §7 for API drift. Where the note and this task differ, this task wins.
+
+**Files:**
+- Modify: `tests/fixtures/Reactive/Reactive.fsproj`: `Ranvier` `0.2.0` → `0.2.4`. Compile `Ces.fs` after `Calls.fs`, before `Program.fs`.
+- Create: `tests/fixtures/Reactive/Ces.fs`.
+- Modify: `tests/fixtures/Reactive/Program.fs`: `main` also calls `Ces.batchedWrites ()`. Keep every existing line.
+- Modify: `src/Rfs.Reactive/ApiModel.fs`, `src/Rfs.Reactive/Extract.fs`, and `src/Rfs.Reactive/Model.fs` only if a new `Slot` or `Role` case needs it (update `Fragment.rebase` if a `Frame` changes).
+- Create: `tests/Rfs.Reactive.Tests/CeTests.fs` (list `Reactive.Ces`). Existing test files change only where a test checks the API table.
+
+**Interfaces**
+- Consumes: `Extract`, `Join.build`, `ReactiveGraph.Readers`, `WriteInfo.Contexts`, `NodeInfo.UnknownReaders`/`ReadsUnknown` (Tasks 2–3).
+- Produces, for Task 3c:
+  - a role that passes an argument's flow through, a lambda included (`Delay`, `Return`, `ReturnFrom`);
+  - structural handling of the builder members `Zero`, `Return`, `ReturnFrom`, `Combine`, `While`, `For` over a sequence, `TryWith`, `TryFinally` and `Using`, with:
+    - `Combine`'s second part, `TryFinally`'s two parts and `Using`'s body run now, in the current frames, Must;
+    - `While`'s and `For`'s bodies run now under `Frame.Loop`, May;
+    - `TryWith`'s handler runs now, May.
+
+**Fixture** (`Ces.fs`; adjust an API name only where 0.2.4 spells it differently, keeping each marker on its line; at most one create call per line):
+
+```fsharp
+module Ces
+
+open Ranvier
+open Ranvier.CE
+
+let private a = createSignal 0 // @ceA
+let private b = createSignal 0 // @ceB
+let private watch = createEffect (fun () -> a.Value + b.Value |> ignore) // @ceWatch
+
+let internal batchedWrites () =
+    batched {
+        a.Value <- 1 // @ceBw1
+        b.Value <- 2 // @ceBw2
+    }
+
+let private peekE = createEffect (fun () -> untracked { return a.Value } |> ignore) // @ceUntracked
+let private rootE = createEffect (fun () -> createRoot (fun _ -> b.Value) |> ignore) // @rootRead
+let private rootCeE = createEffect (fun () -> root { return a.Value } |> ignore) // @rootCe
+let private cleanupE = createEffect (fun () -> cleanup { b.Value |> ignore }) // @ceCleanup
+let private seqE = createEffect (fun () -> seq { yield a.Value } |> Seq.iter ignore) // @ceSeq
+let private taskE = createEffect (fun () -> (task { return b.Value }).Result |> ignore) // @ceTask
+
+type internal OnceBuilder() =
+    member _.Zero() = ()
+    member _.Delay(f: unit -> unit) = f
+    member _.Run(f: unit -> unit) = f ()
+
+let internal once = OnceBuilder()
+let private onceE = createEffect (fun () -> once { a.Value |> ignore }) // @ceOnce
+let private dispatchE = createEffect (fun () -> dispatch Graph.Current { b.Value |> ignore }) // @ceDispatch
+let private edited = createEditable (fun () -> a.Value) // @ceEditable
+let private isEditedR = Editable.isEdited edited
+let private structE = createEffect (fun () -> isEditedR.ReadTracked() |> ignore) // @ceStruct
+```
+
+- [ ] **Step 1: Move the fixture to 0.2.4 and add `Ces.fs`.** Build the test project (Global Constraints).
+  Expected: it compiles, and every existing test passes unchanged. Task 4's six expected lens texts (task-3-report "Fix round 2") still hold.
+- [ ] **Step 2: Write the failing tests** (list `Reactive.Ces`):
+  - `a read inside createRoot is tracked by the enclosing effect`: `Readers[@ceB]` holds `(@rootRead, Must)`. Today it fails, because `createRoot` is modelled `Untracked`.
+  - `root runs its body now in the caller's tracking`: `Readers[@ceA]` holds `(@rootCe, Must)`.
+  - `batched is batch`: `@ceBw1` and `@ceBw2` have contexts `[InBatch]`.
+  - `untracked records no read`: no reader in `Readers[@ceA]` is at `@ceUntracked`.
+  - `cleanup runs later and untracked`: no reader in `Readers[@ceB]` is at `@ceCleanup`.
+  - `seq and task bodies are opaque but sound`: `Readers[@ceA]` holds `(@ceSeq, May)` and `Readers[@ceB]` holds `(@ceTask, May)`, and both nodes have `UnknownReaders = true`.
+  - `a builder defined in the project is followed`: `Readers[@ceA]` holds a reader at `@ceOnce` (May or Must).
+  - `dispatch stays opaque`: `Readers[@ceB]` holds `(@ceDispatch, May)`, and `@ceB` has `UnknownReaders = true`.
+  - `a node in a Ranvier struct stays a node`: `@ceStruct` has `ReadsUnknown = true`, or `Readers[@ceEditable]` holds `@ceStruct`. Today neither is true: `canBeNode` treats a Ranvier value type as data.
+  - `the walk never falls back on the fixture`: no fragment of any fixture file is the walk's exception fallback.
+  - `new 0.2.4 lambda creators are modelled` (ApiModel): each entry below exists in the 0.2.4 assembly with the stated slot indices.
+- [ ] **Step 3: Run.** Expected: the createRoot, struct and scope-builder tests fail. The seq/task/dispatch/project-builder ones may already pass; keep them, since they pin the sound outcome.
+- [ ] **Step 4: Implement.**
+  - **ApiModel:**
+    - `Ranvier.Api.createRoot` becomes `Scope(0, Slot.RunsNow)`, and the Model doc that lists `createRoot` under `Untracked` is corrected.
+    - Add `Ranvier.IReactive`1.ReadTracked` and `Ranvier.ITryReactive`1.ReadTryTracked` as `ReadsTracked` on the receiver.
+    - Add the lambda creators below. Check each index against the 0.2.4 signature by reflection, and record the check in the report.
+      - `createMemoOn` and `createMemoWithOn`: Memo, `[0 Tracked; 1 Untracked]`.
+      - `createMemoOnWithComparer` and `createOwningMemoOnWithComparer`: Memo, `[1 Tracked; 2 Untracked]`, custom comparer.
+      - `createAsyncOn` and `createAsyncWithOn`: AsyncValue, `[0 Tracked; 1 Deferred]`.
+      - `createAsyncOnWithPolicy` and `createOwningAsyncOnWithPolicy`: AsyncValue, `[1 Tracked; 2 Deferred]`.
+      - `createStreamOn`: AsyncValue, `[0 Tracked; 1 Deferred]`.
+      - `createStreamFoldOn`: AsyncValue, its `fold` and `start` slots `Deferred` and its `read` slot `Tracked`.
+    - `Signal`/`Memo`/`AsyncMemo`/`AsyncSource`/`StreamMemo` `map`, `map2`, `zip` and `bind` stay `Opaque`: a role cannot yet say "this node argument is read by the node created".
+  - **Scope CEs:**
+    - The builder values `Ranvier.CE.Builders.<name>` (all fourteen) have no node effect.
+    - `Delay` of `BatchedBuilder`, `UntrackedBuilder`, `CleanupBuilder` and `RootBuilder` passes its lambda through.
+    - Their `Run` is a scope over the lambda that `Delay` wraps: Batch, Untracked, Deferred and RunsNow respectively.
+    - Their structural members follow the Interfaces rules above. `RootBuilder.Bind`/`BindReturn` on the owner token: no read; the continuation runs now, and its parameter is an `Owner`, not a node.
+    - `GraphCeExtensions.Graph.Run`/`Owner.Run` are `Scope(…, RunsNow)` over their `Delay` lambda.
+    - `dispatch` and `DispatchBuilder` stay `Opaque`.
+    - Members of the node builders (`MemoBuilder`, `EffectBuilder`, …) stay `Opaque` until Task 3c.
+  - **Overloads:** where one key covers overloads with different semantics, choose by the first parameter's type. An overload the model does not list is `Opaque`.
+  - **Extract `canBeNode`:** a Ranvier type that implements `Ranvier.IReactive`1` or `Ranvier.ITryReactive`1` can hold a node, value type or not.
+- [ ] **Step 5: Run the suite.** Expected: all pass, unfiltered.
+- [ ] **Step 6: Commit** `feat(reactive): Ranvier 0.2.4, createRoot runs now, scope CEs`.
+
+---
+
+### Task 3c: Ranvier's node-creating CEs
+
+Spec §6.3.1. The mapping is the research note's "Mapping proposal" (M.1), with the simplifications below. Where the two differ, this task wins.
+
+**Files:**
+- Modify: `tests/fixtures/Reactive/Ces.fs` (append only), `src/Rfs.Reactive/ApiModel.fs`, `src/Rfs.Reactive/Extract.fs`, `src/Rfs.Reactive/Model.fs` if needed.
+- Modify: `tests/Rfs.Reactive.Tests/CeTests.fs`.
+
+**Interfaces**
+- Consumes: Task 3b's pass-through role and structural members.
+- Produces: a `Create` for every recognised node CE, at its builder keyword's range, with kind:
+  - `memo`: Memo.
+  - `effect`: Effect.
+  - `signal`: Signal.
+  - `editable` and `draft`: Editable.
+  - `boundary`: Boundary.
+  - `asyncMemo` and `stream`: AsyncValue.
+
+  `row` creates no node.
+
+**Rules.** `N` is the CE's node; "caller frames" are the frames at the `Run` call.
+- **Cold `Run`** (the intrinsic key):
+  - `memo` and `effect`: the body is walked in `Tracked(N, true)`.
+  - `editable`, `draft` and `boundary`: the body is walked in `Tracked(N, false)`, as their `create*` slots are.
+  - `asyncMemo` and `stream`: the body is walked in `Untracked :: Tracked(N, false) ::` caller frames, because their bodies are untracked except for `let!` reads.
+- **Bound `Run`** (the extension key): the prefix is walked twice.
+  1. Once in the caller frames, at the caller's certainty, stopping on each path at the first reactive bind, of which only the source argument is walked.
+  2. Once more as cold above, at May.
+
+  A probe cannot tell static from dynamic, so the second walk is always emitted.
+- **Reactive `Bind`/`BindReturn`** (first parameter a node type, `IReactive`1`, a `MergeSources` carrier or a `withComparer`/`tryRead` wrapper):
+  - The read is `Read(refs(source), source argument's range, Tracked(N, c) ::` the frames outside this CE`)`.
+  - `c` is the bind's certainty in the body. Tracking resumes at N even inside a continuation.
+  - The continuation is walked in `Untracked :: Tracked(N, false) ::` caller frames. Its parameter is the read value, not the node.
+- **Merges and wrappers:** `MergeSources(a, b)` flows `refs a ∪ refs b`. `withComparer` and `tryRead` pass their source's refs through; `withComparer` also marks the create's custom comparer.
+- **Tokens:** a token bind (`previous`, `previousOr`, `cancellationToken`, `owner`) reads nothing, and its continuation stays in the current region.
+- **`return!` and `ReturnFrom m`:** a tracked read of `m` by N. A bound `return!` tail also makes the `Run` result May the refs of `m`.
+- **Headers:** a `For` whose first parameter is a header type is the header, not a loop. `comparer` and `option` set the custom comparer. `pending` and `failed` lambdas are walked in `Tracked(N, false)`.
+- **Timing:** a CE with a timing header (`debounce`, `throttle`, `throttleFirst`, `throttleLast`, `clock`), or whose bind source is a `debounced*`/`throttled*` call, stays entirely `Opaque`.
+- **Fallback:** an `asyncMemo` task bind's continuation is `Deferred`. `stream`'s `fold` folder is opaque.
+- **`signal { }`:** the body is walked once in the caller frames, Must. Its result is the initial value, not a write.
+- **`row { }`:** the `Delay` lambda is a lambda value. Its bind sources are read in that lambda's frames, not resumed to any node. Its continuation is `Untracked ::` those frames.
+- Any node-builder member or overload not covered here makes its whole CE `Opaque`, which is Task 3b's behaviour.
+
+- [ ] **Step 1: Write the failing tests**, appending fixtures to `Ces.fs` with one marker per case:
+  - a cold `memo { return a.Value + 1 }`: `(N, Must)` in `Readers[@ceA]`;
+  - a bound `memo { let! x = a in return x + b.Value }`: `a` → N Must; no reader of `b` at N;
+  - two sequential `let!`s: both sources → N;
+  - a prefix read in a bound memo created inside an effect E: the read has readers E (Must) and N (May);
+  - a `let!` nested inside a continuation: tracked by N;
+  - `and!`: both sources → N;
+  - a `previous` token: no self edge;
+  - an `effect { let! x = a in b.Value <- x }`: the write's contexts are `[InTracked N]`;
+  - a cold `asyncMemo { return a.Value }`: no reader of `a` at N;
+  - a `debounce` header memo: its reads are May with `UnknownReaders`, as in Task 3b;
+  - `withComparer`: the create's `CustomComparer = true`;
+  - `signal { return a.Value }` inside an effect E: `a` → E;
+  - a `row` handed to an opaque function: `UnknownReaders`.
+- [ ] **Step 2: Run.** Expected: they fail.
+- [ ] **Step 3: Implement** the rules above.
+- [ ] **Step 4: Run the suite**, unfiltered. Expected: all pass, and Task 3b's tests are unchanged.
+- [ ] **Step 5: Commit** `feat(reactive): Ranvier node CEs`.
+
+---
+
 ### Task 4: Lens queries and their text
 
 **Files:**
@@ -636,10 +801,11 @@ do orphan.Value <- 3 // @deadWrite
 - Produces: the runner's stdout, one line per observed edge, `{sourceFile}:{sourceLine} -> {readerFile}:{readerLine}`.
 
 - [ ] **Step 1: Create the runner.**
-  - It references `Ranvier.Traced` 0.2.0, and compiles `../Reactive/Basics.fs` and `../Reactive/Calls.fs` as links, then `Run.fs`.
+  - It references `Ranvier.Traced` 0.2.4, and compiles `../Reactive/Basics.fs`, `../Reactive/Calls.fs` and `../Reactive/Ces.fs` as links, then `Run.fs`.
+    - `Ces.fs` is the ground truth for Tasks 3b–3c's CE mapping. Every CE node's traced `Site` must map to its builder keyword's fixture line. If the trace attributes CE nodes to a Ranvier source line instead, stop with NEEDS_CONTEXT and report what `Site` holds.
     - `Hazards.fs` is left out: its `looper` never settles by design.
     - `Unknowns.fs` is left out: its `sink` is a parameter.
-  - `Run.fs` calls every public scenario function: `Basics.counter`, `Basics.untracked`, `Basics.branches true`, `Basics.branches false`, `Calls.stored`. Referencing `Calls` runs its module-level `do` bindings.
+  - `Run.fs` calls every public scenario function: `Basics.counter`, `Basics.untracked`, `Basics.branches true`, `Basics.branches false`, `Calls.stored`, `Ces.batchedWrites` (it writes `Ces`'s signals, so its effects re-run). Referencing `Calls` and `Ces` runs their module-level `do` bindings.
   - After each call it takes `Ranvier.Trace.snapshot Graph.Current` (`Ranvier/src/Ranvier/TraceApi.fs:268`), maps `Sources` to `Site` strings through the snapshot nodes' `Site` (`File.fs:line`), and prints the union.
   - Fixture rule: at most one create call per line, because a trace site carries no column.
 - [ ] **Step 2: Write the failing test.** `every traced edge is in the static may graph`:

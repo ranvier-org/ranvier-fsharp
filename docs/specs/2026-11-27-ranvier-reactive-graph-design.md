@@ -237,6 +237,38 @@ for these and must not decide them.
 - **Copy out, then drop.** A fragment holds ranges, symbol keys and small records, never FCS symbols or `FSharpExpr`
   objects, so the typed tree is not kept alive past the walk.
 
+#### 6.3.1 Computation expressions (added 2026-11-27, owner: "use newest ranvier too; check compatibility with CEs")
+
+The analysis targets Ranvier 0.2.4, the newest on nuget.org (measured here, 2026-11-27). It adds the `Ranvier.CE`
+builders `signal`, `memo`, `effect`, `asyncMemo`, `stream`, `editable`, `draft`, `boundary`, `row`, `cleanup`,
+`batched`, `untracked`, `root` and `dispatch`. The facts below are from source at ranvier-org/Ranvier `74a3479` and
+from probes run against the package. The research note is `docs/research/2026-11-27-ranvier-0.2.4-ce-semantics.md`.
+
+- **Shape.** FCS's unoptimised typed tree keeps every builder member as a call. A CE is an applied lambda over the
+  builder value, `Run(Delay(fun () -> body))`, with the builder keyword's range. A CE whose top step is a reactive
+  bind calls an extension `Run` (`Ranvier.CE.BuilderExtensions.<X>Builder.Run`); one without calls the intrinsic
+  `Ranvier.CE.<X>Builder.Run`. Overloads share a key, so a member's role is chosen by its first parameter's type.
+- **Nodes.** Each node builder creates its node synchronously inside `Run`, at the builder keyword.
+- **Reads.** A `let!`/`and!`/`match!` source is a tracked read by the CE's own node, including a bind nested inside a
+  continuation. The code after a reactive bind runs untracked, inside the node's run. Writes there wait for that run.
+- **The prefix** (code before the first reactive bind):
+  - in a CE with no bind, it is the node's tracked body (`memo`, `effect`, `editable`, `draft`, `boundary`), or its
+    untracked body (`asyncMemo`, `stream`);
+  - in a CE with a bind, it runs once inside `Run` in the caller's tracking, and it may run again inside the node on
+    every evaluation. Which of the two happens is decided at run time, so the analysis assumes both.
+- **Scopes.** `batched` is `batch`, `untracked` is `untrack`, `cleanup` is `onCleanup`. `root` and `createRoot` change
+  only the owner: their body runs now, in the caller's tracking (`Core.fs:4389-4402`).
+- **Stays opaque.** `dispatch` bodies (they run inline or on a later drain), and any CE with a timing header
+  (`debounce`, `throttle`, `throttleFirst`, `throttleLast`, `clock`) or a `debounced*`/`throttled*` source, since a timer
+  sits between the write and the node. The same goes for a builder member outside the `Run(Delay …)` shape, and any
+  member or overload the model does not list.
+- **Node-carrying structs.** In 0.2.4 the `and!` carriers, `withComparer`/`tryRead` wrappers and the
+  `Editable`/`Projection`/`Lookup` descriptors are .NET structs that hold a node. A Ranvier type that implements
+  `IReactive<'T>` or `ITryReactive<'T>` can hold a node, value type or not.
+- **Every other CE** (`seq`, `task`, `async`, Ranvier.View and Ranvier.Css builders) is an ordinary call into code the
+  analysis does not model: its lambdas are opaque. A project-defined builder is project code and is followed like any
+  project function. No CE shape may make the walk fail.
+
 ### 6.4 Scheduling and priority
 
 0. **Everything below runs only while the option is on.**
