@@ -441,6 +441,7 @@ module internal WholeFile =
                                 task {
                                     let clock = Diagnostics.Stopwatch.StartNew()
                                     let mutable built = ValueNone
+                                    let mutable checkResults = Unchecked.defaultof<_>
 
                                     while built.IsNone do
                                         ct.ThrowIfCancellationRequested()
@@ -448,15 +449,8 @@ module internal WholeFile =
                                         let attempt =
                                             try
                                                 project.FlightHook "uses" path ct
-                                                let checkResults = result.CheckResultsNotKept
-                                                let fileUses = SymbolUses.ofCheckWithParse (box result) (Some parseTree) checkResults ct
-
-                                                if lock.IsNone then
-                                                    match project.WholeCheckHook with
-                                                    | Some hook -> hook path version checkResults
-                                                    | None -> ()
-
-                                                ValueSome fileUses
+                                                checkResults <- result.CheckResultsNotKept
+                                                ValueSome(SymbolUses.ofCheckWithParse (box result) (Some parseTree) checkResults ct)
                                             with :? SupersededLineDirectivesException when clock.Elapsed < Setup.DirectiveWait ->
                                                 ValueNone
 
@@ -465,6 +459,18 @@ module internal WholeFile =
                                         | ValueNone -> do! Task.Delay(5, ct)
 
                                     project.CountUsesBuilt()
+
+                                    // An observer of the uses' check results: its failure is traced, as the declaration path's are. It is
+                                    // no fault of the project, whose reads it would end, and not the uses'.
+                                    if lock.IsNone then
+                                        match project.WholeCheckHook with
+                                        | Some hook ->
+                                            try
+                                                hook path version checkResults
+                                            with ex when not (ex :? OperationCanceledException) ->
+                                                Diagnostics.Trace.WriteLine $"Rfs.Checker: the whole-check hook failed for %s{path}: %O{ex}"
+                                        | None -> ()
+
                                     return built.Value
                                 }),
                             ct

@@ -833,4 +833,24 @@ type DerivedCtor(seed: int) =
               let struct (_, _, hadImplementation) = ours[0]
               Expect.isTrue hadImplementation "the hook gets the check results the uses were built from"
               s.Graph.OnWholeCheck None
+          }
+
+          testTask "a throwing whole-check hook does not fail the uses it observed" {
+              let! (s: Session) = startWith FileMode.FileLevel
+              use _ = (s :> IAsyncDisposable)
+              let calls = ref 0
+
+              s.Graph.OnWholeCheck(
+                  Some(fun path _ _ ->
+                      if String.Equals(path, a, StringComparison.OrdinalIgnoreCase) then
+                          Interlocked.Increment &calls.contents |> ignore
+                          failwith "the observer failed")
+              )
+
+              let before = s.Graph.FaultCount
+              let! (uses: FileUses) = readUsesOf s.Graph a
+              Expect.isNotNull (box uses) "the uses are returned"
+              Expect.equal calls.Value 1 "the hook ran"
+              Expect.equal (s.Graph.FaultCount - before) 0 "the hook's failure is no fault of the project, whose reads it would end"
+              s.Graph.OnWholeCheck None
           } ]
