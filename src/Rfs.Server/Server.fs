@@ -43,7 +43,11 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
             task {
                 publisher.Loaded graph
-                analysis |> Option.iter (fun service -> service.Loaded graph)
+
+                match analysis with
+                | Some service -> service.Loaded graph
+                | None -> ()
+
                 do! Hover.warm graph (workspace.FilesOf graph)
             } :> Task)
 
@@ -117,8 +121,9 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable progress: Progress option = None
     // Graph thread: the (path, line, title) of every Ranvier lens the client was last told about
     let mutable lensTitles: Set<string * int * string> = Set.empty
-    // Graph thread: each project's hazard diagnostics, with the path they were found under
-    let hazardsOf = System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list>(HashIdentity.Reference)
+    // Graph thread: each project's hazard diagnostics, with the path they were found under; null until the analysis
+    // publishes, and once it is off
+    let mutable hazardsOf: System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list> = null
 
     /// Graph thread: asks the client for its lenses again when the Ranvier lenses of the open documents are not the ones
     /// it last saw
@@ -161,6 +166,9 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
     /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
     let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
+        if isNull hazardsOf then
+            hazardsOf <- System.Collections.Generic.Dictionary(HashIdentity.Reference)
+
         hazardsOf[graph] <- hazards
 
         // A project that is gone takes its hazards with it
@@ -196,26 +204,31 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         with :? ObjectDisposedException ->
             ()
 
-    /// Under configGate: starts the Ranvier analysis, which queues every settled file, or stops it
+    /// Under configGate: starts the Ranvier analysis, which queues every settled file. A method of its own: the consumer
+    /// it gives the service names Rfs.Reactive's types, which switchReactive, run at every shutdown, does not.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let startReactive () =
+        let owner = ref Unchecked.defaultof<ReactiveService>
+        let service = new ReactiveService(host, workspace, documents, onGraph owner)
+        owner.Value <- service
+        Volatile.Write(&reactive, Some service)
+
+        try
+            host.Post(fun () -> service.QueueAll())
+        with :? ObjectDisposedException ->
+            ()
+
+    /// Under configGate: starts the Ranvier analysis, or stops it
     let switchReactive (on: bool) =
         match Volatile.Read &reactive with
-        | None when on && Volatile.Read &disposed = 0 ->
-            let owner = ref Unchecked.defaultof<ReactiveService>
-            let service = new ReactiveService(host, workspace, documents, onGraph owner)
-            owner.Value <- service
-            Volatile.Write(&reactive, Some service)
-
-            try
-                host.Post(fun () -> service.QueueAll())
-            with :? ObjectDisposedException ->
-                ()
+        | None when on && Volatile.Read &disposed = 0 -> startReactive ()
         | Some service when not on ->
             Volatile.Write(&reactive, None)
             // Before the disposal: the hazards are withdrawn whatever the service is doing
             publisher.ClearRanvierDiagnostics()
 
             try
-                host.Post(fun () -> hazardsOf.Clear())
+                host.Post(fun () -> hazardsOf <- null)
             with :? ObjectDisposedException ->
                 ()
 

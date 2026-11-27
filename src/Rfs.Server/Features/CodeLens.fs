@@ -119,18 +119,27 @@ let private siteRange (s: Site) : LspRange =
         { Line = uint32 (max 0 (s.EndLine - 1))
           Character = uint32 (max 0 s.EndColumn) } }
 
-/// The Ranvier lenses of `path` from the project's last complete graph: site, data kind and title. None while the
-/// option is off or the project has no graph.
-let private ranvierTitled (reactive: ReactiveService option) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
-    match reactive |> Option.map _.GraphOf(graph) with
-    | Some(ValueSome g) ->
+/// The Ranvier lenses of `path` from the project's last graph: site, data kind and title. None while the project has no
+/// graph.
+let private ranvierTitled (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
+    match reactive.GraphOf graph with
+    | ValueSome g ->
         [ for l in Queries.writeLenses g path -> l.At, "ranvierWrite", Queries.LensText.write l
           for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
-    | _ -> []
+    | ValueNone -> []
 
 /// The (0-based line, title) of each Ranvier lens `path` has now: what a client shows, to tell whether it must ask again
 let internal ranvierTitles (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (int * string) list =
-    [ for site, _, title in ranvierTitled (Some reactive) graph path -> site.Line - 1, title ]
+    [ for site, _, title in ranvierTitled reactive graph path -> site.Line - 1, title ]
+
+/// The Ranvier lenses of `path`, unresolved. A method of its own, which `lenses` only calls while the analysis runs: the
+/// state machine of `lenses` names no Rfs.Reactive type, so with the option off the JIT loads no Rfs.Reactive.dll.
+[<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+let private ranvierLenses (reactive: ReactiveService) (graph: ProjectGraph) (path: string) (uri: string) : CodeLens[] =
+    [| for site, kind, _ in ranvierTitled reactive graph path ->
+           { Range = siteRange site
+             Command = None
+             Data = Some(makeData uri kind (site.Line - 1) site.Column) } |]
 
 /// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`, and the Ranvier lenses
 /// while the analysis runs.
@@ -149,12 +158,6 @@ let internal lenses
         task {
             let! textView = graph.LatestParse(path, ct)
             let uri = Paths.toUri path
-
-            let ranvier =
-                [| for site, kind, _ in ranvierTitled reactive graph path ->
-                       { Range = siteRange site
-                         Command = None
-                         Data = Some(makeData uri kind (site.Line - 1) site.Column) } |]
 
             let lines = textView.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
 
@@ -202,7 +205,11 @@ let internal lenses
 
                     out.ToArray())
 
-            return Some(Array.append items ranvier)
+            match reactive with
+            | None -> return Some items
+            | Some service ->
+                let ranvier = ranvierLenses service graph path uri
+                return Some(if ranvier.Length = 0 then items else Array.append items ranvier)
         }
 
 let private setterSuffix = "|setter"
@@ -494,6 +501,36 @@ let private ranvierCommand (uri: string) (line: int) (char: int) (title: string)
           Command = "fsharp.showReferences"
           Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
 
+/// The command of the Ranvier lens of `kind` at (line, char), from the project's last graph: an empty one when the
+/// analysis is off, the project has no graph, or the graph has no such lens. A method of its own, so the state machine
+/// of `resolve` names no Rfs.Reactive type.
+[<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+let private ranvierResolved
+    (reactive: ReactiveService option)
+    (graph: ProjectGraph)
+    (path: string)
+    (uri: string)
+    (kind: string)
+    (line: int)
+    (char: int)
+    : Command =
+    let none = { Title = ""; Command = ""; Arguments = None }
+    let at (site: Site) = site.Line = line + 1 && site.Column = char
+
+    match reactive with
+    | None -> none
+    | Some service ->
+        match service.GraphOf graph with
+        | ValueSome g when kind = "ranvierWrite" ->
+            match Queries.writeLenses g path |> List.tryFind (fun l -> at l.At) with
+            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) l.Effects
+            | None -> none
+        | ValueSome g ->
+            match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
+            | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
+            | None -> none
+        | ValueNone -> none
+
 let internal resolve
     (scope: References.Scope)
     (ownersOf: string -> ProjectGraph list)
@@ -541,22 +578,9 @@ let internal resolve
 
                     return { lens with Command = Some cmd }
                 elif kind = "ranvierWrite" || kind = "ranvierWake" then
-                    let none = { Title = ""; Command = ""; Arguments = None }
-                    let at (site: Site) = site.Line = line + 1 && site.Column = char
-
-                    let cmd =
-                        match reactive |> Option.map _.GraphOf(graph) with
-                        | Some(ValueSome g) when kind = "ranvierWrite" ->
-                            match Queries.writeLenses g path |> List.tryFind (fun l -> at l.At) with
-                            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) l.Effects
-                            | None -> none
-                        | Some(ValueSome g) ->
-                            match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
-                            | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
-                            | None -> none
-                        | _ -> none
-
-                    return { lens with Command = Some cmd }
+                    return
+                        { lens with
+                            Command = Some(ranvierResolved reactive graph path uri kind line char) }
                 else
                     return
                         { lens with
