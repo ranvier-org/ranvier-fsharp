@@ -119,7 +119,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let switchReactive (on: bool) =
         match Volatile.Read &reactive with
         | None when on && Volatile.Read &disposed = 0 ->
-            let service = new ReactiveService(host, workspace, (fun _ _ -> ()))
+            let service = new ReactiveService(host, workspace, documents, (fun _ _ -> ()))
             Volatile.Write(&reactive, Some service)
 
             try

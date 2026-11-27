@@ -158,17 +158,20 @@ type private PlannedUnit =
 
 [<NoEquality; NoComparison>]
 type private Plan =
-    { Identity: obj
-      Version: int64
+    { /// FileView.Identity of the result planned
+      Identity: obj
+      /// The slot's entries up to this one were there when the plan was made
+      Mark: int64
       Stamp: string
       Units: PlannedUnit[]
-      Uses: FSharpSymbolUse[] }
+      /// The file's symbol uses, built by the first unit walked: a plan whose units are all reused builds none
+      Uses: Lazy<FSharpSymbolUse[]> }
 
 [<NoEquality; NoComparison>]
 type private Opened =
     | Planned of Plan
     /// The result has an error, or no implementation file: the file's last fragments stay
-    | Kept of version: int64
+    | Kept of identity: obj * mark: int64
 
 module private ReactivePlan =
     let private model = ApiModel.core
@@ -246,9 +249,9 @@ module private ReactivePlan =
     /// The units of the view's result, read from `results`: one per declaration of `declarations` (the spans
     /// ProjectGraph.DeclarationLines gives for the view's text). Worker; under the file's lock for a file checked by
     /// declaration.
-    let plan (path: string) (view: FileView) (declarations: ParsedDeclaration[]) (results: FSharpCheckFileResults) : Opened =
+    let plan (path: string) (view: FileView) (declarations: ParsedDeclaration[]) (results: FSharpCheckFileResults) (mark: int64) : Opened =
         match results.ImplementationFile with
-        | None -> Kept view.Version
+        | None -> Kept(view.Identity, mark)
         | Some impl ->
             let spans = declarations |> Array.map (fun d -> d.Range.StartLine, d.Range.EndLine)
             let starts = lineStarts view.Text
@@ -269,10 +272,14 @@ module private ReactivePlan =
 
             Planned
                 { Identity = view.Identity
-                  Version = view.Version
+                  Mark = mark
                   Stamp = envStamp view
                   Units = units
-                  Uses = results.GetAllUsesOfAllSymbolsInFile() |> Seq.filter (fun su -> inFile path su.Range) |> Seq.toArray }
+                  Uses =
+                    lazy
+                        (results.GetAllUsesOfAllSymbolsInFile()
+                         |> Seq.filter (fun su -> inFile path su.Range)
+                         |> Seq.toArray) }
 
     /// The unit's last entry moved to its first line, while its text and the file's envStamp are the same
     let reuse (previous: FileEntry voption) (stamp: string) (u: PlannedUnit) : UnitEntry voption =
@@ -288,7 +295,7 @@ module private ReactivePlan =
     /// checked by declaration.
     let extract (path: string) (plan: Plan) (u: PlannedUnit) : UnitEntry =
         let uses =
-            plan.Uses
+            plan.Uses.Value
             |> Array.filter (fun su -> u.First <= su.Range.StartLine && su.Range.StartLine <= u.Last)
 
         let fragment =
@@ -313,6 +320,20 @@ module private ReactivePlan =
           Units = units
           ByKey = byKey }
 
+/// A job of the queue: its file, its token and, once it has planned, the result it reads
+[<Sealed; AllowNullLiteral>]
+type private RunningJob(key: FileKey, cancellation: CancellationTokenSource) =
+    member _.Key = key
+    member _.Cancellation = cancellation
+    /// FileView.Identity of the result the job read; null before. Under the service's gate.
+    member val Reading: obj = null with get, set
+
+/// What attaching an analysed graph made: its Checked subscription and the root of its settled-results effect
+[<NoEquality; NoComparison>]
+type private Attachment =
+    { Checked: IDisposable
+      Watch: Ranvier.Owner }
+
 /// <summary>
 /// The Ranvier analysis (spec §6.4), which exists only while <c>FSharpConfig.RanvierAnalysis</c> is on. It extracts the
 /// fragments of each settled file of the projects that reference Ranvier, joins each project's into a graph and gives
@@ -320,39 +341,46 @@ module private ReactivePlan =
 /// </summary>
 /// <remarks>
 /// <para>
-/// Files are offered by each analysed graph's <c>Checked</c> events (through <c>GraphTurn.afterPump</c>, so compiler
-/// diagnostics go first), by its whole-check hook, and by <c>QueueAll</c> and <c>Loaded</c>. The queue holds one job per
-/// file, and jobs run one at a time on the pool: a newer offer for the running file cancels it. A job reads the file with
+/// Files are offered, through <c>GraphTurn.afterPump</c> so compiler diagnostics go first, when an open file's result
+/// settles at a new result and on each analysed graph's <c>Checked</c> events; by its whole-check hook; and by
+/// <c>QueueAll</c> and <c>Loaded</c>. An offer names the result it is for (<c>FileView.Identity</c>). The queue holds one
+/// job per file, and jobs run one at a time on the pool. A newer result cancels the running job of its file; an offer of
+/// the result that job reads, or that a job reads before it ends, is done by it. A job reads the file with
 /// <c>ProjectGraph.ReadFile</c> once to plan its units, then once per unit it cannot reuse, so a check of the file waits
 /// for at most one unit's walk; every FCS read and walk goes to the worker. A job that finds an error in the file stores
 /// nothing, and one that finds a newer result than its plan's is queued again.
 /// </para>
 /// <para>
 /// Threads. <c>gate</c> owns the queue, the running job, the attached graphs, the fragments, the graphs, the slot and
-/// <c>disposed</c> (also read with Volatile outside it). The graph thread owns <c>afterChecked</c>. Disposal cancels
-/// the jobs, unsubscribes and clears the hooks, drops the fragments and graphs, then joins the worker; a job still on
-/// the pool finds <c>disposed</c> and stores nothing.
+/// <c>disposed</c> (also read with Volatile outside it). The graph thread owns <c>afterChecked</c> and the settled-results
+/// effects. Disposal cancels the jobs, unsubscribes and clears the hooks, posts the effects' disposal, drops the
+/// fragments and graphs, then joins the worker; a job still on the pool finds <c>disposed</c> and stores nothing.
 /// </para>
 /// </remarks>
 [<Sealed>]
-type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: ProjectGraph -> ReactiveGraph -> unit) =
+type internal ReactiveService
+    (host: GraphHost, workspace: Workspace, documents: Documents, onGraph: ProjectGraph -> ReactiveGraph -> unit) =
     let gate = obj ()
     let mutable disposed = false
     let lifetime = new CancellationTokenSource()
     let worker = ReactiveWorker()
-    let attached = Dictionary<ProjectGraph, IDisposable>(HashIdentity.Reference)
+    let attached = Dictionary<ProjectGraph, Attachment>(HashIdentity.Reference)
     let files = Dictionary<ProjectGraph, Dictionary<string, FileEntry>>(HashIdentity.Reference)
     let graphs = Dictionary<ProjectGraph, ReactiveGraph>(HashIdentity.Reference)
     // Graphs with fragments stored since their last join
     let unjoined = HashSet<ProjectGraph>(HashIdentity.Reference)
+    // The files in offer order; one is run while it is in `queued`, so an entry can be stale
     let queue = Queue<FileKey>()
-    let queued = HashSet<FileKey>()
-    let mutable running: struct (FileKey * CancellationTokenSource) voption = ValueNone
+    // Each queued file with the result offered: the newest, or null once an offer did not name one
+    let queued = Dictionary<FileKey, obj>()
+    let mutable running: RunningJob = null
     // A drain is on the pool: set by the offer that starts it, cleared by it once the queue is empty
     let mutable draining = false
     let mutable idle: TaskCompletionSource<unit> = null
-    // The whole-check hook's results, by file and version, until a job of that version ends: at most two
-    let slot = List<struct (FileKey * int64 * FSharpCheckFileResults)>()
+    // The whole-check hook's results: the file, the FileResult they are of, and when each was stored. At most two.
+    let slot = List<struct (FileKey * obj * FSharpCheckFileResults * int64)>()
+    let mutable slotStored = 0L
+    let mutable slotUses = 0
     // Any thread: the gate every walk waits on, for tests
     let mutable held: ManualResetEventSlim = null
     // Graph thread: the files whose Checked event has an afterPump step not yet run
@@ -361,20 +389,44 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
     let log (what: string) (ex: exn) =
         eprintfn "[ranvierautocomplete] Ranvier analysis: %s: %O" what ex
 
+    let isDisposed () = Volatile.Read &disposed
+
     /// Under gate
     let quiet () =
         if not (isNull idle) then
             idle.TrySetResult() |> ignore
             idle <- null
 
-    /// The results the whole-check hook kept for the file's version
-    let slotted (key: FileKey) (version: int64) : FSharpCheckFileResults option =
+    /// The results the hook kept for the result `result` is the identity of, and the slot's mark now
+    let slotted (key: FileKey) (result: obj) : struct (FSharpCheckFileResults option * int64) =
         lock gate (fun () ->
-            slot
-            |> Seq.tryPick (fun (struct (k, v, results)) -> if v = version && k.Same key then Some results else None))
+            let found =
+                slot
+                |> Seq.tryPick (fun (struct (k, r, results, _)) ->
+                    if obj.ReferenceEquals(r, result) && k.Same key then Some results else None)
 
-    let release (key: FileKey) (version: int64) =
-        lock gate (fun () -> slot.RemoveAll(fun (struct (k, v, _)) -> v <= version && k.Same key) |> ignore)
+            if found.IsSome then
+                slotUses <- slotUses + 1
+
+            struct (found, slotStored))
+
+    let slotMark () = lock gate (fun () -> slotStored)
+
+    /// Drops the file's entries that were there when the job planned: the one it read, and older results' entries
+    let release (key: FileKey) (mark: int64) =
+        lock gate (fun () ->
+            slot.RemoveAll(fun (struct (k, _, _, stored)) -> stored <= mark && k.Same key)
+            |> ignore)
+
+    /// Undoes an attachment; its effect is disposed on the graph thread
+    let detach (graph: ProjectGraph) (attachment: Attachment) =
+        attachment.Checked.Dispose()
+        graph.OnWholeCheck None
+
+        try
+            host.Post(fun () -> attachment.Watch.Dispose())
+        with :? ObjectDisposedException ->
+            ()
 
     /// Forgets the graphs no longer loaded: a reload replaced them
     let dropGone () =
@@ -383,9 +435,9 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
         let gone =
             lock gate (fun () ->
                 let gone =
-                    [ for KeyValue(graph, subscription) in attached do
+                    [ for KeyValue(graph, attachment) in attached do
                           if not (live.Contains graph) then
-                              yield graph, subscription ]
+                              yield graph, attachment ]
 
                 for graph, _ in gone do
                     attached.Remove graph |> ignore
@@ -393,12 +445,11 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                     graphs.Remove graph |> ignore
                     unjoined.Remove graph |> ignore
 
-                slot.RemoveAll(fun (struct (k, _, _)) -> not (live.Contains k.Graph)) |> ignore
+                slot.RemoveAll(fun (struct (k, _, _, _)) -> not (live.Contains k.Graph)) |> ignore
                 gone)
 
-        for graph, subscription in gone do
-            subscription.Dispose()
-            graph.OnWholeCheck None
+        for graph, attachment in gone do
+            detach graph attachment
 
     let waitHeld (ct: CancellationToken) =
         match Volatile.Read &held with
@@ -406,16 +457,17 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
         | gate -> gate.Wait ct
 
     /// The plan of the file's published result: its units' spans from the parse, then, under the file's lock, its check
-    /// results (the hook's for a whole check of that version, else checked again) and its units
+    /// results (for a whole check, the hook's when they are of this very result, else checked again) and its units
     let openFile (key: FileKey) (ct: CancellationToken) : Task<Opened> =
         key.Graph.ReadFile(
             key.Path,
             (fun (text: TextView) -> worker.Run(fun () -> DeclarationChecker.Split text.Parse)),
             (fun (view: FileView) (declarations: ParsedDeclaration[]) ->
                 if view.Result.Diagnostics |> Array.exists (fun d -> d.Severity = FSharpDiagnosticSeverity.Error) then
-                    Kept view.Version
+                    Kept(view.Identity, slotMark ())
                 else
-                    let kept = if view.Whole then slotted key view.Version else None
+                    let struct (kept, mark) =
+                        if view.Whole then slotted key view.Identity else struct (None, slotMark ())
 
                     worker.Run(fun () ->
                         let results =
@@ -424,7 +476,7 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                             | None when view.Whole -> view.Result.CheckResultsNotKept
                             | None -> view.Result.CheckResults
 
-                        ReactivePlan.plan key.Path view declarations results)),
+                        ReactivePlan.plan key.Path view declarations results mark)),
             ct
         )
 
@@ -443,7 +495,10 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                 unjoined.Add key.Graph |> ignore)
 
     /// One file's extraction. True when the file has a newer result than the plan's: it is queued again.
-    let job (key: FileKey) (ct: CancellationToken) : Task<bool> =
+    let job (current: RunningJob) : Task<bool> =
+        let key = current.Key
+        let ct = current.Cancellation.Token
+
         task {
             dropGone ()
 
@@ -463,10 +518,13 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                 return false
             else
                 match! openFile key ct with
-                | Kept version ->
-                    release key version
+                | Kept(identity, mark) ->
+                    lock gate (fun () -> current.Reading <- identity)
+                    release key mark
                     return false
                 | Planned plan ->
+                    lock gate (fun () -> current.Reading <- plan.Identity)
+
                     try
                         let entries = Array.zeroCreate<UnitEntry> plan.Units.Length
                         let mutable moved = false
@@ -503,15 +561,23 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
 
                         return moved
                     finally
-                        release key plan.Version
+                        release key plan.Mark
         }
+
+    /// Under gate: queues the file for the result offered, merged with an offer already queued
+    let enqueue (key: FileKey) (result: obj) =
+        match queued.TryGetValue key with
+        | true, offered -> queued[key] <- (if isNull offered || isNull result then null else result)
+        | _ ->
+            queued[key] <- result
+            queue.Enqueue key
 
     /// Under gate: the project's fragments, when some were stored since its last join and no job of it is queued
     let toJoin (graph: ProjectGraph) : Fragment list option =
         if
             not disposed
             && unjoined.Contains graph
-            && not (queue |> Seq.exists (fun k -> obj.ReferenceEquals(k.Graph, graph)))
+            && not (queued.Keys |> Seq.exists (fun k -> obj.ReferenceEquals(k.Graph, graph)))
         then
             unjoined.Remove graph |> ignore
 
@@ -546,25 +612,35 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
             with ex ->
                 log "a consumer of the project graph failed" ex
 
-    /// Under gate: the next job, or None once the queue is empty, which ends the drain
-    let take () : struct (FileKey * CancellationTokenSource) voption =
+    /// Under gate: the next job, or null once the queue is empty, which ends the drain
+    let rec take () : RunningJob =
         if disposed || queue.Count = 0 then
             draining <- false
             quiet ()
-            ValueNone
+            null
         else
             let key = queue.Dequeue()
-            queued.Remove key |> ignore
-            let next = struct (key, CancellationTokenSource.CreateLinkedTokenSource lifetime.Token)
-            running <- ValueSome next
-            ValueSome next
 
-    /// Under gate: the job of `key` ended; queued again when `again`. The project's fragments when they are to be joined.
-    let finish (key: FileKey) (again: bool) : Fragment list option =
-        running <- ValueNone
+            if queued.Remove key then
+                running <- RunningJob(key, CancellationTokenSource.CreateLinkedTokenSource lifetime.Token)
+                running
+            else
+                take ()
 
-        if again && not disposed && attached.ContainsKey key.Graph && queued.Add key then
-            queue.Enqueue key
+    /// Under gate: the job ended. Its file is queued again when `again`; an offer queued since of the result it read is
+    /// done. The project's fragments when they are to be joined.
+    let finish (current: RunningJob) (again: bool) : Fragment list option =
+        let key = current.Key
+        running <- null
+
+        if again then
+            if not disposed && attached.ContainsKey key.Graph then
+                enqueue key null
+        else
+            match queued.TryGetValue key with
+            | true, offered when not (isNull offered) && obj.ReferenceEquals(offered, current.Reading) ->
+                queued.Remove key |> ignore
+            | _ -> ()
 
         toJoin key.Graph
 
@@ -572,69 +648,67 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
         match ex with
         | :? OperationCanceledException
         | :? ObjectDisposedException -> true
-        | _ -> Volatile.Read &disposed
+        | _ -> isDisposed ()
 
     /// Runs the queued jobs one at a time until the queue is empty
     let drain () : Task =
         task {
             try
-                let mutable next = lock gate take
+                let mutable current = lock gate take
 
-                while next.IsSome do
-                    let struct (key, cts) = next.Value
-
+                while not (isNull current) do
                     let! again =
                         task {
                             try
-                                return! job key cts.Token
+                                return! job current
                             with ex ->
                                 if not (quietly ex) then
-                                    log $"extracting %s{key.Path} failed" ex
+                                    log $"extracting %s{current.Key.Path} failed" ex
 
                                 return false
                         }
 
-                    match lock gate (fun () -> finish key again) with
+                    match lock gate (fun () -> finish current again) with
                     | Some fragments ->
                         try
-                            join key.Graph fragments
+                            join current.Key.Graph fragments
                         with ex ->
                             if not (quietly ex) then
                                 log "joining the project graph failed" ex
                     | None -> ()
 
-                    cts.Dispose()
-                    next <- lock gate take
+                    current.Cancellation.Dispose()
+                    current <- lock gate take
             with ex ->
                 // The next offer starts a drain again
                 lock gate (fun () ->
-                    running <- ValueNone
+                    running <- null
                     draining <- false
                     quiet ())
 
                 log "the job queue stopped" ex
         }
 
-    let offer (graph: ProjectGraph) (path: string) =
+    /// Queues the file for `result` (FileView.Identity; null when the offer cannot name it). The running job of the file
+    /// is cancelled when it reads another result; when it reads this one, the offer is done by it.
+    let offer (graph: ProjectGraph) (path: string) (result: obj) =
         if not (ReactivePlan.isSignature path) then
             let key = { Graph = graph; Path = path }
 
             let struct (cancel, start) =
                 lock gate (fun () ->
+                    let current = running
+                    let same = not (isNull current) && current.Key.Same key
+
                     if disposed || not (attached.ContainsKey graph) then
                         struct (null, false)
+                    elif same && not (isNull result) && obj.ReferenceEquals(current.Reading, result) then
+                        struct (null, false)
                     else
-                        if queued.Add key then
-                            queue.Enqueue key
-
+                        enqueue key result
                         let start = not draining
                         draining <- true
-
-                        let cancel =
-                            match running with
-                            | ValueSome(struct (k, cts)) when k.Same key -> cts
-                            | _ -> null
-
+                        let cancel = if same && not (isNull current.Reading) then current.Cancellation else null
                         struct (cancel, start))
 
             if not (isNull cancel) then
@@ -646,51 +720,93 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
             if start then
                 Task.Run(fun () -> drain ()) |> ignore
 
-    /// An analysed graph's whole-check hook. On the uses flight's thread: keeps the results while the slot has room,
-    /// replacing an older version's, and offers the file either way.
-    let hookFor (graph: ProjectGraph) : string -> int64 -> FSharpCheckFileResults -> unit =
-        fun path version results ->
+    /// Graph thread: FileView.Identity of the file's last published result, null when there is none to name
+    let identityOf (graph: ProjectGraph) (path: string) : obj =
+        match (try graph.PublishedIdentityNow path with _ -> ValueNone) with
+        | ValueSome identity -> identity
+        | ValueNone -> null
+
+    /// An analysed graph's whole-check hook. On the uses flight's thread: keeps the results, in place of the file's older
+    /// ones, while the slot has room, and offers the file for that result either way.
+    let hookFor (graph: ProjectGraph) : string -> int64 -> FileResult -> FSharpCheckFileResults -> unit =
+        fun path _ result results ->
             let key = { Graph = graph; Path = path }
+            let identity = box result
 
             lock gate (fun () ->
                 if not disposed then
-                    slot.RemoveAll(fun (struct (k, v, _)) -> v <= version && k.Same key) |> ignore
+                    slot.RemoveAll(fun (struct (k, _, _, _)) -> k.Same key) |> ignore
 
                     if slot.Count < 2 then
-                        slot.Add(struct (key, version, results)))
+                        slotStored <- slotStored + 1L
+                        slot.Add(struct (key, identity, results, slotStored)))
 
-            offer graph path
+            offer graph path identity
 
     /// Graph thread: a declaration of the file was published; the offer waits for every effect of the pump
     let onChecked (graph: ProjectGraph) (path: string) =
         let key = { Graph = graph; Path = path }
 
-        if not (Volatile.Read &disposed) && afterChecked.Add key then
+        if not (isDisposed ()) && afterChecked.Add key then
             GraphTurn.afterPump host (fun () ->
                 afterChecked.Remove key |> ignore
-                offer graph path)
+                offer graph path (identityOf graph path))
 
-    /// Graph thread: subscribes to an analysed graph's checks and registers its whole-check hook, once. True while it is
-    /// attached.
+    /// Graph thread: an effect that offers each open file of the graph once for each result it settles at, so that an
+    /// edit which only moves lines, and publishes no declaration result (no Checked event), is extracted too
+    let watch (graph: ProjectGraph) : Ranvier.Owner =
+        // Graph thread: each open file's result last offered
+        let offered = Dictionary<string, obj>(StringComparer.OrdinalIgnoreCase)
+
+        Ranvier.Api.createRoot (fun owner ->
+            Ranvier.Api.createEffect (fun () ->
+                let opened = HashSet<string>(StringComparer.OrdinalIgnoreCase)
+
+                for path in workspace.FilesNow graph do
+                    if not (ReactivePlan.isSignature path) && (documents.TryFindNow path).IsSome then
+                        opened.Add path |> ignore
+                        let settled = try graph.TrySettledDiagnostics path with _ -> ValueNone
+
+                        if settled.IsSome && not (isDisposed ()) then
+                            match (try graph.PublishedIdentityNow path with _ -> ValueNone) with
+                            | ValueSome identity ->
+                                match offered.TryGetValue path with
+                                | true, last when obj.ReferenceEquals(last, identity) -> ()
+                                | _ ->
+                                    offered[path] <- identity
+                                    GraphTurn.afterPump host (fun () -> offer graph path identity)
+                            | ValueNone -> ()
+
+                for path in List.ofSeq offered.Keys do
+                    if not (opened.Contains path) then
+                        offered.Remove path |> ignore)
+            |> ignore
+
+            owner)
+
+    /// Graph thread: subscribes to an analysed graph's checks and settled results and registers its whole-check hook,
+    /// once. True while it is attached.
     let attach (graph: ProjectGraph) : bool =
-        if Volatile.Read &disposed || not (ReactivePlan.referencesRanvier graph) then
+        if isDisposed () || not (ReactivePlan.referencesRanvier graph) then
             false
         elif lock gate (fun () -> attached.ContainsKey graph) then
             true
         else
-            let subscription = graph.Checked.Subscribe(fun (_, path) -> onChecked graph path)
+            let attachment =
+                { Checked = graph.Checked.Subscribe(fun (_, path) -> onChecked graph path)
+                  Watch = watch graph }
+
             graph.OnWholeCheck(Some(hookFor graph))
 
             let kept =
                 lock gate (fun () ->
                     if not disposed then
-                        attached[graph] <- subscription
+                        attached[graph] <- attachment
 
                     not disposed)
 
             if not kept then
-                subscription.Dispose()
-                graph.OnWholeCheck None
+                detach graph attachment
 
             kept
 
@@ -700,7 +816,7 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
             for path in workspace.FilesOf graph do
                 if not (ReactivePlan.isSignature path) then
                     match (try graph.TrySettledDiagnostics path with _ -> ValueNone) with
-                    | ValueSome _ -> offer graph path
+                    | ValueSome _ -> offer graph path (identityOf graph path)
                     | ValueNone -> ()
 
     /// Graph thread. Queues every file of every analysed project that TrySettledDiagnostics finds settled.
@@ -711,7 +827,7 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
     /// A project loaded (where Server.fs calls publisher.Loaded): attaches it, if analysed, and queues its settled files.
     /// Any thread.
     member internal _.Loaded(graph: ProjectGraph) : unit =
-        if not (Volatile.Read &disposed) then
+        if not (isDisposed ()) then
             try
                 host.Post(fun () -> queueGraph graph)
             with :? ObjectDisposedException ->
@@ -752,12 +868,16 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                 byPath.Values
                 |> Seq.sumBy (fun f -> f.Units |> Array.sumBy (fun u -> if u.Fragment.IsSome then 1 else 0))))
 
+    /// How many plans read the whole-check hook's results instead of checking the file again. For tests.
+    member internal _.SlotUses: int = lock gate (fun () -> slotUses)
+
     member internal _.WorkerAlive: bool = worker.Alive
 
     /// Test-only: every walk waits on the gate before it starts, holding no lock
     member internal _.HoldWalks(gate: ManualResetEventSlim) : unit = Volatile.Write(&held, gate)
 
-    /// Cancels the jobs, unsubscribes and clears the hooks, drops the fragments and graphs, and joins the worker
+    /// Cancels the jobs, unsubscribes and clears the hooks, disposes the effects, drops the fragments and graphs, and
+    /// joins the worker
     member _.Dispose() =
         let undo =
             lock gate (fun () ->
@@ -765,7 +885,7 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
                     ValueNone
                 else
                     Volatile.Write(&disposed, true)
-                    let undo = [ for KeyValue(graph, subscription) in attached -> graph, subscription ]
+                    let undo = [ for KeyValue(graph, attachment) in attached -> graph, attachment ]
                     attached.Clear()
                     files.Clear()
                     graphs.Clear()
@@ -784,9 +904,8 @@ type internal ReactiveService(host: GraphHost, workspace: Workspace, onGraph: Pr
             with ex ->
                 log "cancelling the jobs failed" ex
 
-            for graph, subscription in undo do
-                subscription.Dispose()
-                graph.OnWholeCheck None
+            for graph, attachment in undo do
+                detach graph attachment
 
             if not (worker.Stop(TimeSpan.FromSeconds 5.)) then
                 eprintfn "[ranvierautocomplete] Ranvier analysis: the rfs-reactive worker did not stop within 5 s"

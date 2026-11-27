@@ -271,6 +271,118 @@ let tests =
               Expect.equal reactive.FragmentCount fragments "the same fragments"
           }
 
+          testTask "a blank line mid-file moves the sites below it without walking them" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+              // 1-based: the first line of `let untracked () =`, which the blank line moves down
+              let moved = 1 + (File.ReadAllLines basics |> Array.findIndex (fun l -> l.StartsWith "let untracked"))
+
+              let sites () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      g,
+                      g.Nodes.Keys
+                      |> Seq.filter (fun site -> Path.GetFileName site.File = "Basics.fs")
+                      |> Seq.map (fun site -> site.Line, site.Column)
+                      |> Seq.sort
+                      |> List.ofSeq
+                  | ValueNone -> failtest "the project has a graph"
+
+              let before, sitesBefore = sites ()
+              let fragments = reactive.FragmentCount
+              Expect.exists sitesBefore (fun (line, _) -> line < moved) "a node above the blank line"
+              Expect.exists sitesBefore (fun (line, _) -> line >= moved) "a node below it"
+
+              // Every walk waits on the gate: the job ends only if it reuses every unit
+              let walks = new Threading.ManualResetEventSlim(false)
+              reactive.HoldWalks walks
+              let at = { Line = moved - 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = at; End = at }; Text = "\n" })
+              do! eventually "the moved file published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              walks.Set()
+
+              let after, sitesAfter = sites ()
+              Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph"
+
+              Expect.equal
+                  sitesAfter
+                  [ for line, column in sitesBefore -> (if line >= moved then line + 1 else line), column ]
+                  "each node below the blank line is one line lower, each above it where it was"
+
+              Expect.equal reactive.FragmentCount fragments "the same fragments"
+          }
+
+          testTask "the hook's results of an older result of the same text are not read" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+              let program = Path.Combine(appDir, "Program.fs")
+              let calls = Path.Combine(appDir, "Calls.fs")
+              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              let read () =
+                  graph.ReadFile(
+                      program,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              let! struct (older, olderVersion, olderResults) = read ()
+
+              // Program.fs calls Calls.add: a new declaration in Calls.fs checks the closed Program.fs again, same text
+              do! openAll s [ calls ]
+              do! eventually "Calls.fs published" (fun () -> hasVersion s calls 0)
+              do! s.Lsp.DidChange(calls, 1, append s calls "\nlet extraOne = 1\n")
+              do! eventually "the edit published" (fun () -> hasVersion s calls 1)
+
+              let mutable newer = struct (older, olderVersion, olderResults)
+              let mutable found = false
+              let clock = Stopwatch.StartNew()
+
+              while not found do
+                  let! struct (result, version, results) = read ()
+
+                  if not (obj.ReferenceEquals(result, older)) then
+                      Expect.equal version olderVersion "Program.fs has the same text version"
+                      newer <- struct (result, version, results)
+                      found <- true
+                  elif clock.Elapsed > TimeSpan.FromSeconds 60. then
+                      failtest "Program.fs was not checked again"
+                  else
+                      do! Task.Delay 50
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let uses = reactive.SlotUses
+              let graphBefore = reactive.GraphOf graph
+
+              // The older result's check results, offered as the hook would offer them: the job reads the newer result
+              hook program olderVersion older olderResults
+              do! idle reactive
+              Expect.equal reactive.SlotUses uses "an older result's entry is not read"
+
+              Expect.isFalse
+                  (match graphBefore, reactive.GraphOf graph with
+                   | ValueSome a, ValueSome b -> obj.ReferenceEquals(a, b)
+                   | _ -> true)
+                  "the job ran, on the newer result"
+
+              let struct (current, version, currentResults) = newer
+              hook program version current currentResults
+              do! idle reactive
+              Expect.equal reactive.SlotUses (uses + 1) "the entry of the result read is"
+          }
+
           testTask "turning it off drops everything" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s

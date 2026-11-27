@@ -466,7 +466,7 @@ module internal WholeFile =
                                         match project.WholeCheckHook with
                                         | Some hook ->
                                             try
-                                                hook path version checkResults
+                                                hook path version result checkResults
                                             with ex when not (ex :? OperationCanceledException) ->
                                                 Diagnostics.Trace.WriteLine $"Rfs.Checker: the whole-check hook failed for %s{path}: %O{ex}"
                                         | None -> ()

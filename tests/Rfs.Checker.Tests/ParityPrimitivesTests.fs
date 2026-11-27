@@ -820,18 +820,21 @@ type DerivedCtor(seed: int) =
           testTask "the whole-check hook sees the results the uses were built from" {
               let! (s: Session) = startWith FileMode.FileLevel
               use _ = (s :> IAsyncDisposable)
-              let seen = System.Collections.Concurrent.ConcurrentQueue<struct (string * int64 * bool)>()
+              let seen = System.Collections.Concurrent.ConcurrentQueue<struct (string * int64 * obj * bool)>()
 
               s.Graph.OnWholeCheck(
-                  Some(fun path version (cr: FSharpCheckFileResults) ->
-                      seen.Enqueue(struct (path, version, cr.ImplementationFile.IsSome)))
+                  Some(fun path version result (cr: FSharpCheckFileResults) ->
+                      seen.Enqueue(struct (path, version, box result, cr.ImplementationFile.IsSome)))
               )
 
               let! (_: FileUses) = readUsesOf s.Graph a
-              let ours = seen |> Seq.filter (fun (struct (p, _, _)) -> String.Equals(p, a, StringComparison.OrdinalIgnoreCase)) |> Seq.toArray
+              let ours = seen |> Seq.filter (fun (struct (p, _, _, _)) -> String.Equals(p, a, StringComparison.OrdinalIgnoreCase)) |> Seq.toArray
               Expect.equal ours.Length 1 "one whole-checked result's uses were built for the file"
-              let struct (_, _, hadImplementation) = ours[0]
+              let struct (_, version, result, hadImplementation) = ours[0]
               Expect.isTrue hadImplementation "the hook gets the check results the uses were built from"
+              let! struct (identity: obj, viewed: int64) = s.Graph.ReadFile(a, (fun (view: FileView) -> struct (view.Identity, view.Version)), CancellationToken.None)
+              Expect.isTrue (obj.ReferenceEquals(result, identity)) "the hook names the result: the identity a read of the file gives"
+              Expect.equal version viewed "and its text version"
               s.Graph.OnWholeCheck None
           }
 
@@ -841,7 +844,7 @@ type DerivedCtor(seed: int) =
               let calls = ref 0
 
               s.Graph.OnWholeCheck(
-                  Some(fun path _ _ ->
+                  Some(fun path _ _ _ ->
                       if String.Equals(path, a, StringComparison.OrdinalIgnoreCase) then
                           Interlocked.Increment &calls.contents |> ignore
                           failwith "the observer failed")
