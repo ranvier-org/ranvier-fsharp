@@ -159,6 +159,32 @@ let private lensAt (s: Session) (path: string) (kind: string) (marker: string) :
                 | found -> failtest $"expected one %s{kind} lens at %s{marker}, found %d{found.Length}"
     }
 
+/// How many workspace/codeLens/refresh requests the client has had
+let private refreshes (s: Session) : int =
+    s.Lsp.ServerRequests
+    |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
+    |> Array.length
+
+/// The refresh count once at least one refresh has come and none for 300 ms since: every refresh the analysis has
+/// asked for so far has landed, so a later one is not taken for one still on its way
+let private settledRefreshes (s: Session) : Task<int> =
+    task {
+        let mutable seen = -1
+        let mutable quietSince = DateTime.UtcNow
+
+        do!
+            eventually "the lens refreshes to stop" (fun () ->
+                let now = refreshes s
+
+                if now <> seen then
+                    seen <- now
+                    quietSince <- DateTime.UtcNow
+
+                now >= 1 && DateTime.UtcNow - quietSince > TimeSpan.FromMilliseconds 300.)
+
+        return seen
+    }
+
 let private resolveLens (s: Session) (lens: JsonNode) : Task<JsonNode> =
     task {
         let! result, _ = s.Lsp.Request("codeLens/resolve", lens.DeepClone())
@@ -571,7 +597,9 @@ let tests =
               use _ = disposing s
               let reactive = serviceOf s
               let graph = graphOf s
-              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+              // Attached on the graph thread after the option goes on; Idle cannot tell while the walks are held
+              do! eventually "the whole-check hook is registered" (fun () -> (wholeCheckHookOf graph).IsSome)
+              let hook = (wholeCheckHookOf graph).Value
 
               let! struct (result, version, results) =
                   graph.ReadFile(
@@ -763,22 +791,14 @@ let tests =
               let before = markerLine s basics "@write2"
               let! lens = lensAt s basics "ranvierWrite" "@write2"
               Expect.equal (num [ "data"; "line" ] lens) before "the lens is on the write"
-              // The refresh after the first graph is sent from a post to the graph thread: let it go before counting
-              do! s.Server.Host.Read(fun () -> ())
-              do! Task.Delay 300
-
-              let refreshes () =
-                  s.Lsp.ServerRequests
-                  |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
-                  |> Array.length
-
-              let sent = refreshes ()
+              // The refreshes after the first graphs, counted once they have all landed
+              let! sent = settledRefreshes s
               let one = { Line = 1; Character = 0 }
               do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
               do! eventually "the edit published" (fun () -> hasVersion s basics 1)
               do! s.Server.Publisher.Barrier()
               do! idle reactive
-              do! eventually "the client was asked to refresh" (fun () -> refreshes () > sent)
+              do! eventually "the client was asked to refresh" (fun () -> refreshes s > sent)
 
               Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
               let! moved = lensAt s basics "ranvierWrite" "@write2"
@@ -791,17 +811,9 @@ let tests =
               do! openAndSettle s [ basics ]
               let! before = lensesOf s basics
               Expect.isTrue (before |> List.exists (fun l -> (text [ "data"; "kind" ] l).StartsWith "ranvier")) "Ranvier lenses exist while on"
-              do! s.Server.Host.Read(fun () -> ())
-              do! Task.Delay 300
-
-              let refreshes () =
-                  s.Lsp.ServerRequests
-                  |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
-                  |> Array.length
-
-              let sent = refreshes ()
+              let! sent = settledRefreshes s
               off s.Server
-              do! eventually "the client was asked to refresh after the off" (fun () -> refreshes () > sent)
+              do! eventually "the client was asked to refresh after the off" (fun () -> refreshes s > sent)
               let! after = lensesOf s basics
               Expect.isNonEmpty after "the ordinary lenses stay"
 
