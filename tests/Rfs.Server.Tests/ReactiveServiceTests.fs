@@ -383,6 +383,85 @@ let tests =
               Expect.equal reactive.SlotUses (uses + 1) "the entry of the result read is"
           }
 
+          testTask "the hook's entry of the result a job reads is released when the job ends" {
+              let walks = new Threading.ManualResetEventSlim(false)
+
+              let! s =
+                  startSessionWith appDir [ appProject ] true (fun server ->
+                      server.EnableRanvierAnalysis()
+                      server.Reactive.Value.HoldWalks walks)
+                  |> within
+
+              use _ = disposing s
+              let reactive = serviceOf s
+              let graph = graphOf s
+              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              let! struct (result, version, results) =
+                  graph.ReadFile(
+                      basics,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              // Closed Basics.fs is the first job: it reads that result, checked again, and waits at its first walk
+              do! eventually "the Basics.fs job planned" (fun () -> obj.ReferenceEquals(reactive.RunningResult, box result))
+              hook basics version result results
+              walks.Set()
+              do! idle reactive
+              Expect.equal reactive.SlotCount 0 "the entry of the result the job read is gone"
+
+              // The slot still has room: a later entry is stored, and read
+              let uses = reactive.SlotUses
+              hook basics version result results
+              do! idle reactive
+              Expect.equal reactive.SlotUses (uses + 1) "a later entry is read"
+              Expect.equal reactive.SlotCount 0 "and released"
+          }
+
+          testTask "a job that cannot open its file still releases its slot entry" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              let! struct (result, version, results) =
+                  graph.ReadFile(
+                      basics,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              // Not a source file of the project: the job's ReadFile throws
+              hook (Path.Combine(appDir, "Missing.fs")) version result results
+              do! idle reactive
+              Expect.equal reactive.SlotCount 0 "the entry is released"
+          }
+
+          testTask "an edit of an open file wakes only the open files" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let runs = reactive.WatchRuns
+              let visits = reactive.WatchVisits
+
+              do! s.Lsp.DidChange(basics, 1, append s basics "\n// a comment\n")
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let runs = reactive.WatchRuns - runs
+              let visits = reactive.WatchVisits - visits
+
+              Expect.isGreaterThan runs 0 "the edit ran the effect"
+              Expect.isLessThanOrEqual visits runs "each run looks at the one open file, not every file of the project"
+          }
+
           testTask "turning it off drops everything" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s

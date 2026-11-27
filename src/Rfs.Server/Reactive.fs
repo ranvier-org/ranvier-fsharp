@@ -164,8 +164,9 @@ type private Plan =
       Mark: int64
       Stamp: string
       Units: PlannedUnit[]
-      /// The file's symbol uses, built by the first unit walked: a plan whose units are all reused builds none
-      Uses: Lazy<FSharpSymbolUse[]> }
+      /// Builds the file's symbol uses: worker, under the file's lock, in a read of its own before the first walk. A plan
+      /// whose units are all reused builds none.
+      Uses: unit -> FSharpSymbolUse[] }
 
 [<NoEquality; NoComparison>]
 type private Opened =
@@ -276,10 +277,10 @@ module private ReactivePlan =
                   Stamp = envStamp view
                   Units = units
                   Uses =
-                    lazy
-                        (results.GetAllUsesOfAllSymbolsInFile()
-                         |> Seq.filter (fun su -> inFile path su.Range)
-                         |> Seq.toArray) }
+                    fun () ->
+                        results.GetAllUsesOfAllSymbolsInFile()
+                        |> Seq.filter (fun su -> inFile path su.Range)
+                        |> Seq.toArray }
 
     /// The unit's last entry moved to its first line, while its text and the file's envStamp are the same
     let reuse (previous: FileEntry voption) (stamp: string) (u: PlannedUnit) : UnitEntry voption =
@@ -293,9 +294,9 @@ module private ReactivePlan =
 
     /// The unit walked, or None when no use in its span can touch a node. Worker; under the file's lock for a file
     /// checked by declaration.
-    let extract (path: string) (plan: Plan) (u: PlannedUnit) : UnitEntry =
+    let extract (path: string) (fileUses: FSharpSymbolUse[]) (u: PlannedUnit) : UnitEntry =
         let uses =
-            plan.Uses.Value
+            fileUses
             |> Array.filter (fun su -> u.First <= su.Range.StartLine && su.Range.StartLine <= u.Last)
 
         let fragment =
@@ -346,8 +347,9 @@ type private Attachment =
 /// <c>QueueAll</c> and <c>Loaded</c>. An offer names the result it is for (<c>FileView.Identity</c>). The queue holds one
 /// job per file, and jobs run one at a time on the pool. A newer result cancels the running job of its file; an offer of
 /// the result that job reads, or that a job reads before it ends, is done by it. A job reads the file with
-/// <c>ProjectGraph.ReadFile</c> once to plan its units, then once per unit it cannot reuse, so a check of the file waits
-/// for at most one unit's walk; every FCS read and walk goes to the worker. A job that finds an error in the file stores
+/// <c>ProjectGraph.ReadFile</c> once to plan its units, once for the file's symbol uses before its first walk, then once
+/// per unit it cannot reuse, so a check of the file waits for one of those reads, never for two walks; every FCS read and
+/// walk goes to the worker. A job that finds an error in the file stores
 /// nothing, and one that finds a newer result than its plan's is queued again.
 /// </para>
 /// <para>
@@ -381,6 +383,9 @@ type internal ReactiveService
     let slot = List<struct (FileKey * obj * FSharpCheckFileResults * int64)>()
     let mutable slotStored = 0L
     let mutable slotUses = 0
+    // Graph thread writes, any thread reads: how often the settled-results effects ran, and the files they looked at
+    let mutable watchRuns = 0
+    let mutable watchVisits = 0
     // Any thread: the gate every walk waits on, for tests
     let mutable held: ManualResetEventSlim = null
     // Graph thread: the files whose Checked event has an afterPump step not yet run
@@ -412,11 +417,17 @@ type internal ReactiveService
 
     let slotMark () = lock gate (fun () -> slotStored)
 
-    /// Drops the file's entries that were there when the job planned: the one it read, and older results' entries
-    let release (key: FileKey) (mark: int64) =
+    /// Under gate: drops the file's entries of the result `read` (null for none)
+    let dropRead (key: FileKey) (read: obj) =
+        if not (isNull read) then
+            slot.RemoveAll(fun (struct (k, r, _, _)) -> obj.ReferenceEquals(r, read) && k.Same key) |> ignore
+
+    /// Drops the file's entries that were there when the job planned (or started, when it did not plan), and any of the
+    /// result it read, stored since: the job has chosen its results
+    let release (key: FileKey) (mark: int64) (read: obj) =
         lock gate (fun () ->
-            slot.RemoveAll(fun (struct (k, _, _, stored)) -> stored <= mark && k.Same key)
-            |> ignore)
+            slot.RemoveAll(fun (struct (k, _, _, stored)) -> stored <= mark && k.Same key) |> ignore
+            dropRead key read)
 
     /// Undoes an attachment; its effect is disposed on the graph thread
     let detach (graph: ProjectGraph) (attachment: Attachment) =
@@ -494,39 +505,55 @@ type internal ReactiveService
                 byPath[key.Path] <- entry
                 unjoined.Add key.Graph |> ignore)
 
+    /// `work` on the worker, in a read of the file's published result while it is still `identity`: ValueNone once it is not
+    let readSame (key: FileKey) (identity: obj) (ct: CancellationToken) (work: unit -> 'T) : Task<'T voption> =
+        key.Graph.ReadFile(
+            key.Path,
+            (fun (view: FileView) ->
+                if obj.ReferenceEquals(view.Identity, identity) then
+                    ValueSome(worker.Run work)
+                else
+                    ValueNone),
+            ct
+        )
+
     /// One file's extraction. True when the file has a newer result than the plan's: it is queued again.
     let job (current: RunningJob) : Task<bool> =
         let key = current.Key
         let ct = current.Cancellation.Token
 
         task {
-            dropGone ()
+            // The slot's entries the job may have chosen from: those there now, until it plans
+            let mutable mark = slotMark ()
 
-            let struct (live, previous) =
-                lock gate (fun () ->
-                    let previous =
-                        match files.TryGetValue key.Graph with
-                        | true, byPath ->
-                            match byPath.TryGetValue key.Path with
-                            | true, e -> ValueSome e
+            try
+                dropGone ()
+
+                let struct (live, previous) =
+                    lock gate (fun () ->
+                        let previous =
+                            match files.TryGetValue key.Graph with
+                            | true, byPath ->
+                                match byPath.TryGetValue key.Path with
+                                | true, e -> ValueSome e
+                                | _ -> ValueNone
                             | _ -> ValueNone
-                        | _ -> ValueNone
 
-                    struct (attached.ContainsKey key.Graph, previous))
+                        struct (attached.ContainsKey key.Graph, previous))
 
-            if not live then
-                return false
-            else
-                match! openFile key ct with
-                | Kept(identity, mark) ->
-                    lock gate (fun () -> current.Reading <- identity)
-                    release key mark
+                if not live then
                     return false
-                | Planned plan ->
-                    lock gate (fun () -> current.Reading <- plan.Identity)
-
-                    try
+                else
+                    match! openFile key ct with
+                    | Kept(identity, planned) ->
+                        mark <- planned
+                        lock gate (fun () -> current.Reading <- identity)
+                        return false
+                    | Planned plan ->
+                        mark <- plan.Mark
+                        lock gate (fun () -> current.Reading <- plan.Identity)
                         let entries = Array.zeroCreate<UnitEntry> plan.Units.Length
+                        let mutable fileUses: FSharpSymbolUse[] = null
                         let mutable moved = false
                         let mutable i = 0
 
@@ -537,22 +564,19 @@ type internal ReactiveService
                             match ReactivePlan.reuse previous plan.Stamp u with
                             | ValueSome reused -> entries[i] <- reused
                             | ValueNone ->
-                                waitHeld ct
+                                // Each read holds the file's lock for one piece: the uses, once, then one unit's walk
+                                if isNull fileUses then
+                                    match! readSame key plan.Identity ct plan.Uses with
+                                    | ValueSome uses -> fileUses <- uses
+                                    | ValueNone -> moved <- true
 
-                                let! walked =
-                                    key.Graph.ReadFile(
-                                        key.Path,
-                                        (fun (view: FileView) ->
-                                            if obj.ReferenceEquals(view.Identity, plan.Identity) then
-                                                ValueSome(worker.Run(fun () -> ReactivePlan.extract key.Path plan u))
-                                            else
-                                                ValueNone),
-                                        ct
-                                    )
+                                if not moved then
+                                    waitHeld ct
+                                    let uses = fileUses
 
-                                match walked with
-                                | ValueSome e -> entries[i] <- e
-                                | ValueNone -> moved <- true
+                                    match! readSame key plan.Identity ct (fun () -> ReactivePlan.extract key.Path uses u) with
+                                    | ValueSome e -> entries[i] <- e
+                                    | ValueNone -> moved <- true
 
                             i <- i + 1
 
@@ -560,8 +584,8 @@ type internal ReactiveService
                             commit key (ReactivePlan.entry plan.Stamp entries)
 
                         return moved
-                    finally
-                        release key plan.Mark
+            finally
+                release key mark (lock gate (fun () -> current.Reading))
         }
 
     /// Under gate: queues the file for the result offered, merged with an offer already queued
@@ -642,6 +666,8 @@ type internal ReactiveService
                 queued.Remove key |> ignore
             | _ -> ()
 
+            dropRead key current.Reading
+
         toJoin key.Graph
 
     let quietly (ex: exn) =
@@ -703,6 +729,7 @@ type internal ReactiveService
                     if disposed || not (attached.ContainsKey graph) then
                         struct (null, false)
                     elif same && not (isNull result) && obj.ReferenceEquals(current.Reading, result) then
+                        dropRead key result
                         struct (null, false)
                     else
                         enqueue key result
@@ -752,18 +779,27 @@ type internal ReactiveService
                 afterChecked.Remove key |> ignore
                 offer graph path (identityOf graph path))
 
-    /// Graph thread: an effect that offers each open file of the graph once for each result it settles at, so that an
-    /// edit which only moves lines, and publishes no declaration result (no Checked event), is extracted too
+    /// Graph thread: an effect that offers each open file whose first owner is the graph once for each result it settles
+    /// at, so that an edit which only moves lines, and publishes no declaration result (no Checked event), is extracted
+    /// too. A run reads the open documents only, and the files' first owners, as the publisher's rows do.
     let watch (graph: ProjectGraph) : Ranvier.Owner =
         // Graph thread: each open file's result last offered
         let offered = Dictionary<string, obj>(StringComparer.OrdinalIgnoreCase)
 
         Ranvier.Api.createRoot (fun owner ->
             Ranvier.Api.createEffect (fun () ->
+                Interlocked.Increment &watchRuns |> ignore
                 let opened = HashSet<string>(StringComparer.OrdinalIgnoreCase)
 
-                for path in workspace.FilesNow graph do
-                    if not (ReactivePlan.isSignature path) && (documents.TryFindNow path).IsSome then
+                for path in documents.OpenPathsNow() do
+                    Interlocked.Increment &watchVisits |> ignore
+
+                    let owned =
+                        match workspace.OwnersNow path with
+                        | first :: _ -> obj.ReferenceEquals(first, graph)
+                        | [] -> false
+
+                    if owned && not (ReactivePlan.isSignature path) then
                         opened.Add path |> ignore
                         let settled = try graph.TrySettledDiagnostics path with _ -> ValueNone
 
@@ -870,6 +906,17 @@ type internal ReactiveService
 
     /// How many plans read the whole-check hook's results instead of checking the file again. For tests.
     member internal _.SlotUses: int = lock gate (fun () -> slotUses)
+
+    /// How many entries the slot holds. For tests.
+    member internal _.SlotCount: int = lock gate (fun () -> slot.Count)
+
+    /// FileView.Identity of the result the running job reads, null when none runs or it has not planned. For tests.
+    member internal _.RunningResult: obj = lock gate (fun () -> if isNull running then null else running.Reading)
+
+    /// How many times the settled-results effects ran, and how many files they looked at. For tests.
+    member internal _.WatchRuns: int = Volatile.Read &watchRuns
+
+    member internal _.WatchVisits: int = Volatile.Read &watchVisits
 
     member internal _.WorkerAlive: bool = worker.Alive
 
