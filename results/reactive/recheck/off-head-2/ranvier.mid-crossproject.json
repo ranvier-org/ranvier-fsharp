@@ -1,0 +1,120 @@
+{
+  "server": "ranvier",
+  "scenario": "mid-crossproject",
+  "commit": "4c33a2a7223ea1a885c6bf91e92c7c967c524597",
+  "startedAt": "2026-11-27T20:50:16.2688542Z",
+  "coldMs": 4903.7737,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FsAutoComplete.Core/AdaptiveExtensions.fs",
+      "latencyMs": 281.188,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 1,
+      "step": "open src/FsAutoComplete.Logging/FsLibLog.fs",
+      "latencyMs": 147.6276,
+      "publishes": 1,
+      "declsChecked": 86,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 2,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #1 fwd",
+      "latencyMs": 68.5014,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 3,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #2 inv",
+      "latencyMs": 56.6942,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 4,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #3 fwd",
+      "latencyMs": 27.1344,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 5,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #4 inv",
+      "latencyMs": 33.0742,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 6,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #5 fwd",
+      "latencyMs": 28.0036,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 7,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #6 inv",
+      "latencyMs": 27.1255,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 8,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #7 fwd",
+      "latencyMs": 29.0206,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 9,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #8 inv",
+      "latencyMs": 28.7368,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 10,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #9 fwd",
+      "latencyMs": 25.0767,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 11,
+      "step": "edit src/FsAutoComplete.Logging/FsLibLog.fs 276:79-276:79 #10 inv",
+      "latencyMs": 27.2171,
+      "publishes": 1,
+      "declsChecked": 87,
+      "oracleDiff": [],
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 770.96875,
+  "allocatedMb": 18120.834434509277,
+  "gen2": 21
+}

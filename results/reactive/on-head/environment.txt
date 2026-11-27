@@ -1,0 +1,8 @@
+server under test   ranvier-reactive from C:\wk\ranvier-release\ranvier-fsharp\.claude\worktrees\feat+ranvier-reactive-graph\src\Ranvier.AutoComplete\bin\Release\net10.0\ranvierautocomplete.exe
+R (server commit)   96a238f  (uncommitted files: 7)
+harness             C:\wk\ranvier-release\ranvier-fsharp\.claude\worktrees\feat+ranvier-reactive-graph\src\Rfs.Checkpoint\bin\Release\net10.0\rfs-harness.exe at 96a238f
+F (fickle-fsharp)   8874711312
+SDK                 10.0.404
+machine             AMD Ryzen 9 9900X 12-Core Processor, 12 cores / 24 threads, 62 GB, Microsoft Windows NT 10.0.26300.0
+started             2026-11-28T04:25:41
+running at start: dotnet#44124, dotnet#53584, fsautocomplete#11680, fsautocomplete#51508, fsautocomplete#88732

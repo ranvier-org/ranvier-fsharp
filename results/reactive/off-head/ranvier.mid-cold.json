@@ -1,0 +1,21 @@
+{
+  "server": "ranvier",
+  "scenario": "mid-cold",
+  "commit": "4c33a2a7223ea1a885c6bf91e92c7c967c524597",
+  "startedAt": "2026-11-27T20:13:06.5665511Z",
+  "coldMs": 4902.766,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FsAutoComplete.Core/DocumentationFormatter.fs",
+      "latencyMs": 198.9261,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 422.41796875,
+  "allocatedMb": 2076.5618438720703,
+  "gen2": 7
+}

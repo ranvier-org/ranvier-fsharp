@@ -69,21 +69,15 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Rfs.Checker\Rfs.Checker.fsproj" PrivateAssets="none" />
-    <!-- No package of its own, so the nuspec names no unpublished dependency: PackRfsReactive puts its assembly in this
-         package's lib folder, and every project that loads Rfs.Server references it too. -->
+    <!-- No package of its own, so the nuspec names no unpublished dependency: its assembly goes in this package's lib
+         folder (below), and every project that loads Rfs.Server references it too. -->
     <ProjectReference Include="..\Rfs.Reactive\Rfs.Reactive.fsproj" PrivateAssets="all" />
   </ItemGroup>
-  <PropertyGroup>
-    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackRfsReactive</TargetsForTfmSpecificBuildOutput>
-  </PropertyGroup>
-  <!-- Rfs.Reactive.dll and its documentation file, beside Rfs.Server.dll in lib/<tfm> -->
-  <Target Name="PackRfsReactive" DependsOnTargets="ResolveReferences">
-    <ItemGroup>
-      <_RfsReactiveAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'Rfs.Reactive.dll'" />
-      <BuildOutputInPackage Include="@(_RfsReactiveAssembly)" />
-      <BuildOutputInPackage Include="@(_RfsReactiveAssembly->'%(RootDir)%(Directory)%(Filename).xml')" Condition="Exists('%(_RfsReactiveAssembly.RootDir)%(_RfsReactiveAssembly.Directory)%(_RfsReactiveAssembly.Filename).xml')" />
-    </ItemGroup>
-  </Target>
+  <ItemGroup>
+    <!-- Rfs.Reactive.dll and its documentation file, as the project reference copies them beside Rfs.Server.dll -->
+    <None Include="$(OutDir)Rfs.Reactive.dll" Pack="true" PackagePath="lib/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutDir)Rfs.Reactive.xml" Pack="true" PackagePath="lib/$(TargetFramework)" Visible="false" />
+  </ItemGroup>
   <ItemGroup>
     <None Include="Ranvier.FSharp.Server.targets" Pack="true" PackagePath="build/$(PackageId).targets" Visible="false" />
     <None Include="Ranvier.FSharp.Server.targets" Pack="true" PackagePath="buildTransitive/$(PackageId).targets" Visible="false" />

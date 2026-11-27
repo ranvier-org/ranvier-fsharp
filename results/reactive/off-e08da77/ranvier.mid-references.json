@@ -1,0 +1,130 @@
+{
+  "server": "ranvier",
+  "scenario": "mid-references",
+  "commit": "4c33a2a7223ea1a885c6bf91e92c7c967c524597",
+  "startedAt": "2026-11-27T19:47:28.0837407Z",
+  "coldMs": 4932.71,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FsAutoComplete.Core/ParseAndCheckResults.fs",
+      "latencyMs": 200.8129,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 1,
+      "step": "open src/FsAutoComplete.Core/CodeGeneration.fs",
+      "latencyMs": 242.0813,
+      "publishes": 1,
+      "declsChecked": 20,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 2,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 55:5",
+      "latencyMs": 3850.1973,
+      "answer": "44 1C2CA09742B1",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 3,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 139:16",
+      "latencyMs": 5.8239,
+      "answer": "14 49502F59D4E4",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 4,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 208:44",
+      "latencyMs": 4.8114,
+      "answer": "17 6159D996E2AC",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 5,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 382:35",
+      "latencyMs": 100.42,
+      "answer": "14 96B215D2CB52",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 6,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 423:35",
+      "latencyMs": 8.6885,
+      "answer": "15 52E6E9BA9BDF",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 7,
+      "step": "references src/FsAutoComplete.Core/ParseAndCheckResults.fs 679:26",
+      "latencyMs": 12.1118,
+      "answer": "13 A1FAF124E71F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 8,
+      "step": "references src/FsAutoComplete.Core/CodeGeneration.fs 20:5",
+      "latencyMs": 2.1846,
+      "answer": "16 3CFC6782C719",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 9,
+      "step": "references src/FsAutoComplete.Core/CodeGeneration.fs 209:37",
+      "latencyMs": 4.451,
+      "answer": "15 AF56AF478B2D",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 10,
+      "step": "references src/FsAutoComplete.Core/CodeGeneration.fs 520:42",
+      "latencyMs": 7.8561,
+      "answer": "15 A42C2EF68C09",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 11,
+      "step": "references src/FsAutoComplete.Core/CodeGeneration.fs 228:48",
+      "latencyMs": 8.1596,
+      "answer": "93 D23CBB047D4F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 489.78125,
+  "allocatedMb": 3396.138442993164,
+  "gen2": 6
+}

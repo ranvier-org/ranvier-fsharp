@@ -1,0 +1,130 @@
+{
+  "server": "ranvier",
+  "scenario": "small-references",
+  "commit": "76afc00027b10933606e733ff6258275c53224b3",
+  "startedAt": "2026-11-27T19:55:32.5528151Z",
+  "coldMs": 6129.4545,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FSharp.Data.Adaptive/Core/Transaction.fs",
+      "latencyMs": 123.2913,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 1,
+      "step": "open src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs",
+      "latencyMs": 124.9419,
+      "publishes": 1,
+      "declsChecked": 15,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 2,
+      "step": "references src/FSharp.Data.Adaptive/Core/Transaction.fs 310:8",
+      "latencyMs": 1182.6592,
+      "answer": "11 402A33F5A96A",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 3,
+      "step": "references src/FSharp.Data.Adaptive/Core/Transaction.fs 318:17",
+      "latencyMs": 8.6088,
+      "answer": "16 E4720CEF05FF",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 4,
+      "step": "references src/FSharp.Data.Adaptive/Core/Transaction.fs 36:111",
+      "latencyMs": 5.7879,
+      "answer": "2 05C0FCA55D6F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 5,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 9:29",
+      "latencyMs": 2293.1541,
+      "answer": "20 7DBF3F9C7D4A",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 6,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 20:36",
+      "latencyMs": 1.6685,
+      "answer": "0 E3B0C44298FC",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 7,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 300:19",
+      "latencyMs": 12.2214,
+      "answer": "15 4278D9B0D3F3",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 8,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 181:16",
+      "latencyMs": 3.9853,
+      "answer": "5 3C4FF46260C5",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 9,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 28:20",
+      "latencyMs": 3.325,
+      "answer": "50 44E1F5D64499",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 10,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 122:17",
+      "latencyMs": 2.6683,
+      "answer": "2 BC72195A6864",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 11,
+      "step": "references src/FSharp.Data.Adaptive/AdaptiveValue/AdaptiveValue.fs 427:8",
+      "latencyMs": 8.0293,
+      "answer": "4 5EE531C4A88F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 336.73046875,
+  "allocatedMb": 3894.4967498779297,
+  "gen2": 5
+}

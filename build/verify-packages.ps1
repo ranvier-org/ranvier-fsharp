@@ -128,8 +128,8 @@ $expectedSpecs = @(
     @{ Id = 'Ranvier.FSharp.Projects';       Tool = $false; Asm = 'Rfs.Projects'; Traced = $false; Sibling = 'Ranvier.FSharp.Lsp';            RanvierDep = '';               ExtraLibs = @('FSharp.Compiler.Service.dll', 'FSharp.Compiler.Service.xml', 'FSharp.DependencyManager.Nuget.dll', 'FSharp.DependencyManager.Nuget.xml'); HasTargets = $false },
     @{ Id = 'Ranvier.FSharp.Checker';        Tool = $false; Asm = 'Rfs.Checker';  Traced = $false; Sibling = 'Ranvier.FSharp.Projects';       RanvierDep = 'Ranvier';        ExtraLibs = @(); HasTargets = $false },
     @{ Id = 'Ranvier.FSharp.Checker.Traced'; Tool = $false; Asm = 'Rfs.Checker';  Traced = $true;  Sibling = 'Ranvier.FSharp.Projects';       RanvierDep = 'Ranvier.Traced'; ExtraLibs = @(); HasTargets = $false },
-    @{ Id = 'Ranvier.FSharp.Server';         Tool = $false; Asm = 'Rfs.Server';   Traced = $false; Sibling = 'Ranvier.FSharp.Checker';        RanvierDep = '';               ExtraLibs = @(); HasTargets = $true  },
-    @{ Id = 'Ranvier.FSharp.Server.Traced';  Tool = $false; Asm = 'Rfs.Server';   Traced = $true;  Sibling = 'Ranvier.FSharp.Checker.Traced'; RanvierDep = '';               ExtraLibs = @(); HasTargets = $true  },
+    @{ Id = 'Ranvier.FSharp.Server';         Tool = $false; Asm = 'Rfs.Server';   Traced = $false; Sibling = 'Ranvier.FSharp.Checker';        RanvierDep = '';               ExtraLibs = @('Rfs.Reactive.dll'); HasTargets = $true  },
+    @{ Id = 'Ranvier.FSharp.Server.Traced';  Tool = $false; Asm = 'Rfs.Server';   Traced = $true;  Sibling = 'Ranvier.FSharp.Checker.Traced'; RanvierDep = '';               ExtraLibs = @('Rfs.Reactive.dll'); HasTargets = $true  },
     @{ Id = 'Ranvier.AutoComplete';          Tool = $true;  Asm = 'ranvierautocomplete'; Traced = $false; Sibling = '';                      RanvierDep = '';               ExtraLibs = @(); HasTargets = $false },
     @{ Id = 'Ranvier.FSharp.Agent';          Tool = $true;  Asm = 'rfs';          Traced = $false; Sibling = '';                             RanvierDep = '';               ExtraLibs = @(); HasTargets = $false }
 )
@@ -190,6 +190,7 @@ if (-not $OnlineOnly) {
                 Assert-True ($entries -contains 'tools/net10.0/any/DotnetToolSettings.xml') "$id missing DotnetToolSettings.xml"
                 Assert-True ($entries -contains "tools/net10.0/any/$($spec.Asm).dll") "$id missing $($spec.Asm).dll"
                 Assert-True ($entries -contains 'tools/net10.0/any/FSharp.Compiler.Service.dll') "$id missing FSharp.Compiler.Service.dll"
+                Assert-True ($entries -contains 'tools/net10.0/any/Rfs.Reactive.dll') "$id missing Rfs.Reactive.dll"
                 Assert-True (-not ($entries -contains 'tools/net10.0/any/Microsoft.NET.StringTools.dll')) "$id must not bundle copy-local Microsoft.NET.StringTools.dll"
                 if ($id -eq 'Ranvier.FSharp.Agent') {
                     Assert-True ($entries -contains 'tools/net10.0/any/ModelContextProtocol.Core.dll') "$id missing ModelContextProtocol.Core.dll"

@@ -182,6 +182,21 @@ Record fields match in any case (`r`, `R`, `Red`, `RED`), in records, anonymous 
 
 A name containing `argb` or `rgba` (`Color.FromArgb`, `let argbAccent = 0x80FBBF24`) overrides `hexByteOrder` for the literal it names. Constructors, tuples and 8-digit hex integers need a name containing `color`, `colour` or `rgb`; names for other colour spaces (`hsl`, `lab`, `cmyk`, ...) are left out.
 
+#### Ranvier analysis (opt-in)
+
+For code that uses the Ranvier reactive library, the server can read the graph the code builds from the compiler's typed tree, without running it. It is off by default. While it is off the server starts no worker thread, extracts nothing, and adds no lenses or diagnostics. Turn it on with the `RanvierAnalysis` key (`"FSharp.ranvierAnalysis": true` in VS Code) or the `--ranvier-analysis` CLI flag. The key can be switched while the server runs. Only projects with a `Ranvier.dll` reference are analysed.
+
+- On each signal write, a lens shows what the write may run, for example `may run 2 effects · via 3 memos · at end of batch`, or `wakes nothing`. Clicking it lists the effects.
+- On each effect and memo, a lens shows what can wake it, for example `woken by 3 signals · 7 write sites`. Clicking it lists the write sites.
+- Either lens ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
+- Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
+
+```jsonc
+{
+  "FSharp.ranvierAnalysis": true
+}
+```
+
 ---
 
 ### 2. Neovim
@@ -312,6 +327,7 @@ All settings can be passed either in LSP `initializeParams.initializationOptions
 | --- | --- | --- | --- |
 | `AutomaticWorkspaceInit` | `bool` | `false` | Automatically discover and load `.slnx` / `.sln` / `.fsproj` at `rootUri` on `initialized` (set `true` for non-Ionide editors) |
 | `WorkspaceDiagnostics` | `bool` | `false` | Publish compiler diagnostics for unopened files across all loaded projects on load/reload (also available via `--workspace-diagnostics` CLI flag); live typing remains open-file-only until save |
+| `RanvierAnalysis` | `bool` | `false` | Ranvier reactive-graph lenses and `Ranvier` hazard warnings for projects that reference `Ranvier.dll` (also available via `--ranvier-analysis` CLI flag); see [Ranvier analysis (opt-in)](#ranvier-analysis-opt-in) |
 | `WorkspaceModePeekDeepLevel` | `int` | `2` | Directory recursion depth when scanning for solutions/projects |
 | `ExcludeProjectDirectories` | `string[]` | `[".git", "node_modules", ".ionide"]` | Directory names skipped during workspace discovery |
 | `KeywordsAutocomplete` | `bool` | `false` | Include F# language keywords in completion lists |
