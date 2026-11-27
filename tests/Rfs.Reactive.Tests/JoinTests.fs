@@ -74,8 +74,25 @@ let tests =
               let readers = readersOf "Calls.fs" "total"
               Expect.contains readers (nodeAt "Calls.fs" "reader", Must) "total is read in reader's body through readIt"
 
-          testCase "a private function called from module init runs at top level"
-          <| fun () -> Expect.equal (writeAt "Calls.fs" "add").Contexts [ TopLevel ] "do add 1 is add's only call"
+          testCase "a function called from the entry point runs at top level"
+          <| fun () -> Expect.equal (writeAt "Calls.fs" "add").Contexts [ TopLevel ] "main's call is add's only call"
+
+          testCase "module initialisation may run inside code the graph cannot see"
+          <| fun () ->
+              // A file's initialisation runs on first access to its values: in another file's effect, in a batch or
+              // anywhere. dead is called only from do dead ().
+              let contexts = (writeAt "Calls.fs" "writeD").Contexts
+              Expect.equal contexts [ TopLevel; UnknownContext ] "do dead () is dead's only call"
+              let readAtInit = infoAt "Values.fs" "readAtInit"
+              Expect.isTrue readAtInit.UnknownReaders "the module-level read may be tracked by an unseen computation"
+
+          testCase "a written value's reads are nodes"
+          <| fun () ->
+              let total = nodeAt "Calls.fs" "total"
+
+              match (writeAt "Calls.fs" "add").Value with
+              | Computed(reads, _) -> Expect.contains reads (Node total) "total.Value + n reads total"
+              | value -> failtestf "expected a Computed value at @add, found %A" value
 
           testCase "a public function has an unknown caller context"
           <| fun () ->
@@ -231,7 +248,7 @@ let tests =
 
           testCase "a public function called in the project still has callers outside it"
           <| fun () ->
-              // let bump () = s.Value <- 1, public, and do bump ()
+              // let bump () = s.Value <- 1, public, and the entry point calls bump ()
               let bump = { privateFn "bump" 1 with Public = true }
 
               let g =
@@ -239,10 +256,48 @@ let tests =
                       [ bump ]
                       (signalOnLine1
                        @ [ Write(s, line 2, Must, Computed([], false), line 2, [ Body bump.Key ])
-                           Call(bump.Key, [ None ], line 3, Must, [ ModuleInit ]) ])
+                           Call(bump.Key, [ None ], line 3, Must, [ EntryPoint ]) ])
 
               let contexts = g.Writes.Head.Contexts
-              Expect.equal contexts [ TopLevel; UnknownContext ] "module init calls bump, and so may any code"
+              Expect.equal contexts [ TopLevel; UnknownContext ] "the entry point calls bump, and so may any code"
+
+          testCase "a written value's reads through a parameter are every node the calls pass"
+          <| fun () ->
+              // let private copy (src: Signal<int>) = s.Value <- src.Value + 1 (line 5), called with a and b.
+              let copy = privateFn "copy" 1
+              let viaParam = Computed([ Param(copy.Key, 0) ], false)
+              let unresolved = Computed([ Bound(Global "P:Synthetic.nowhere") ], false)
+              let fromMain (arg: int) = Call(copy.Key, [ Some(Node(line arg)) ], line 6, Must, [ EntryPoint ])
+
+              let g =
+                  joined
+                      [ copy ]
+                      (signalOnLine1
+                       @ [ Create(line 2, NodeKind.Signal, false, [ EntryPoint ])
+                           Create(line 3, NodeKind.Signal, false, [ EntryPoint ])
+                           Write(s, line 5, Must, viaParam, line 5, [ Body copy.Key ])
+                           Write(s, line 7, Must, unresolved, line 7, [ EntryPoint ])
+                           fromMain 2
+                           fromMain 3 ])
+
+              let valueAt (n: int) = (g.Writes |> List.find (fun w -> w.At = line n)).Value
+              Expect.equal (valueAt 5) (Computed([ Node(line 2); Node(line 3) ], false)) "src is a or b"
+              Expect.equal (valueAt 7) (Computed([], true)) "a name with no Bind may be any value"
+
+          testCase "a read through a call made on some runs is may"
+          <| fun () ->
+              // let private readIt (n: Signal<int>) = n.Value; createMemo (fun _ -> if c then readIt s else 0) (line 3)
+              let readIt = privateFn "readIt" 1
+
+              let g =
+                  joined
+                      [ readIt ]
+                      (signalOnLine1
+                       @ [ Create(line 3, NodeKind.Memo, false, [ ModuleInit ])
+                           Call(readIt.Key, [ Some s ], line 3, May, [ Tracked(line 3, true); ModuleInit ])
+                           Read(Param(readIt.Key, 0), line 5, Must, [ Body readIt.Key ]) ])
+
+              Expect.equal g.Readers[line 1] [ line 3, May ] "the memo calls readIt on some runs only"
 
           testCase "a function no project code calls has callers the graph cannot see"
           <| fun () ->

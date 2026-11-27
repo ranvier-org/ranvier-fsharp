@@ -153,3 +153,7 @@ type private Plainly() =
     member _.Base() = base.ToString()
 
 do ignore (Plainly().Base())
+
+// Join: a file's initialisation runs on first access to its values, maybe inside a computation the graph cannot see.
+let private readAtInit = createSignal 0 // @readAtInit
+let private initValue = readAtInit.Value // @initRead

@@ -5,10 +5,9 @@ open Ranvier.Api
 
 let private total = createSignal 0 // @total
 let private watcher = createEffect (fun () -> ignore total.Value) // @watcher
-let private add n = total.Value <- total.Value + n // @add
+let internal add n = total.Value <- total.Value + n // @add
 let private readIt (s: Signal<int>) = s.Value // @readIt
 let private reader = createMemo (fun _ -> readIt total) // @reader
-do add 1 // @init
 let private bumpOther () = total.Value <- 0 // @bumpOther
 let private caller = createEffect (fun () -> bumpOther ()) // @caller
 let private dead () =

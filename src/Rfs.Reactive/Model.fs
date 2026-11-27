@@ -51,10 +51,13 @@ type Frame =
     | Lambda of Site
     /// A project function body.
     | Body of SymbolKey
-    /// A module-level do or let, or an entry point.
+    /// A module-level do or let. A file's initialisation runs on first access to its values, which may be inside a
+    /// computation, a batch or code outside the project: its context is TopLevel or unknown.
     | ModuleInit
     /// The condition or body of a for or while loop: what runs inside may run more than once. Its context is the frame outside it.
     | Loop
+    /// The body of the [<EntryPoint>] function: the program starts there, outside any computation (TopLevel).
+    | EntryPoint
 
 type WrittenValue =
     /// The target's own value (.Value, .Peek or Signal.update's argument) plus or minus a nonzero integer literal,
@@ -136,7 +139,8 @@ module Fragment =
                 | Untracked
                 | Batched
                 | ModuleInit
-                | Loop -> f
+                | Loop
+                | EntryPoint -> f
 
             let frames = List.map frame
 
@@ -209,6 +213,8 @@ type WriteInfo =
       Contexts: Context list
       /// Must when the write happens on every run of its enclosing body, in every context, to one known target.
       Certainty: Certainty
+      /// After Join every read in a Computed value is a Node site, resolved as the target is, in each context: every
+      /// node any call passes. A read Join cannot resolve to a node makes the value opaque.
       Value: WrittenValue
       /// The computation whose tracked body the write runs in, through calls too. None when there is none, or when
       /// it may be more than one, or one the graph cannot see.

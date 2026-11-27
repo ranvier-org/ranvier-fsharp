@@ -390,14 +390,14 @@ let private isPublic (m: FSharpMemberOrFunctionOrValue) =
             | None -> true))
 
 /// A member reached through dispatch: an override, an interface implementation or a dispatch slot. A dispatched call
-/// is opaque to the walk, and code outside the project graph (string, a collection, the host) may make one. A member
-/// whose flags cannot be read counts as dispatched; a module function or value never is.
+/// is opaque to the walk, and code outside the project graph (string, a collection, the host) may make one. A readable
+/// module function or value never is; anything whose flags cannot be read counts as dispatched.
 let private isDispatched (m: FSharpMemberOrFunctionOrValue) =
-    attempt false (fun () -> m.IsMember)
-    && attempt true (fun () ->
-        m.IsOverrideOrExplicitInterfaceImplementation
-        || m.IsDispatchSlot
-        || not (Seq.isEmpty m.ImplementedAbstractSignatures))
+    attempt true (fun () ->
+        m.IsMember
+        && (m.IsOverrideOrExplicitInterfaceImplementation
+            || m.IsDispatchSlot
+            || not (Seq.isEmpty m.ImplementedAbstractSignatures)))
 
 let private isEntryPoint (m: FSharpMemberOrFunctionOrValue) =
     attempt false (fun () ->
@@ -1303,7 +1303,8 @@ type private Walker(model: ApiModel, file: string) =
                 uc.CompiledName = "Cons" && isOwn tail
             | _ -> false)
 
-    /// A top-level member, function or value: its body under Body (or ModuleInit), and its Definition.
+    /// A top-level member, function or value: its body under Body, ModuleInit (a module value) or EntryPoint (the
+    /// [<EntryPoint>] function), and its Definition.
     member w.Declaration
         (v: FSharpMemberOrFunctionOrValue, curried: FSharpMemberOrFunctionOrValue list list, body: FSharpExpr)
         : Definition =
@@ -1338,8 +1339,14 @@ type private Walker(model: ApiModel, file: string) =
                         env)
                 noLocals
 
+        // An unreadable attribute list counts as an ordinary function: its callers then include unknown ones.
+        let frames =
+            if isEntryPoint v then [ EntryPoint ]
+            elif isFunction then [ Body key ]
+            else [ ModuleInit ]
+
         let ctx =
-            { Frames = (if isFunction && not (isEntryPoint v) then [ Body key ] else [ ModuleInit ])
+            { Frames = frames
               Certainty = Must
               Block = site body.Range
               Env = env }

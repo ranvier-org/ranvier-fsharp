@@ -244,7 +244,10 @@ type private Project(fragments: Fragment list) =
                 | true, es -> [ for e in es -> finish p e ]
                 | _ when defs.ContainsKey g -> []
                 | _ -> [ finish p outside ]
-            | ModuleInit :: _ -> [ finish p topLevel ]
+            // A file's initialisation runs on first access to its values: outside any computation, or inside one
+            // (another file's effect, a batch, outside code) that the graph cannot name.
+            | ModuleInit :: _ -> [ finish p topLevel; finish p outside ]
+            | EntryPoint :: _ -> [ finish p topLevel ]
 
         go undecided frames |> List.distinct
 
@@ -485,13 +488,27 @@ let build (fragments: Fragment list) : ReactiveGraph =
                 | [ c ] when not (List.contains WriterUnknown ws) -> Some c
                 | _ -> None
 
+            // Each read of the value resolved as the target is, in each Env: the nodes any call passes. A read with
+            // no node to name may be anything, so the value is opaque.
+            let resolved =
+                match value with
+                | AlwaysDiffers -> AlwaysDiffers
+                | Computed(reads, opaque) ->
+                    let vs =
+                        [ for e in (if es.IsEmpty then [ outside ] else es) do
+                              for r in reads -> p.ResolveIn(e.Scope, r) ]
+
+                    let nodes = vs |> List.fold (fun (acc: Set<Site>) v -> acc + v.Nodes) Set.empty
+                    let unresolved = vs |> List.exists (fun v -> v.Unknown || v.Nodes.IsEmpty)
+                    Computed([ for n in nodes -> Node n ], opaque || unresolved)
+
             let info =
                 { At = at
                   Targets = Set.toList v.Nodes
                   TargetUnknown = v.Unknown || v.Nodes.IsEmpty
                   Contexts = es |> List.map (fun e -> e.Context) |> List.distinct |> List.sort
                   Certainty = es |> List.fold (fun c e -> both c e.Certainty) (both certainty one)
-                  Value = value
+                  Value = resolved
                   Writer = writer
                   Block = block }
 
@@ -502,7 +519,7 @@ let build (fragments: Fragment list) : ReactiveGraph =
                 let value =
                     match known.Value, info.Value with
                     | AlwaysDiffers, AlwaysDiffers -> AlwaysDiffers
-                    | Computed(a, x), Computed(b, y) -> Computed(List.distinct (a @ b), x || y)
+                    | Computed(a, x), Computed(b, y) -> Computed(List.distinct (a @ b) |> List.sort, x || y)
                     // Not the same in every walk: neither always differs nor is proven to settle.
                     | Computed(r, _), AlwaysDiffers
                     | AlwaysDiffers, Computed(r, _) -> Computed(r, true)
