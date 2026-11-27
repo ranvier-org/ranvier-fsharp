@@ -7,4 +7,5 @@ let main _ =
     Hazards.twoWrites ()
     Hazards.batched ()
     Hazards.asyncWrites ()
+    Hazards.lateEffect ()
     0

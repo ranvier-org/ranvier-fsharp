@@ -220,7 +220,10 @@ type WriteInfo =
       /// The computation whose tracked body the write runs in, through calls too. None when there is none, or when
       /// it may be more than one, or one the graph cannot see.
       Writer: Site option
-      Block: Site }
+      Block: Site
+      /// The write may run more than once in one run of its enclosing code: under a loop or a lambda, in a function
+      /// called more than once, or walked in more than one environment of the same context.
+      MayRepeat: bool }
 
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>

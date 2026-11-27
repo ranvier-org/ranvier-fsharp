@@ -28,6 +28,8 @@ let private isUnknownBecause (text: string) (h: Hazard) =
     | Verdict.Unknown why -> why.Contains text
     | _ -> false
 
+let private isNotProven (h: Hazard) = h.Verdict <> Verdict.Proven
+
 [<Tests>]
 let tests =
     testList
@@ -78,6 +80,39 @@ let tests =
           testCase "writes whose only path passes an async value are unknown"
           <| fun () ->
               Expect.isTrue (isUnknownBecause "async value" (hazard "RVR002" "Hazards.fs" "aw2")) "the async value may merge the re-runs"
+
+          // Fix round 1: H1 Proven only when the loop provably settles.
+          testCase "one write site reached through two calls is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "copyWrite")) "copy ca; copy cb writes the node twice"
+
+          testCase "two effects writing each other's node are not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "fcWrite")) "fc's write"
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "feWrite")) "fe's write"
+
+          testCase "a write in an effect created more than once is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "mkWrite")) "two instances fight over the node"
+
+          testCase "a closure writing the node from unseen code is not proven"
+          <| fun () ->
+              Expect.isTrue (isNotProven (hazard "RVR001" "Hazards.fs" "runnerWrite")) "cbs runs inside the effect"
+
+          testCase "a violated feedback write in a memo nothing pulls is unknown"
+          <| fun () ->
+              Expect.isTrue (isUnknownBecause "pulls" (hazard "RVR001" "Hazards.fs" "memoWrite")) "no effect reads the memo"
+
+          testCase "a write to a parameter of a public function is not dead"
+          <| fun () ->
+              Expect.isTrue (isUnknownBecause "target" (hazard "RVR003" "Hazards.fs" "resetWrite")) "outside callers pass other nodes"
+
+          testCase "a write to two nodes, one of them read, is not dead"
+          <| fun () ->
+              Expect.isTrue (isUnknownBecause "targets" (hazard "RVR003" "Hazards.fs" "helperWrite")) "x is read"
+
+          testCase "an effect created after the writes is not woken twice"
+          <| fun () -> noHazard "RVR002" "Hazards.fs" "lateW2"
 
           testCase "a write nothing reads is dead"
           <| fun () -> Expect.equal (hazard "RVR003" "Hazards.fs" "deadWrite").Verdict Verdict.Violated "orphan has no readers"

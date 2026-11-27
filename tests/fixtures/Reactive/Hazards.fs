@@ -43,3 +43,66 @@ let private asyncSeen = createEffect (fun () -> asyncSum.Value |> ignore) // @as
 let internal asyncWrites () =
     ap.Value <- 1 // @aw1
     aq.Value <- 2 // @aw2
+
+// Fix round 1. One write site reached through two calls in one run: it writes the node twice.
+let private cn = createSignal 0 // @cn
+let private ca = createSignal 1 // @ca
+let private cb = createSignal 2 // @cb
+let private copy (s: Signal<int>) = cn.Value <- s.Value // @copyWrite
+let private copier =
+    createEffect (fun () ->
+        ignore cn.Value
+        copy ca
+        copy cb)
+
+// Two effects that write the node each other reads.
+let private fn = createSignal 0 // @fn
+let private fc =
+    createEffect (fun () ->
+        ignore fn.Value
+        fn.Value <- 2) // @fcWrite
+let private fe = createEffect (fun () -> if fn.Value = 2 then fn.Value <- 3) // @feWrite
+
+// One effect site created twice: two instances write the node.
+let private mn = createSignal 0 // @mn
+let private ma = createSignal 1 // @ma
+let private mb = createSignal 2 // @mb
+let private mk (s: Signal<int>) =
+    createEffect (fun () -> if mn.Value <> s.Value then mn.Value <- s.Value) // @mkWrite
+let private mkA = mk ma
+let private mkB = mk mb
+
+// A closure that writes the node by name, run from the effect.
+let private un = createSignal 0 // @un
+let private cbs = ResizeArray<unit -> unit>()
+do cbs.Add(fun () -> un.Value <- 9) // @cbWrite
+let private runner =
+    createEffect (fun () ->
+        ignore un.Value
+        un.Value <- 1 // @runnerWrite
+        for f in cbs do
+            f ())
+
+// H3: a write whose target is a parameter of a public function, and a helper called with two nodes.
+let private lone = createSignal 0 // @lone
+let reset (s: Signal<int>) = s.Value <- 0 // @resetWrite
+do reset lone
+let private lone2 = createSignal 0 // @lone2
+let private helper (s: Signal<int>) = s.Value <- 5 // @helperWrite
+do helper lone2
+do helper x
+
+// H2: the effect that reads both nodes is created after the writes, so it runs once.
+let private lw = createSignal 0 // @lw
+let private lh = createSignal 0 // @lh
+let internal lateEffect () =
+    lw.Value <- 1 // @lateW1
+    lh.Value <- 2 // @lateW2
+    createEffect (fun () -> ignore (lw.Value + lh.Value)) |> ignore
+
+// H1: a memo writes the node it reads, and nothing pulls the memo.
+let private mm = createSignal 0 // @mm
+let private memoSelf =
+    createMemo (fun _ ->
+        mm.Value <- mm.Value + 1 // @memoWrite
+        mm.Value)

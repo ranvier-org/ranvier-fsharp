@@ -4,6 +4,7 @@
 module Rfs.Reactive.Hazards
 
 open System.Collections.Generic
+open Rfs.Reactive.Queries
 
 /// What the graph proves about a hazard.
 [<RequireQualifiedAccess>]
@@ -27,14 +28,6 @@ type Hazard =
         Related: Site list
     }
 
-let private order (s: Site) =
-    s.File, s.Line, s.Column, s.EndLine, s.EndColumn
-
-let private readersOf (graph: ReactiveGraph) (n: Site) : (Site * Certainty) list =
-    match graph.Readers.TryGetValue n with
-    | true, rs -> rs
-    | _ -> []
-
 let private infoOf (graph: ReactiveGraph) (n: Site) : NodeInfo option =
     match graph.Nodes.TryGetValue n with
     | true, info -> Some info
@@ -44,6 +37,11 @@ let private nameOf (graph: ReactiveGraph) (n: Site) =
     match infoOf graph n with
     | Some i -> i.Name
     | None -> $"node at line {n.Line}"
+
+let private hasReaders (graph: ReactiveGraph) (n: Site) =
+    match graph.Readers.TryGetValue n with
+    | true, rs -> not rs.IsEmpty
+    | _ -> false
 
 let private kindWord (kind: NodeKind) =
     match kind with
@@ -57,40 +55,17 @@ let private kindWord (kind: NodeKind) =
 /// A node the graph has no info for cannot be vouched for, so it counts as unclean.
 let private unclean (graph: ReactiveGraph) (n: Site) =
     match infoOf graph n with
-    | Some i -> i.Escapes || i.UnknownReaders
+    | Some i -> i.Escapes || i.UnknownReaders || i.Many
     | None -> true
 
-/// The nodes reachable from start through at least one reader edge. Every computation that is not an effect passes
-/// reachability on and an effect ends a path, as in the lenses. With strict, only Must edges are followed and only
-/// nodes with Many = false are entered, start included: the paths a single run has. Without allowAsync a path does
-/// not pass an async value.
-let private walk (graph: ReactiveGraph) (strict: bool) (allowAsync: bool) (start: Site) : HashSet<Site> =
-    let reached = HashSet<Site>()
-    let queue = Queue<Site>()
-
-    let usable (n: Site) =
-        match infoOf graph n with
-        | Some i -> not (strict && i.Many) && (allowAsync || i.Kind <> AsyncValue)
-        | None -> false
-
-    if strict && not (usable start) then
-        reached
-    else
-        queue.Enqueue start
-
-        while queue.Count > 0 do
-            for r, certainty in readersOf graph (queue.Dequeue()) do
-                if (certainty = Must || not strict) && usable r && reached.Add r then
-                    if infoOf graph r |> Option.exists (fun i -> i.Kind <> Effect) then
-                        queue.Enqueue r
-
-        reached
+let private effectsIn (graph: ReactiveGraph) (reached: HashSet<Site>) =
+    reached
+    |> Seq.filter (fun r -> infoOf graph r |> Option.exists (fun i -> i.Kind = Effect))
+    |> Set.ofSeq
 
 // ---------- H1 ----------
 
-/// Whether the write runs inside the tracked body of the computation, through calls. A write that reaches the body only
-/// through code the graph cannot see needs a reference to its node there, and that makes the node Escape, which a
-/// Proven verdict already rules out.
+/// Whether the write runs inside the tracked body of the computation, through calls.
 let private runsIn (c: Site) (w: WriteInfo) =
     w.Writer = Some c || List.contains (InTracked c) w.Contexts
 
@@ -108,11 +83,14 @@ let private feedbackRegion (graph: ReactiveGraph) (n: Site) : HashSet<Site> * bo
     while queue.Count > 0 do
         let node = queue.Dequeue()
 
-        for r, _ in readersOf graph node do
-            add r
+        match graph.Readers.TryGetValue node with
+        | true, rs ->
+            for r, _ in rs do
+                add r
+        | _ -> ()
 
         for w in graph.Writes do
-            if w.Writer = Some node || List.contains (InTracked node) w.Contexts then
+            if runsIn node w then
                 if w.TargetUnknown then
                     unnamedWrite <- true
 
@@ -124,7 +102,7 @@ let private feedbackRegion (graph: ReactiveGraph) (n: Site) : HashSet<Site> * bo
 let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) : Hazard option =
     match infoOf graph n, infoOf graph c with
     | Some target, Some computation ->
-        let loose = walk graph false true n
+        let loose = reach graph false true [ n ]
 
         let verdict =
             if not (loose.Contains c) then
@@ -133,7 +111,10 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                 else
                     None
             else
-                let strict = walk graph true true n
+                // A computation other than an effect computes only when something pulls it.
+                let pulled =
+                    computation.Kind = Effect
+                    || not (effectsIn graph (reach graph true true [ c ])).IsEmpty
 
                 let violated =
                     w.Certainty = Must
@@ -141,9 +122,11 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                     && not w.TargetUnknown
                     && w.Value = AlwaysDiffers
                     && not target.CustomComparer
-                    && strict.Contains c
+                    && (reach graph true true [ n ]).Contains c
 
-                if violated then
+                if violated && not pulled then
+                    Some(Verdict.Unknown $"nothing pulls the {kindWord computation.Kind}, so it may never run")
+                elif violated then
                     Some Verdict.Violated
                 else
                     match w.Value with
@@ -158,27 +141,45 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                                 | Node s -> Some s
                                 | _ -> None)
 
+                        // Another write to the node in the loop, or one from a context the graph cannot see: the node
+                        // may change on every run. A write whose target the graph cannot name needs a reference to
+                        // the node, which makes it Escape (checked below) unless a project call passes it.
                         let others =
                             graph.Writes
                             |> List.exists (fun w' ->
                                 w'.At <> w.At
-                                && (w'.TargetUnknown || List.contains n w'.Targets)
-                                && runsIn c w')
+                                && List.contains n w'.Targets
+                                && (List.contains UnknownContext w'.Contexts || region |> Seq.exists (fun k -> runsIn k w')))
+
+                        let othersUnnamed =
+                            graph.Writes
+                            |> List.exists (fun w' ->
+                                w'.At <> w.At && w'.TargetUnknown && region |> Seq.exists (fun k -> runsIn k w'))
+
+                        // Written from a context the graph cannot see (a closure handed to opaque code, a public function),
+                        // which may run inside the loop.
+                        let unseenWritten =
+                            graph.Writes
+                            |> List.filter (fun w' -> List.contains UnknownContext w'.Contexts)
+                            |> List.collect (fun w' -> w'.Targets)
+                            |> Set.ofList
 
                         if target.CustomComparer then
                             Some(Verdict.Unknown $"`{target.Name}` has a custom comparer")
                         elif readSites.Length <> reads.Length then
                             Some(Verdict.Unknown "the written value reads a node the graph cannot resolve")
-                        elif others then
-                            Some(Verdict.Unknown "the run writes the node more than once")
+                        elif w.MayRepeat then
+                            Some(Verdict.Unknown "the write may run more than once in one run")
+                        elif others || othersUnnamed then
+                            Some(Verdict.Unknown "the loop writes the node more than once")
                         elif unnamedWrite then
                             Some(Verdict.Unknown "a computation the write wakes writes a node the graph cannot name")
-                        elif readSites |> List.exists region.Contains then
+                        elif readSites |> List.exists (fun r -> region.Contains r || unseenWritten.Contains r) then
                             Some(Verdict.Unknown "the written value reads a node the loop changes")
                         elif not graph.Complete then
                             Some(Verdict.Unknown "the graph is incomplete")
                         elif Seq.append region (c :: readSites) |> Seq.exists (unclean graph) then
-                            Some(Verdict.Unknown "a node in the loop escapes or has readers the graph cannot see")
+                            Some(Verdict.Unknown "a node in the loop escapes, stands for many instances or has readers the graph cannot see")
                         else
                             Some Verdict.Proven
 
@@ -204,29 +205,32 @@ let private h1 (graph: ReactiveGraph) : Hazard list =
 
 // ---------- H2 ----------
 
-let private effectsIn (graph: ReactiveGraph) (reached: HashSet<Site>) =
-    reached |> Seq.filter (fun r -> infoOf graph r |> Option.exists (fun i -> i.Kind = Effect)) |> Set.ofSeq
+let private contains (outer: Site) (inner: Site) =
+    outer.File = inner.File
+    && (outer.Line, outer.Column) <= (inner.Line, inner.Column)
+    && (inner.EndLine, inner.EndColumn) <= (outer.EndLine, outer.EndColumn)
 
 /// The hazard of writing w1 then w2 in one block, if the pair may have one.
 let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard option =
     match w1.Targets, w2.Targets with
     | [ n1 ], [ n2 ] when n1 <> n2 ->
-        let strictBoth =
-            Set.intersect
-                (effectsIn graph (walk graph true false n1))
-                (effectsIn graph (walk graph true false n2))
+        // An effect created in the block after the first write does not exist when the first write flushes.
+        let exists (e: Site) =
+            not (contains w1.Block e && order e > order w1.At)
 
-        let looseBoth =
-            Set.intersect
-                (effectsIn graph (walk graph false true n1))
-                (effectsIn graph (walk graph false true n2))
+        let effects (strict: bool) (allowAsync: bool) (n: Site) =
+            effectsIn graph (reach graph strict allowAsync [ n ]) |> Set.filter exists
 
-        let unseen = List.contains UnknownContext w1.Contexts || List.contains UnknownContext w2.Contexts
+        let strictBoth = Set.intersect (effects true false n1) (effects true false n2)
+        let looseBoth = Set.intersect (effects false true n1) (effects false true n2)
+
+        let known =
+            w1.Contexts = [ TopLevel ] && w2.Contexts = [ TopLevel ]
 
         let verdict, effect =
             match Seq.tryHead strictBoth, Seq.tryHead looseBoth with
-            | Some e, _ when unseen -> Some(Verdict.Unknown "the caller context of the writes is unknown"), Some e
-            | Some e, _ -> Some Verdict.Violated, Some e
+            | Some e, _ when known -> Some Verdict.Violated, Some e
+            | Some e, _ -> Some(Verdict.Unknown "the caller context of the writes is unknown"), Some e
             | None, Some e ->
                 Some(Verdict.Unknown "a path to the effect is conditional, passes an async value or crosses many instances"),
                 Some e
@@ -245,12 +249,12 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
     | _ -> None
 
 let private h2 (graph: ReactiveGraph) : Hazard list =
+    // Both writes run on every run of their block, and the block is outside every batch and tracked body, or its
+    // callers are unseen. A write that may run in a batch or a tracked body is not this hazard.
     let eligible (w: WriteInfo) =
         w.Certainty = Must
         && not w.TargetUnknown
-        // A write that may run in a batch or a tracked body is not this hazard.
-        && not w.Contexts.IsEmpty
-        && w.Contexts |> List.forall (fun c -> c = TopLevel || c = UnknownContext)
+        && (w.Contexts = [ TopLevel ] || List.contains UnknownContext w.Contexts)
 
     let rank (h: Hazard) =
         match h.Verdict with
@@ -274,19 +278,32 @@ let private h2 (graph: ReactiveGraph) : Hazard list =
 // ---------- H3 ----------
 
 let private h3 (graph: ReactiveGraph) : Hazard list =
+    let targetsClean (w: WriteInfo) =
+        graph.Complete
+        && not w.TargetUnknown
+        && w.Targets
+           |> List.forall (fun n ->
+               match infoOf graph n with
+               | Some i -> not i.Escapes && not i.UnknownReaders && not (hasReaders graph n)
+               | None -> false)
+
     [ for w in graph.Writes do
           for n in List.distinct w.Targets do
               match infoOf graph n with
-              | Some info when (readersOf graph n).IsEmpty ->
+              | Some info when not (hasReaders graph n) ->
                   let verdict =
-                      if info.Escapes then
+                      if targetsClean w then
+                          Verdict.Violated
+                      elif info.Escapes then
                           Verdict.Unknown $"`{info.Name}` escapes, so it may be read where the graph cannot see"
                       elif info.UnknownReaders then
                           Verdict.Unknown $"`{info.Name}` may be read by a computation the graph cannot see"
-                      elif not graph.Complete then
-                          Verdict.Unknown "the graph is incomplete"
+                      elif w.TargetUnknown then
+                          Verdict.Unknown "the write may also have a target the graph cannot name"
+                      elif w.Targets.Length > 1 then
+                          Verdict.Unknown "the write has several targets, and another may be read"
                       else
-                          Verdict.Violated
+                          Verdict.Unknown "the graph is incomplete"
 
                   yield
                       { Code = "RVR003"

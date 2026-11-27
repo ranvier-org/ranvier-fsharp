@@ -38,7 +38,8 @@ type WakeLens =
       /// see), or the graph is not Complete.
       Unknown: bool }
 
-let private order (s: Site) =
+/// The sort key of a site: file, then position.
+let order (s: Site) =
     s.File, s.Line, s.Column, s.EndLine, s.EndColumn
 
 let private sorted (sites: seq<Site>) =
@@ -65,6 +66,34 @@ let private flagged (graph: ReactiveGraph) (f: NodeInfo -> bool) (n: Site) =
     | true, info -> f info
     | _ -> true
 
+/// Every node reached from starts through at least one reader edge. Effects end a path; every other computation passes
+/// on. With strict, only Must edges are followed and only nodes with Many = false are entered, the starts included:
+/// the paths one run has. Without allowAsync a path does not pass an async value. A node with no NodeInfo is passed
+/// on unless strict, where it cannot be vouched for.
+let reach (graph: ReactiveGraph) (strict: bool) (allowAsync: bool) (starts: seq<Site>) : HashSet<Site> =
+    let reached = HashSet<Site>()
+    let queue = Queue<Site>()
+
+    let usable n =
+        match graph.Nodes.TryGetValue n with
+        | true, i -> not (strict && i.Many) && (allowAsync || i.Kind <> AsyncValue)
+        | _ -> not strict
+
+    for s in starts do
+        if not strict || usable s then
+            queue.Enqueue s
+
+    while queue.Count > 0 do
+        let n = queue.Dequeue()
+
+        for r, certainty in (match graph.Readers.TryGetValue n with
+                             | true, rs -> rs
+                             | _ -> []) do
+            if (certainty = Must || not strict) && usable r && reached.Add r && not (isEffect graph r) then
+                queue.Enqueue r
+
+    reached
+
 let private timingOf (contexts: Context list) : Timing =
     let all p =
         not contexts.IsEmpty && List.forall p contexts
@@ -78,20 +107,7 @@ let private timingOf (contexts: Context list) : Timing =
 
 let private writeLens (graph: ReactiveGraph) (w: WriteInfo) : WriteLens =
     // Every node a target reaches through at least one edge. Effects end a path; every other computation passes on.
-    let reached = HashSet<Site>()
-    let queue = Queue<Site>()
-
-    let reach n =
-        if reached.Add n && not (isEffect graph n) then
-            queue.Enqueue n
-
-    for t in w.Targets do
-        for r in readersOf graph t do
-            reach r
-
-    while queue.Count > 0 do
-        for r in readersOf graph (queue.Dequeue()) do
-            reach r
+    let reached = reach graph false true w.Targets
 
     let effects = reached |> Seq.filter (isEffect graph) |> List.ofSeq
 

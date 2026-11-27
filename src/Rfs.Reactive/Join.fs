@@ -361,6 +361,45 @@ let private runsMany (p: Project) : Frame list -> bool =
 
     inMany
 
+/// Whether code in these frames may run more than once within one run of its enclosing tracked body (or program): under
+/// a loop or lambda, or in a function called more than once or from such code. A tracked body's own re-runs do not
+/// count.
+let private repeatsWithin (p: Project) : Frame list -> bool =
+    let calls =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | Call(g, _, _, _, frames) -> Some(g, frames)
+            | _ -> None)
+        |> List.groupBy fst
+        |> dict
+
+    let repeated = HashSet<SymbolKey>(p.Opened)
+
+    let inRepeated (frames: Frame list) =
+        let rec go (frames: Frame list) =
+            match frames with
+            | []
+            | Tracked _ :: _ -> false
+            | (Loop | Lambda _) :: _ -> true
+            | [ Body h ] -> repeated.Contains h || not (p.Definitions.ContainsKey h)
+            | _ :: rest -> go rest
+
+        go frames
+
+    let mutable changed = true
+
+    while changed do
+        changed <- false
+
+        for KeyValue(g, sites) in calls do
+            if not (repeated.Contains g)
+               && (sites.Length > 1 || sites |> List.exists (fun (_, frames) -> inRepeated frames)) then
+                repeated.Add g |> ignore
+                changed <- true
+
+    inRepeated
+
 /// The project graph of the fragments of one project.
 let build (fragments: Fragment list) : ReactiveGraph =
     let p = Project fragments
@@ -392,6 +431,7 @@ let build (fragments: Fragment list) : ReactiveGraph =
             p.Fixpoint()
 
     let framesMany = runsMany p
+    let framesRepeat = repeatsWithin p
     let creates = Dictionary<Site, NodeKind * bool * bool * int>()
     let names = Dictionary<Site, string>()
     let escapes = HashSet<Site>()
@@ -510,7 +550,10 @@ let build (fragments: Fragment list) : ReactiveGraph =
                   Certainty = es |> List.fold (fun c e -> both c e.Certainty) (both certainty one)
                   Value = resolved
                   Writer = writer
-                  Block = block }
+                  Block = block
+                  MayRepeat =
+                    framesRepeat frames
+                    || (es |> List.countBy (fun e -> e.Context) |> List.exists (fun (_, n) -> n > 1)) }
 
             match writes.TryGetValue at with
             | true, known ->
@@ -531,7 +574,9 @@ let build (fragments: Fragment list) : ReactiveGraph =
                         Contexts = List.distinct (known.Contexts @ info.Contexts) |> List.sort
                         Certainty = both known.Certainty info.Certainty
                         Value = value
-                        Writer = (if known.Writer = info.Writer then known.Writer else None) }
+                        Writer = (if known.Writer = info.Writer then known.Writer else None)
+                        // Walked more than once.
+                        MayRepeat = true }
             | _ ->
                 writes[at] <- info
                 order.Add at
