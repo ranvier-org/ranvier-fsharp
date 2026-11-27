@@ -12,6 +12,7 @@ type internal RunOptions =
       AttachDebugger: bool
       WaitForDebugger: bool
       WorkspaceDiagnostics: bool
+      RanvierAnalysis: bool
       LogFile: string option }
 
     static member Default =
@@ -19,6 +20,7 @@ type internal RunOptions =
           AttachDebugger = false
           WaitForDebugger = false
           WorkspaceDiagnostics = false
+          RanvierAnalysis = false
           LogFile = None }
 
 type internal CliAction =
@@ -52,6 +54,7 @@ let internal helpText () : string =
           "  -v, --verbose, --debug         Enable verbose diagnostic logging on stderr"
           "  -l, --logfile, --log-file <f>  Mirror diagnostic logs to the specified file"
           "  --workspace-diagnostics        Publish closed-file diagnostics across loaded projects"
+          "  --ranvier-analysis             Analyse Ranvier reactive graphs (off by default)"
           "  --attach-debugger              Launch the system debugger on startup"
           "  --wait-for-debugger            Wait for an external debugger to attach on startup"
           ""
@@ -127,6 +130,8 @@ let internal parseArgs (argv: string array) : CliAction =
                     opts <- { opts with WaitForDebugger = not (String.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) }
                 | "--workspace-diagnostics" ->
                     opts <- { opts with WorkspaceDiagnostics = not (String.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) }
+                | "--ranvier-analysis" ->
+                    opts <- { opts with RanvierAnalysis = not (String.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) }
                 | "--state-directory"
                 | "--log-level"
                 | "--filter"
@@ -153,6 +158,8 @@ let internal parseArgs (argv: string array) : CliAction =
                     opts <- { opts with WaitForDebugger = true }
                 | "--workspace-diagnostics" ->
                     opts <- { opts with WorkspaceDiagnostics = consumeOptionalBoolValue true }
+                | "--ranvier-analysis" ->
+                    opts <- { opts with RanvierAnalysis = consumeOptionalBoolValue true }
                 | "-l"
                 | "--logfile"
                 | "--log-file" ->
@@ -271,6 +278,9 @@ let main argv =
         Server.runWith
             (fun server ->
                 if opts.WorkspaceDiagnostics then
-                    server.EnableWorkspaceDiagnostics())
+                    server.EnableWorkspaceDiagnostics()
+
+                if opts.RanvierAnalysis then
+                    server.EnableRanvierAnalysis())
             input
             output

@@ -34,11 +34,16 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     // Each open file's shape being made for its latest parse, so the last-state path doesn't lex
     let preparing = System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.OrdinalIgnoreCase)
     let notices = new RestartNotices(host, workspace, publisher, client)
+    // While FSharpConfig.RanvierAnalysis is on: switched under configGate, read anywhere
+    let mutable reactive: ReactiveService option = None
 
     do
         workspace.OnLoaded(fun graph ->
+            let analysis = Volatile.Read &reactive
+
             task {
                 publisher.Loaded graph
+                analysis |> Option.iter (fun service -> service.Loaded graph)
                 do! Hover.warm graph (workspace.FilesOf graph)
             } :> Task)
 
@@ -110,10 +115,30 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable canHtmlHovers = false
     let mutable progress: Progress option = None
 
+    /// Under configGate: starts the Ranvier analysis, which queues every settled file, or stops it
+    let switchReactive (on: bool) =
+        match Volatile.Read &reactive with
+        | None when on && Volatile.Read &disposed = 0 ->
+            let service = new ReactiveService(host, workspace, (fun _ _ -> ()))
+            Volatile.Write(&reactive, Some service)
+
+            try
+                host.Post(fun () -> service.QueueAll())
+            with :? ObjectDisposedException ->
+                ()
+        | Some service when not on ->
+            Volatile.Write(&reactive, None)
+            service.Dispose()
+        | _ -> ()
+
     let updateConfig (token: JToken) =
         lock configGate (fun () ->
-            let updated = FSharpConfig.UpdateFromJson (Volatile.Read &config) token
-            Volatile.Write(&config, updated))
+            let previous = Volatile.Read &config
+            let updated = FSharpConfig.UpdateFromJson previous token
+            Volatile.Write(&config, updated)
+
+            if updated.RanvierAnalysis <> previous.RanvierAnalysis then
+                switchReactive updated.RanvierAnalysis)
 
         publisher.NotifyConfigChanged()
 
@@ -137,6 +162,8 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             // Before the outbox closes: a period shown gets its end
             progress |> Option.iter _.Dispose()
             notices.Dispose()
+            // Before the publisher, the workspace and the host its jobs read through
+            lock configGate (fun () -> switchReactive false)
 
             // And sent before the shutdown is answered: the connection may close after the answer
             try
@@ -352,6 +379,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     member _.Config: FSharpConfig = Volatile.Read &config
     member _.EnableWorkspaceDiagnostics() : unit =
         updateConfig (JObject(JProperty("WorkspaceDiagnostics", true)))
+    member _.EnableRanvierAnalysis() : unit =
+        updateConfig (JObject(JProperty("RanvierAnalysis", true)))
+    /// The Ranvier analysis, while the option is on
+    member internal _.Reactive: ReactiveService option = Volatile.Read &reactive
+    /// Applies a settings object as workspace/didChangeConfiguration does. For tests.
+    member internal _.UpdateConfig(settings: JToken) : unit = updateConfig settings
     member _.Host = host
     member _.Workspace = workspace
     member internal _.Documents = documents

@@ -16,6 +16,10 @@
     <InternalsVisibleTo Include="Rfs.Server" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Shipped inside Ranvier.FSharp.Server's lib folder: built against that package's minimum FSharp.Core (Directory.Build.targets) -->
+    <PackageReference Update="FSharp.Core" VersionOverride="10.0.100" />
+  </ItemGroup>
+  <ItemGroup>
     <Reference Include="FSharp.Compiler.Service">
       <HintPath>$(FickleFcsDir)FSharp.Compiler.Service.dll</HintPath>
     </Reference>

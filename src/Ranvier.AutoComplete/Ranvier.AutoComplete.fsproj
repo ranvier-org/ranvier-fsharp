@@ -23,5 +23,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Rfs.Server\Rfs.Server.fsproj" />
+    <ProjectReference Include="..\Rfs.Reactive\Rfs.Reactive.fsproj" />
   </ItemGroup>
 </Project>

@@ -19,6 +19,7 @@
     <Compile Include="Outbox.fs" />
     <Compile Include="Publisher.fs" />
     <Compile Include="Progress.fs" />
+    <Compile Include="Reactive.fs" />
     <Compile Include="Features/Hover.fs" />
     <Compile Include="Features/LastState.fs" />
     <Compile Include="Features/Completion.fs" />
@@ -68,7 +69,21 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Rfs.Checker\Rfs.Checker.fsproj" PrivateAssets="none" />
+    <!-- No package of its own, so the nuspec names no unpublished dependency: PackRfsReactive puts its assembly in this
+         package's lib folder, and every project that loads Rfs.Server references it too. -->
+    <ProjectReference Include="..\Rfs.Reactive\Rfs.Reactive.fsproj" PrivateAssets="all" />
   </ItemGroup>
+  <PropertyGroup>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackRfsReactive</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+  <!-- Rfs.Reactive.dll and its documentation file, beside Rfs.Server.dll in lib/<tfm> -->
+  <Target Name="PackRfsReactive" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_RfsReactiveAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'Rfs.Reactive.dll'" />
+      <BuildOutputInPackage Include="@(_RfsReactiveAssembly)" />
+      <BuildOutputInPackage Include="@(_RfsReactiveAssembly->'%(RootDir)%(Directory)%(Filename).xml')" Condition="Exists('%(_RfsReactiveAssembly.RootDir)%(_RfsReactiveAssembly.Directory)%(_RfsReactiveAssembly.Filename).xml')" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
     <None Include="Ranvier.FSharp.Server.targets" Pack="true" PackagePath="build/$(PackageId).targets" Visible="false" />
     <None Include="Ranvier.FSharp.Server.targets" Pack="true" PackagePath="buildTransitive/$(PackageId).targets" Visible="false" />

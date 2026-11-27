@@ -1,0 +1,329 @@
+module Rfs.Server.Tests.ReactiveServiceTests
+
+open System
+open System.Diagnostics
+open System.IO
+open System.Reflection
+open System.Runtime.InteropServices
+open System.Threading.Tasks
+open Expecto
+open Newtonsoft.Json.Linq
+open Rfs.Checker
+open Rfs.Lsp
+open Rfs.Server
+open Rfs.Server.Tests.PublishTests
+
+let private appDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveApp")
+let private appProject = Path.Combine(appDir, "ReactiveApp.fsproj")
+let private basics = Path.Combine(appDir, "Basics.fs")
+
+/// The names the operating system gives this process's threads, where it can name them: a managed thread's name is
+/// its OS thread description on Windows and its comm on Linux.
+module private ThreadNames =
+    [<DllImport("kernel32.dll")>]
+    extern nativeint OpenThread(int access, bool inheritHandle, int threadId)
+
+    [<DllImport("kernel32.dll")>]
+    extern int GetThreadDescription(nativeint thread, nativeint& description)
+
+    [<DllImport("kernel32.dll")>]
+    extern nativeint LocalFree(nativeint memory)
+
+    [<DllImport("kernel32.dll")>]
+    extern bool CloseHandle(nativeint handle)
+
+    let private queryLimitedInformation = 0x0800
+
+    let private windows () =
+        [ for t in Process.GetCurrentProcess().Threads do
+              let handle = OpenThread(queryLimitedInformation, false, t.Id)
+
+              if handle <> 0n then
+                  try
+                      let mutable description = 0n
+
+                      if GetThreadDescription(handle, &description) >= 0 && description <> 0n then
+                          try
+                              match Marshal.PtrToStringUni description with
+                              | null
+                              | "" -> ()
+                              | name -> yield name
+                          finally
+                              LocalFree description |> ignore
+                  finally
+                      CloseHandle handle |> ignore ]
+
+    let private linux () =
+        [ for task in Directory.GetDirectories "/proc/self/task" do
+              match (try Some(File.ReadAllText(Path.Combine(task, "comm")).Trim()) with _ -> None) with
+              | Some name -> yield name
+              | None -> () ]
+
+    let current () : string list =
+        if OperatingSystem.IsWindows() then windows ()
+        elif OperatingSystem.IsLinux() then linux ()
+        else []
+
+    let canName = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
+
+let private workerName = "rfs-reactive"
+
+/// The graph's whole-check hook as the checker holds it (ProjectShared.WholeCheckHook), read off the graph's own field
+let private wholeCheckHookOf (graph: ProjectGraph) =
+    let field =
+        typeof<ProjectGraph>.GetFields(BindingFlags.Instance ||| BindingFlags.NonPublic)
+        |> Array.find (fun f -> f.FieldType = typeof<ProjectShared>)
+
+    (field.GetValue graph :?> ProjectShared).WholeCheckHook
+
+let private enable (server: RanvierServer) = server.EnableRanvierAnalysis()
+
+let private idle (reactive: ReactiveService) : Task =
+    reactive.Idle().WaitAsync(TimeSpan.FromSeconds 120.)
+
+let private off (server: RanvierServer) =
+    server.UpdateConfig(JObject(JProperty("RanvierAnalysis", false)))
+
+let private serviceOf (s: Session) : ReactiveService =
+    Expect.wantSome s.Server.Reactive "the option is on, so the service exists"
+
+let private graphOf (s: Session) : ProjectGraph =
+    Expect.wantSome (s.Server.Workspace.ProjectOf basics) "ReactiveApp is loaded"
+
+/// An edit that appends `text` at the end of the client's copy of the file
+let private append (s: Session) (path: string) (text: string) : Edit =
+    let current = s.Lsp.Text path
+    let lines = current.Split('\n')
+    let last = { Line = lines.Length - 1; Character = lines[lines.Length - 1].Length }
+    { Range = { Start = last; End = last }; Text = text }
+
+let private hasRanvierDiagnostic (s: Session) =
+    s.Published.ToArray() |> Array.exists (fun (_, _, list) -> list |> List.exists (fun d -> d.Source = "Ranvier"))
+
+[<Tests>]
+let tests =
+    testSequenced
+    <| testList
+        "Server.Reactive"
+        [ testTask "the option is off by default" {
+              Expect.isFalse FSharpConfig.Default.RanvierAnalysis "the key is off by default"
+
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Flushed()
+
+              Expect.isNone s.Server.Reactive "no ReactiveService exists"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook is registered, on a project that references Ranvier"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread exists"
+          }
+
+          testCase "the flag and the JSON key turn it on"
+          <| fun () ->
+              let parsed (argv: string[]) =
+                  match Rfs.Server.Program.parseArgs argv with
+                  | Rfs.Server.Program.CliAction.RunServer(opts, unrecognized) ->
+                      Expect.isEmpty unrecognized $"%A{argv} is recognized"
+                      opts.RanvierAnalysis
+                  | other -> failtest $"expected RunServer, got %A{other}"
+
+              Expect.isFalse Rfs.Server.Program.RunOptions.Default.RanvierAnalysis "the flag is off by default"
+              Expect.isTrue (parsed [| "--ranvier-analysis" |]) "--ranvier-analysis turns it on"
+              Expect.isTrue (parsed [| "--ranvier-analysis"; "true" |]) "--ranvier-analysis true turns it on"
+              Expect.isTrue (parsed [| "--ranvier-analysis=true" |]) "--ranvier-analysis=true turns it on"
+              Expect.isFalse (parsed [| "--ranvier-analysis"; "false" |]) "--ranvier-analysis false leaves it off"
+              Expect.isFalse (parsed [| "--ranvier-analysis=false" |]) "--ranvier-analysis=false leaves it off"
+
+              Expect.stringContains
+                  (Rfs.Server.Program.helpText ())
+                  "--ranvier-analysis             Analyse Ranvier reactive graphs (off by default)"
+                  "the help lists the flag"
+
+              let nested = FSharpConfig.UpdateFromJson FSharpConfig.Default (JObject.Parse """{"FSharp":{"RanvierAnalysis":true}}""")
+              Expect.isTrue nested.RanvierAnalysis "FSharp.RanvierAnalysis turns it on"
+
+              let back = FSharpConfig.UpdateFromJson nested (JObject.Parse """{"RanvierAnalysis":false}""")
+              Expect.isFalse back.RanvierAnalysis "RanvierAnalysis false turns it off"
+
+          testTask "turning it on extracts every file of a Ranvier project" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+
+              Expect.isGreaterThan reactive.FragmentCount 0 "fragments were extracted"
+              let graph = graphOf s
+
+              match reactive.GraphOf graph with
+              | ValueSome g ->
+                  let files = g.Nodes.Keys |> Seq.map (fun site -> Path.GetFileName site.File) |> Set.ofSeq
+
+                  for file in [ "Basics.fs"; "Unknowns.fs"; "Calls.fs"; "Hazards.fs" ] do
+                      Expect.contains files file $"the project graph has the nodes of %s{file}"
+              | ValueNone -> failtest "the project has a graph"
+
+              Expect.isTrue reactive.WorkerAlive "the worker runs"
+              Expect.isSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              if ThreadNames.canName then
+                  Expect.contains (ThreadNames.current ()) workerName "the worker is named rfs-reactive"
+          }
+
+          testTask "a project without Ranvier gets no fragments" {
+              let! s = startSessionWith depsDir [ depsProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+
+              Expect.equal reactive.FragmentCount 0 "no fragments"
+              Expect.isTrue reactive.WorkerAlive "the worker runs"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isTrue (reactive.GraphOf graph).IsNone "no project graph"
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook on a project without Ranvier"
+          }
+
+          testTask "a file with an error keeps its last fragments" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+
+              let before =
+                  match reactive.GraphOf graph with
+                  | ValueSome g -> g
+                  | ValueNone -> failtest "the project has a graph"
+
+              let fragments = reactive.FragmentCount
+
+              do! s.Lsp.DidChange(basics, 1, append s basics "\nlet broken : int = \"x\"\n")
+
+              do!
+                  eventually "the error published" (fun () ->
+                      publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 1 && not list.IsEmpty))
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              match reactive.GraphOf graph with
+              | ValueSome after -> Expect.isTrue (obj.ReferenceEquals(before, after)) "the graph is the same object"
+              | ValueNone -> failtest "the graph stays"
+
+              Expect.equal reactive.FragmentCount fragments "the file's fragments stay"
+
+              // Fixed, the file is extracted again: the error is what kept the graph
+              do! s.Lsp.DidChange(basics, 2, replace s basics "let broken : int = \"x\"" "let mended : int = 1")
+              do! eventually "the fix published" (fun () -> publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 2 && list.IsEmpty))
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              match reactive.GraphOf graph with
+              | ValueSome after -> Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph once the error is gone"
+              | ValueNone -> failtest "the graph stays"
+          }
+
+          testTask "an edit above a unit moves its fragment without walking it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+
+              let basicsLines () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      g,
+                      g.Nodes.Keys
+                      |> Seq.filter (fun site -> Path.GetFileName site.File = "Basics.fs")
+                      |> Seq.map (fun site -> site.Line, site.Column)
+                      |> Seq.sort
+                      |> List.ofSeq
+                  | ValueNone -> failtest "the project has a graph"
+
+              let before, linesBefore = basicsLines ()
+              let fragments = reactive.FragmentCount
+              Expect.isNonEmpty linesBefore "Basics.fs has nodes"
+
+              // Every walk waits on the gate: the job ends only if it reuses every unit
+              let walks = new Threading.ManualResetEventSlim(false)
+              reactive.HoldWalks walks
+              let top = { Line = 0; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = top; End = top }; Text = "\n" })
+              do! eventually "the moved file published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              walks.Set()
+
+              let after, linesAfter = basicsLines ()
+              Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph"
+              Expect.equal linesAfter [ for line, column in linesBefore -> line + 1, column ] "each node is one line lower"
+              Expect.equal reactive.FragmentCount fragments "the same fragments"
+          }
+
+          testTask "turning it off drops everything" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+
+              Expect.isTrue reactive.WorkerAlive "the worker runs before"
+              Expect.isGreaterThan reactive.FragmentCount 0 "fragments before"
+
+              off s.Server
+
+              Expect.isNone s.Server.Reactive "the service is gone"
+              Expect.isFalse reactive.WorkerAlive "the worker was joined"
+              Expect.equal reactive.FragmentCount 0 "fragments are dropped"
+              Expect.isTrue (reactive.GraphOf graph).IsNone "project graphs are dropped"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "the whole-check hook is cleared"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread is left"
+          }
+
+          testTask "toggling while jobs run leaves nothing behind" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              let services = Collections.Generic.List<ReactiveService>()
+
+              let on () =
+                  enable s.Server
+                  services.Add(serviceOf s)
+
+              on ()
+              do! s.Lsp.DidChange(basics, 1, append s basics "\nlet more = 1\n")
+              off s.Server
+              on ()
+              off s.Server
+
+              Expect.isNone s.Server.Reactive "the option is off"
+              Expect.equal services.Count 2 "two services were made"
+
+              for service in services do
+                  Expect.isFalse service.WorkerAlive "each worker was joined"
+                  Expect.equal service.FragmentCount 0 "each service dropped its fragments"
+
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Flushed()
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook is left"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread is left"
+              Expect.isFalse (hasRanvierDiagnostic s) "no Ranvier-source diagnostic was published"
+          } ]
