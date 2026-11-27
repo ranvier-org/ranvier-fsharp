@@ -1,0 +1,74 @@
+[    0.5 s] initialized: server pid 50600, initOptions {"AutomaticWorkspaceInit": true, "RanvierAnalysis": true}
+[    0.6 s] App.fs version 0: compiler diagnostics published 34 ms after didOpen (0 diagnostics)
+[   11.4 s] first Ranvier lens on App.fs 10878 ms after didOpen; refreshes so far 1
+[   21.4 s] analysis quiet (no lens refresh for 10 s); refreshes 1
+[   21.4 s] App.fs publishes of version 0: 3; Ranvier diagnostics in the last: 0
+[   21.4 s] RVR002 on App.fs:706-715: 0
+[   21.4 s] App.fs lenses: 152, Ranvier: 52 (codeLens 2.4 ms)
+[   21.5 s]   lens 85:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Params.Value <- Array.init pages.Length (fun i -> if i = index then ...
+[   21.5 s]   lens 114:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.LaunchPreview.Value <- None
+[   21.5 s]   lens 118:12 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Yaw.Value <- p.Yaw - 16.0f
+[   21.5 s]   lens 119:12 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Pitch.Value <- p.Pitch
+[   21.5 s]   lens 120:12 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Dist.Value <- p.Dist * 1.3f
+[   21.5 s]   lens 122:8 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Goal.Value <- ValueSome(struct (p.Yaw, p.Pitch, p.Dist))
+[   21.5 s]   lens 124:8 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Yaw.Value <- p.Yaw
+[   21.5 s]   lens 125:8 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Pitch.Value <- p.Pitch
+[   21.5 s]   lens 126:8 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Dist.Value <- p.Dist
+[   21.5 s]   lens 128:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Page.Value <- index
+[   21.5 s]   lens 137:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.PlayLabel.Value <- (if s.Props.Session.Playing then "Pause" else "Pl...
+[   21.5 s]   lens 141:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.TrailLabel.Value <- "Trail: " + trailNames[display.Trail]
+[   21.5 s]   lens 149:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.GraphicsLabel.Value <- graphicsText ()
+[   21.5 s]   lens 152:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Goal.Value <- ValueNone
+[   21.5 s]   lens 153:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Dist.Value <- Math.Clamp(s.Dist.Peek * factor, 1.5f, 90.0f)
+[   21.5 s]   lens 578:44 ranvierWrite "may run 1 effect + unknown" (1 locations)  | graph.Run(fun () -> graphicsLabel.Value <- graphicsText ())
+[   21.5 s]   lens 586:20 ranvierWrite "may run 1 effect + unknown" (1 locations)  | pages.Value <- registry.Pages
+[   21.5 s]   lens 587:20 ranvierWrite "may run 0 effects + unknown" (0 locations)  | rail.Value <- railRows ())
+[   21.5 s]   lens 640:40 ranvierWrite "may run 0 effects + unknown" (0 locations)  | graph.Run(fun () -> gpuStats.Value <- text)
+[   21.5 s]   lens 695:36 ranvierWrite "may run 1 effect + unknown" (1 locations)  | graph.Run(fun () -> stageSize.Value <- struct (stageW, stageH))
+[   21.5 s]   lens 698:36 ranvierWrite "may run 1 effect + unknown" (1 locations)  | graph.Run(fun () -> time.Value <- time.Peek + dt)
+[   21.5 s]   lens 708:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | yaw.Value <- toYaw
+[   21.5 s]   lens 709:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | pitch.Value <- toPitch
+[   21.5 s]   lens 710:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | dist.Value <- toDist
+[   21.5 s]   lens 711:24 ranvierWrite "may run 0 effects + unknown" (0 locations)  | goal.Value <- ValueNone
+[   21.5 s]   lens 713:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | yaw.Value <- yaw.Peek + (toYaw - yaw.Peek) * pull
+[   21.5 s]   lens 714:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | pitch.Value <- pitch.Peek + (toPitch - pitch.Peek) * pull
+[   21.5 s]   lens 715:24 ranvierWrite "may run 1 effect + unknown" (1 locations)  | dist.Value <- dist.Peek + (toDist - dist.Peek) * pull)
+[   21.5 s]   lens 719:36 ranvierWrite "may run 1 effect + unknown" (1 locations)  | graph.Run(fun () -> yaw.Value <- yaw.Peek + float32 (7.0 * dt))
+[   21.5 s]   lens 729:40 ranvierWrite "may run 0 effects + unknown" (0 locations)  | graph.Run(fun () -> fps.Value <- $"{rate:F0} fps")
+[   21.5 s]   lens 835:12 ranvierWrite "may run 0 effects + unknown" (0 locations)  | overlay.Value <- labels
+[   21.5 s]   lens 842:16 ranvierWrite "may run 0 effects + unknown" (0 locations)  | cursor.Value <- Scene.create ChartW ChartH "cursor" (current.Cursor ro...
+[   21.5 s]   lens 846:20 ranvierWrite "may run 0 effects + unknown" (0 locations)  | status.Value <- line
+[   21.5 s]   lens 856:4 ranvierWake "woken by 12 signals ú 11 write sites + unknown" (11 locations)  | Api.createEffect (fun () ->
+[   21.5 s]   lens 927:39 ranvierWrite "may run 0 effects + unknown" (0 locations)  | | "R" -> act (fun s -> s.Time.Value <- 0.0)
+[   21.5 s]   lens 929:39 ranvierWrite "may run 0 effects + unknown" (0 locations)  | | "F" -> act (fun s -> s.Focus.Value <- not s.Focus.Peek)
+[   21.5 s]   lens 933:39 ranvierWrite "may run 0 effects + unknown" (0 locations)  | | "O" -> act (fun s -> s.Spin.Value <- not s.Spin.Peek)
+[   21.5 s]   lens 953:24 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Fps.Value <- message)
+[   21.5 s]   lens 996:4 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.LaunchPreview.Value <- None
+[   21.5 s]   lens 1006:16 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.StageElement.Value <- Some el
+[   21.5 s]   lens 1007:16 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Surface.Value <- Some(WgpuSdlSurface.bind s.Props.Window s.Props.Eng...
+[   21.5 s]   lens 1010:20 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.StageElement.Value <- None
+[   21.5 s]   lens 1012:20 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Surface.Value <- None)
+[   21.5 s]   lens 1028:24 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Goal.Value <- ValueNone
+[   21.5 s]   lens 1034:32 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.LaunchPreview.Value <- Some(point, point)
+[   21.5 s]   lens 1052:76 ranvierWrite "may run 0 effects + unknown" (0 locations)  | clusterPlanePoint s pe |> Option.iter (fun point -> s.LaunchPreview.Va...
+[   21.5 s]   lens 1058:24 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Yaw.Value <- s.Yaw.Peek - float32 dx * 0.4f
+[   21.5 s]   lens 1059:24 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.Pitch.Value <- Math.Clamp(s.Pitch.Peek + float32 dy * 0.3f, -85.0f, ...
+[   21.5 s]   lens 1110:90 ranvierWrite "may run 0 effects + unknown" (0 locations)  | button (button.batch (styles { Styles.btn }), button.onClick (fun (s: ...
+[   21.5 s]   lens 1114:90 ranvierWrite "may run 0 effects + unknown" (0 locations)  | button (button.batch (styles { Styles.btn }), button.onClick (fun (s: ...
+[   21.5 s]   lens 1122:90 ranvierWrite "may run 0 effects + unknown" (0 locations)  | button (button.batch (styles { Styles.btn }), button.onClick (fun (s: ...
+[   21.5 s]   lens 1328:28 ranvierWrite "may run 0 effects + unknown" (0 locations)  | s.GpuStatsVisible.Value <- checkbox.``checked``
+[   21.5 s]   >> 708:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 709:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 710:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 713:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 714:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 715:24 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 719:36 ranvierWrite: "may run 1 effect + unknown" (1 locations)
+[   21.5 s]   >> 856:4 ranvierWake: "woken by 12 signals ú 11 write sites + unknown" (11 locations)
+[   22.3 s] edit 1 (insert line 700): didChange->compiler publish 155.0 ms; didSave->lens refresh 835.8 ms; didSave->codeLens answer 852.8 ms (codeLens 2.2 ms); didChange->didSave 2.52 ms; write lens at line 709: true
+[   26.3 s] edit 2 (delete line 700): didChange->compiler publish 269.2 ms; didSave->lens refresh 889.3 ms; didSave->codeLens answer 902.7 ms (codeLens 2.0 ms); didChange->didSave 0.85 ms; write lens at line 708: true
+[   30.0 s] edit 3 (insert line 700): didChange->compiler publish 113.7 ms; didSave->lens refresh 727.7 ms; didSave->codeLens answer 733.1 ms (codeLens 2.0 ms); didChange->didSave 0.72 ms; write lens at line 709: true
+[   33.8 s] edit 4 (delete line 700): didChange->compiler publish 113.6 ms; didSave->lens refresh 728.9 ms; didSave->codeLens answer 732.1 ms (codeLens 1.7 ms); didChange->didSave 0.68 ms; write lens at line 708: true
+[   37.6 s] edit 5 (insert line 700): didChange->compiler publish 109.5 ms; didSave->lens refresh 728.1 ms; didSave->codeLens answer 730.4 ms (codeLens 1.7 ms); didChange->didSave 0.64 ms; write lens at line 709: true
+[   41.4 s] edit 6 (delete line 700): didChange->compiler publish 111.1 ms; didSave->lens refresh 744.3 ms; didSave->codeLens answer 762.3 ms (codeLens 2.0 ms); didChange->didSave 0.81 ms; write lens at line 708: true
+[   45.4 s] option on, after the smoke test: 66 managed modules; Rfs.Reactive.dll loaded: true ["000002731D220000 0005C000 C:\wk\ranvier-release\ranvier-fsharp\.claude\worktrees\feat+ranvier-reactive-graph\src\Ranvier.AutoComplete\bin\Release\net10.0\Rfs.Reactive.dll"]

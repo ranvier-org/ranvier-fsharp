@@ -190,6 +190,8 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 - On each effect and memo, a lens shows what can wake it, for example `woken by 3 signals · 7 write sites`. Clicking it lists the write sites.
 - Either lens ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
+- The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
+- The analysis assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
 
 ```jsonc
 {

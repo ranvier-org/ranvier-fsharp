@@ -1,0 +1,8 @@
+[    0.7 s] initialized: server pid 2776, initOptions {"AutomaticWorkspaceInit": true}
+[    1.2 s] option off, after initialize: 57 managed modules; Rfs.Reactive.dll loaded: false []
+[    1.3 s] App.fs version 0 published 45 ms after didOpen (0 diagnostics)
+[    6.9 s] option off, App.fs open and published, 5 s later: 65 managed modules; Rfs.Reactive.dll loaded: false []
+[    7.0 s] codeLens: 100 lenses (31.2 ms), Ranvier: 0
+[    9.7 s] option off, after one textDocument/codeLens: 65 managed modules; Rfs.Reactive.dll loaded: false []
+[   12.1 s] hover 109.2 ms, semanticTokens/full 179.3 ms, 20 lenses resolved
+[   15.0 s] option off, after codeLens, resolve, hover and semantic tokens: 65 managed modules; Rfs.Reactive.dll loaded: false []

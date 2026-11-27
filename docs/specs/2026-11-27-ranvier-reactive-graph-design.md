@@ -260,8 +260,8 @@ from probes run against the package. The research note is `docs/research/2026-11
   only the owner: their body runs now, in the caller's tracking (`Core.fs:4389-4402`).
 - **Stays opaque.** `dispatch` bodies (they run inline or on a later drain), and any CE with a timing header
   (`debounce`, `throttle`, `throttleFirst`, `throttleLast`, `clock`) or a `debounced*`/`throttled*` source, since a timer
-  sits between the write and the node. The same goes for a builder member outside the `Run(Delay …)` shape, and any
-  member or overload the model does not list.
+  sits between the write and the node. The same goes for a node-builder member outside the `Run(Delay …)` shape, and
+  any member or overload the model does not list.
 - **Node-carrying structs.** In 0.2.4 the `and!` carriers, `withComparer`/`tryRead` wrappers and the
   `Editable`/`Projection`/`Lookup` descriptors are .NET structs that hold a node. A Ranvier type that implements
   `IReactive<'T>` or `ITryReactive<'T>` can hold a node, value type or not.
@@ -280,17 +280,23 @@ from probes run against the package. The research note is `docs/research/2026-11
 1. When a file's `FileResult` settles, a `GraphTurn.afterPump` step queues an extraction job for that file and result
    version. This happens after every effect of the update pass, so compiler diagnostics have already been sent.
 2. Jobs run on one dedicated worker thread per server, at below-normal OS thread priority, with the large stack the
-   server's other workers use (`GraphHost.StackSize`). They never run on a graph thread.
+   server's other workers use (`GraphHost.StackSize`). They never run on a graph thread. The join and what reads its
+   graph (the hazards, the open documents' lens titles) run there too; the graph thread gets only their results.
 3. A newer result version for the same file cancels the older job.
 4. A job walks one declaration at a time. It holds the file's check lock only while it walks that declaration, releases
    it between declarations, and checks for cancellation before each one. A new check of the file waits for at most one
-   declaration's walk.
+   declaration's walk, or one per-file setup read (the plan and the symbol uses). The plan read includes the first
+   build of the kept `CheckResults` (measured on PagesAstro.fs: 8.1-11.9 ms, `results/reactive/report.md` §6).
 5. **Open files** read the kept `CheckResults`.
 6. **Closed files** extract inside the server's existing closed-file pass, which checks a file again and copies its
    symbol uses out (`FileLevel.fs:451`). Where that pass has not run for the current version, the reactive job asks for
    it at low priority. It never keeps the typed tree.
-7. The project graph is rebuilt from fragments after a job completes. That is cheap, since it is proportional to the
-   number of Ranvier sites.
+7. The project graph is rebuilt from all of the project's fragments, not just those a job changed: the join reruns its
+   call-context fixpoint over every fragment's events, so its cost follows the size of the project's Ranvier-touching
+   code (measured on AstroShowcase, 491 fragments: 166 ms and 201 MB allocated per build, `results/reactive/report.md`
+   §7). So jobs and joins wait until no file has been offered for 500 ms, each offer starting the wait again: a run of
+   edits is extracted and joined once, after it, and the analysis's reads of a file do not meet the requests that
+   follow an edit. Lenses and hazards follow an edit about half a second later (`results/reactive/report.md` §8).
 8. Lenses resolve from the latest complete project graph. While a job for the file is pending they answer from the last
    graph, as references already do. When the graph changes, the server sends `workspace/codeLens/refresh` if the client
    supports it.
@@ -306,6 +312,10 @@ bad thing never happens") is:
 - **violated** when a bad path exists that uses only must edges, from a write that runs on every run of its enclosing
   body, with every caller context on the way known (section 6.2);
 - **unknown** otherwise, including possible violations that rest on may edges.
+
+One graph: the analysis assumes the program's nodes share one Ranvier `Graph`. A read of another `Graph`'s node inside a
+computation is modelled as a Must edge to it, although a node reports its reads only to its own `Graph`, so in a program
+with several the edge, and what is derived from it, may not exist.
 
 Values: "violated" assumes that every write on the path changes its node's value, and that every computation on the path
 produces a new value. Cutoffs (equal writes, identity cutoff, comparers, `createEffectOn`'s `act` cutoff) can stop a
@@ -324,21 +334,29 @@ Reporting:
   - **Proven safe** when every feedback write into C sits under a guard that stops changing the value, the condition the
     proofs' well-behaved programs meet (`Ranvier/proofs/README.md:55-57`), such as a clamp.
   - **Violated** when the write is unconditional, every edge on the path is must, and the written value always differs
-    from the value read, for example `x.Value <- x.Value + 1` in an effect that reads `x`.
+    from the value read, for example `x.Value <- x.Value + 1` in an effect that reads `x`. A run's reads become the
+    next run's edges, so the write must also find C among N's readers: C reads N before the write in its own body, or
+    another node wakes C on every run. An effect that writes N before its first read of N, with nothing else waking
+    it, runs once, and is unknown.
   - **Unknown** otherwise. The builder chooses which written-value patterns count as "always differs" and which count as
     a settling guard. Each must be sound.
 - **H2, unbatched double wake.** Two writes, to N1 and N2, in one straight-line block outside any `batch` and outside
   any tracked body, where N1 and N2 both reach the same effect E. Each write flushes separately
   (`Core.fs:3400-3420`), so E runs twice and sees the state in between. Violated when both writes and both paths are
-  must and the block's caller context is known to be unbatched and outside tracked bodies (section 6.2). The diagnostic
-  states the value condition and suggests wrapping the writes in `batch`.
+  must, the block's caller context is known to be unbatched and outside tracked bodies (section 6.2), and E exists
+  when the first write runs: E is created at module initialisation, which in an exe runs before the entry point. An E
+  created later (the entry point writes, then calls the function that creates E) is unknown. The diagnostic states the
+  value condition and suggests wrapping the writes in `batch`.
   - **Example in `AstroShowcase`:** the page's frame callback (`tick`, `App.fs:542`) writes `yaw`, `pitch` and `dist`
     one after another inside `graph.Run` (`App.fs:706-715`). `graph.Run` activates the graph and does not batch (`Ranvier/src/Ranvier/Api.fs:923`).
     One effect reads all three (`App.fs:856`). The callback's caller is the host, so the first release reports this as
     unknown until the model declares the host callback's context.
 - **H3, dead write.** A write to N where N has no tracked reader in the may graph and no reference to N escapes to
-  opaque code. That is proven dead. When N escapes, the write is unknown and gets no diagnostic; its lens shows
-  `+ unknown`.
+  opaque code. That is proven dead while the graph has every implementation file of the project: a file the analysis
+  holds nothing of (its first extraction found an error, or it has not settled) may hold readers, so the graph is not
+  complete and the write is unknown. A node escapes when code outside the assembly can reach it, and with
+  `InternalsVisibleTo` a friend assembly reaches what is internal. When N escapes, the write is unknown and gets no
+  diagnostic; its lens shows `+ unknown`.
 
 ---
 
@@ -388,8 +406,8 @@ What this means for the design:
 - **Ranvier.View:** most reactive code in `AstroShowcase` goes through Ranvier.View. Until that package carries
   attributes, the lenses on this app will often show `+ unknown`.
 
-Not measured: the whole server under an edit loop with the analysis on; memory kept by fragments; the cost of
-interprocedural summaries.
+Not measured by this probe: the whole server under an edit loop with the analysis on (measured later, in
+`results/reactive/report.md` §8); memory kept by fragments; the cost of interprocedural summaries.
 
 ---
 

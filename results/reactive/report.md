@@ -5,7 +5,8 @@ Branch head 96a238f, run on 2026-11-28 on an AMD Ryzen 9 9900X (12 cores / 24 th
 10.0.26300), .NET SDK 10.0.404, fork `fickle-fsharp` at 8874711312.
 
 Every figure is labelled: **measured here** (this run), **from documentation** (an earlier result file or doc in the
-repository), or **general knowledge**.
+repository), or **general knowledge**. The final fix wave added to §5, added §8 (both measured here, on 2026-11-28, at
+the commits they name) and renumbered the list of what is not measured to §9.
 
 ## 1. Packaging
 
@@ -177,6 +178,17 @@ and `clrmodules`.
 
 With the option off, the first codeLens request loads `Rfs.Reactive.dll`. No Ranvier lens is returned (0 of 100 lenses).
 
+**Final fix wave, measured here** (same client, copy and method, on 2026-11-28). `CodeLens.lenses` and `resolve` no
+longer name an `Rfs.Reactive` type: their Ranvier parts are `NoInlining` functions called only while the option is on.
+
+| When, option off | Managed modules | Rfs.Reactive.dll |
+|---|---|---|
+| after initialize | 57 | not loaded |
+| App.fs open and published, 5 s later | 65 | not loaded |
+| after one `textDocument/codeLens` on App.fs (100 lenses) | 65 | **not loaded** |
+| after 20 codeLens/resolve, a hover and semanticTokens/full | 65 | not loaded |
+| control: the wave's head with the old `CodeLens.fs`, after one codeLens | 66 | loaded (mapped 0x5C000 B) |
+
 ## 6. Spec §6.4.4: the setup reads of an open file
 
 Measured here, with `rvprobe`, a scratchpad probe. It loads the AstroShowcase copy through Rfs.Checker, sets the text of
@@ -220,11 +232,101 @@ Measured here, same probe, over the fragments of all 20 AstroShowcase files, the
   201.05 MB per build. The fixpoint alone takes 158.5 ms.
 - **The ReactiveGraph it keeps:** 20.1 KB, with 25 nodes, 61 writes and 12 reader edges.
 
-## 8. Still not measured
+## 8. Edit loop on AstroShowcase, option on and off (final fix wave)
+
+Measured here, on 2026-11-28, same machine, with no other agent, build or test running beside the timed runs.
+
+- **Client:** `rvloop`, a scratchpad console program on `Rfs.Lsp`'s `LspClient` (as `rvsmoke`), with `Rfs.Harness`'s
+  `MetricsCollector` (EventPipe `GCAllocationTick`, so allocation is approximate) and the server process's CPU time.
+  Its source, the driver script, the per-edit CSVs of every set below and the module and smoke logs are in
+  `final-wave/`.
+- **Workspace:** the scratchpad copy of AstroShowcase (sources byte-identical to the original, which was not touched).
+  Edits stay in the client: nothing is saved, and App.fs on disk was compared equal after every run.
+- **The loop:** App.fs open, then a warm-up (option on: the first Ranvier lens, then 8 s with no lens refresh; option
+  off: 15 s), 5 unmeasured edits, then N measured edits. Each edit toggles a literal in `tick`'s body
+  (`exp (-6.0 * dt)` to `-6.5` and back), inside the unit that writes `yaw`, `pitch` and `dist`, so that unit is walked
+  again. Per edit: didChange to the first `publishDiagnostics` of that version (publish), then a hover on `yaw`
+  (`yaw.Value <- toYaw`) sent as soon as it lands (hover), then a pause. Per run, over the measured edits: allocation,
+  gen-2 GCs, peak working set and CPU time. Runs alternate on, off, on, off, on, off.
+
+### With a job and a join after every edit (the branch before this change, 019e276)
+
+40 edits per run, 200 ms pause. Times in ms.
+
+| Run | Option | Publish p50 | Publish p95 | Hover p50 | Hover p95 | Allocated | Gen 2 | Peak WS | CPU |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | on | 99.8 | 113.1 | 32.5 | 43.4 | 14,671 MB | 2 | 708 MB | 14.9 s |
+| 2 | off | 101.4 | 134.9 | 23.0 | 31.2 | 6,199 MB | 1 | 649 MB | 10.8 s |
+| 3 | on | 98.2 | 112.5 | 31.9 | 42.5 | 14,668 MB | 2 | 711 MB | 13.5 s |
+| 4 | off | 103.5 | 135.1 | 21.9 | 34.0 | 6,203 MB | 1 | 647 MB | 11.0 s |
+| 5 | on | 103.4 | 123.2 | 35.0 | 49.1 | 14,670 MB | 2 | 714 MB | 14.7 s |
+| 6 | off | 102.0 | 132.2 | 21.1 | 30.4 | 6,197 MB | 1 | 649 MB | 10.6 s |
+
+- Spread between the off runs: publish p50 2.1, p95 2.9; hover p50 1.9, p95 3.6.
+- Diagnostics are not delayed: every option-on publish p50 and p95 lies inside or below the off runs'.
+- Hover is: p50 8.9 to 12.0 ms and p95 8.5 to 15.1 ms above the slowest off run, beyond the spread. The option adds
+  about 212 MB of allocation per edit, the size of one `Join.build` (§7).
+
+### Decision, and what was tried
+
+The rule (the final-wave brief): when the option delays diagnostics or hover beyond the spread between the off runs,
+coalesce the joins and measure again. Three shapes were measured, the same loop each time.
+
+| Shape | Option-on hover p50 | Off hover p50 | Option-on publish p50 | Off publish p50 |
+|---|---|---|---|---|
+| A. The join waits until the queue has been empty 500 ms; offers do not end the wait (2 sessions) | 20.5-21.0 | 20.7-22.5 | 102.6-104.0 | 100.3-102.3 |
+| B. As A, but an offer ends the wait and its job runs at once | 28.4-30.1 | 20.4-23.3 | 98.7-101.0 | 100.9-102.5 |
+| C. Jobs and joins wait until no file has been offered for 500 ms, each offer restarting the wait | 19.5-20.5 | 20.3-21.8 | 99.4-102.2 | 99.9-102.4 |
+
+- **A** takes the joins out of the loop and hover is back at the off level, but a job offered during the wait runs
+  when the wait ends, into the next edit's check, which then waits for the job's read of App.fs: publish p50 is 0.3 to
+  3.5 ms above the slowest off run of the same session.
+- **B** shows what the per-edit job costs on its own: its reads of App.fs under the file's lock (the plan with the
+  first build of the kept `CheckResults`, the symbol uses, the walk) right after the publish, where the hover meets
+  them.
+- **C** is what the branch does now (f33807c). 500 ms is chosen from this loop: an edit's job ended about 0.3 s
+  before the next edit's job was offered (publish about 100 ms, hover about 20 ms, then the 200 ms pause), so a wait
+  shorter than that would still run the analysis between the edits of a burst.
+
+### Now (f33807c): jobs and joins once edits are quiet for 500 ms
+
+40 edits per run, 200 ms pause:
+
+| Run | Option | Publish p50 | Publish p95 | Hover p50 | Hover p95 | Allocated | Gen 2 | Peak WS | CPU |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | on | 100.6 | 107.9 | 19.5 | 26.6 | 6,185 MB | 0 | 696 MB | 9.3 s |
+| 2 | off | 102.4 | 130.7 | 20.3 | 29.3 | 6,200 MB | 1 | 640 MB | 10.5 s |
+| 3 | on | 102.2 | 113.5 | 19.9 | 27.6 | 6,185 MB | 1 | 709 MB | 8.5 s |
+| 4 | off | 101.2 | 126.0 | 21.8 | 30.7 | 6,197 MB | 1 | 649 MB | 9.8 s |
+| 5 | on | 99.4 | 123.7 | 20.5 | 29.3 | 6,399 MB | 2 | 705 MB | 9.2 s |
+| 6 | off | 99.9 | 130.3 | 21.7 | 33.0 | 6,199 MB | 1 | 650 MB | 10.3 s |
+
+20 edits per run, 1 s pause, so the analysis runs between the edits:
+
+| Run | Option | Publish p50 | Publish p95 | Hover p50 | Hover p95 | Allocated | Gen 2 | Peak WS | CPU |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | on | 98.8 | 105.7 | 19.1 | 24.5 | 7,331 MB | 0 | 651 MB | 6.6 s |
+| 2 | off | 99.7 | 109.6 | 19.2 | 22.2 | 3,093 MB | 0 | 631 MB | 4.4 s |
+| 3 | on | 98.2 | 104.7 | 20.4 | 23.7 | 7,333 MB | 0 | 648 MB | 6.2 s |
+| 4 | off | 99.8 | 106.8 | 19.5 | 23.3 | 3,093 MB | 0 | 582 MB | 4.1 s |
+| 5 | on | 97.3 | 104.7 | 20.2 | 23.3 | 7,331 MB | 0 | 652 MB | 6.1 s |
+| 6 | off | 101.9 | 110.9 | 19.9 | 24.1 | 3,093 MB | 0 | 646 MB | 4.3 s |
+
+- 200 ms pause: no option-on publish or hover figure is above the slowest off run. The analysis does not run during
+  the burst, so allocation is the off runs' (run 5's extra 0.2 GB is one pass of the analysis).
+- 1 s pause: every edit is extracted and joined (212 MB more allocated per edit, about 0.1 s more CPU). Publish is not
+  delayed; hover p50 is within 0.5 ms and p95 within 0.4 ms of the slowest off run, against off spreads of 0.7 and
+  1.9 ms.
+- The cost is freshness. With `rvsmoke smoke` (the Task 11 client and edits, §4), didSave to `workspace/codeLens/refresh`
+  took 835.8, 889.3, 727.7, 728.9, 728.1 and 744.3 ms, against 191.3 to 418.2 ms before (§4). The lenses and their
+  texts are as §4 reports, and App.fs still gets no `Ranvier` diagnostic.
+- One loop, one project, one machine: a larger Ranvier app, other edit rhythms, or requests sent later after an edit
+  (when the analysis may be running) were not measured.
+
+## 9. Still not measured
 
 - The memory kept by fragments, and by the unit texts each file's entry keeps for reuse.
 - The cost of interprocedural summaries, and of the join, on a Ranvier app larger than AstroShowcase.
-- Semantic-token latency with the option on or off. No benchmark scenario requests semantic tokens.
-- The whole server under a long edit loop with the option on, on a Ranvier project. The smoke test's six edits are the
-  only measurement.
-- Linux and macOS.
+- Semantic-token latency with the option on. No benchmark scenario requests semantic tokens; with the option off the
+  only figure is one sample (`smoke-astroshowcase.txt`, and 179.3 ms in the final wave's module check, §5).
+- Linux and macOS: every figure in this report is from Windows 11.
