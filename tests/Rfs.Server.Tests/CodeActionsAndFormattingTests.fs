@@ -197,6 +197,10 @@ let private assertNoCompilerRetention (label: string) (root: obj) =
                         isRanvier
                         && (f.Name = "sources"
                             || f.Name = "observers"
+                            // 0.2.4 moved a memo's edges onto its node, under these names
+                            || f.Name = "SourcesField"
+                            || f.Name = "Observers"
+                            || f.Name = "ScopeField"
                             || f.Name = "parentLink"
                             || f.Name = "sink"
                             || f.Name = "owner"
