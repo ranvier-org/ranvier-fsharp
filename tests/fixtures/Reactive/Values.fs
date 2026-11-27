@@ -114,3 +114,42 @@ let mapWith (s: Signal<int>) (g: int -> int) =
 
 let pickByType (s: Signal<int>) (n: INode) =
     s.Value <- (match n with :? Signal<int> -> 1 | _ -> 0) // @viaNodeType
+
+// Join: a write in batch inside an effect, directly and through a private function, waits for the effect's update.
+let private batchedTarget = createSignal 0
+let private setBatched () = batchedTarget.Value <- 2 // @setBatched
+
+let private batcher =
+    createEffect (fun () -> // @batcher
+        batch (fun () ->
+            batchedTarget.Value <- 1 // @batchedWrite
+            setBatched ()))
+
+// Join: a create inside a tracked body makes a fresh node on every run.
+let private outerEffect =
+    createEffect (fun () ->
+        let inner = createSignal 0 // @innerNode
+        ignore inner.Value)
+
+// Join: a computation reading a node the graph cannot name.
+let viaHolder () =
+    let holder = ResizeArray [ createSignal 0 ]
+    createEffect (fun () -> ignore holder[0].Value) // @fromHolder
+
+// Join: an override is reached through dispatch, from code the graph cannot see, as well as through its direct call.
+let private overridden = createSignal 0
+
+type private Described() =
+    override _.ToString() =
+        overridden.Value <- 1 // @overrideWrite
+        "described"
+
+let private describe () = Described().ToString()
+do ignore (describe ())
+
+// A base call is not dispatched: it reaches the override directly, from module init.
+type private Plainly() =
+    inherit Described()
+    member _.Base() = base.ToString()
+
+do ignore (Plainly().Base())

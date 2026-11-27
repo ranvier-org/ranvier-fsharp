@@ -110,6 +110,54 @@ let tests =
               let iterated = infoAt "Calls.fs" "iterated"
               Expect.isTrue iterated.UnknownReaders "the lambda may also run where the graph cannot see"
 
+          testCase "a computation with a tracked read of an unresolved node reads unknown"
+          <| fun () ->
+              Expect.isTrue (infoAt "Values.fs" "fromHolder").ReadsUnknown "holder[0] comes from an opaque call"
+              let traitRead = infoAt "Unknowns.fs" "traitRead"
+              Expect.isTrue traitRead.ReadsUnknown "get's trait call, through the call, reads a node it cannot name"
+              Expect.isFalse (infoAt "Basics.fs" "logEffect").ReadsUnknown "logEffect reads only doubled"
+
+          testCase "a write in batch inside a tracked body waits for the update"
+          <| fun () ->
+              let batcher = InTracked(nodeAt "Values.fs" "batcher")
+              Expect.equal (writeAt "Values.fs" "batchedWrite").Contexts [ batcher ] "batch inside the effect's body"
+              Expect.equal (writeAt "Values.fs" "setBatched").Contexts [ batcher ] "a function called in that batch"
+              Expect.equal (writeAt "Basics.fs" "write2").Contexts [ InBatch ] "batch in a function with unseen callers"
+
+          testCase "a create inside a tracked body is many"
+          <| fun () ->
+              Expect.isTrue (infoAt "Values.fs" "innerNode").Many "each run of the effect creates a new inner"
+              Expect.isFalse (infoAt "Calls.fs" "total").Many "a module-level create runs once"
+
+          testCase "a member that implements a dispatch slot has callers outside the project"
+          <| fun () ->
+              // Module init reaches it through Plainly's base call; string, printf or a collection through dispatch.
+              let contexts = (writeAt "Values.fs" "overrideWrite").Contexts
+              Expect.equal contexts [ TopLevel; UnknownContext ] "the direct call, and dispatch from unseen code"
+
+              let defined =
+                  Fixture.fragments ()
+                  |> List.collect (fun f -> f.Defines)
+                  |> List.filter (fun d -> Path.GetFileName d.Site.File = "Values.fs" && d.Name = "ToString")
+
+              Expect.isNonEmpty defined "the override has a Definition"
+              Expect.all defined (fun d -> d.Public) "callable from code outside the project graph"
+
+          testCase "a parameter given an unresolved node reads unknown in the caller's computation"
+          <| fun () ->
+              // let private get (s: Signal<int>) = s.Value, and createMemo (fun _ -> get (opaque ())) on line 3
+              let get = privateFn "get" 1
+              let inMemo = [ Tracked(line 3, true); ModuleInit ]
+
+              let g =
+                  joined
+                      [ get ]
+                      [ Create(line 3, NodeKind.Memo, false, [ ModuleInit ])
+                        Call(get.Key, [ Some(Unknown "opaque ()") ], line 3, Must, inMemo)
+                        Read(Param(get.Key, 0), line 5, Must, [ Body get.Key ]) ]
+
+              Expect.isTrue g.Nodes[line 3].ReadsUnknown "the memo reads whatever opaque () returns"
+
           testCase "a lambda given to a function may run where the function applies it"
           <| fun () ->
               // let private watch (g: unit -> unit) = createMemo (fun _ -> g ())   (line 2)

@@ -389,6 +389,16 @@ let private isPublic (m: FSharpMemberOrFunctionOrValue) =
             | Some e -> entityPublic e
             | None -> true))
 
+/// A member reached through dispatch: an override, an interface implementation or a dispatch slot. A dispatched call
+/// is opaque to the walk, and code outside the project graph (string, a collection, the host) may make one. A member
+/// whose flags cannot be read counts as dispatched; a module function or value never is.
+let private isDispatched (m: FSharpMemberOrFunctionOrValue) =
+    attempt false (fun () -> m.IsMember)
+    && attempt true (fun () ->
+        m.IsOverrideOrExplicitInterfaceImplementation
+        || m.IsDispatchSlot
+        || not (Seq.isEmpty m.ImplementedAbstractSignatures))
+
 let private isEntryPoint (m: FSharpMemberOrFunctionOrValue) =
     attempt false (fun () ->
         m.Attributes
@@ -1346,7 +1356,7 @@ type private Walker(model: ApiModel, file: string) =
         { Key = key
           Name = attempt "" (fun () -> v.DisplayName)
           Params = ps.Length
-          Public = isPublic v
+          Public = isPublic v || isDispatched v
           Site = site (locationOf file v body.Range) }
 
     member w.Init(action: FSharpExpr) : unit =

@@ -2,7 +2,7 @@
 /// parameters, and each function's call contexts come from a fixpoint over the project call graph.
 /// The join over-approximates. Readers holds every tracked edge from a node with neither Escapes nor UnknownReaders;
 /// from a node with either, an edge to a computation the graph cannot see may be missing. Whatever it cannot resolve
-/// is marked unknown (TargetUnknown, Escapes, UnknownReaders, UnknownContext, Complete), never dropped.
+/// is marked unknown (TargetUnknown, Escapes, UnknownReaders, ReadsUnknown, UnknownContext, Complete), never dropped.
 module Rfs.Reactive.Join
 
 open System.Collections.Generic
@@ -50,7 +50,10 @@ type private Env =
 
 /// An Env being read from the innermost frame outwards: None is a part no frame has decided yet.
 type private Pending =
-    { Context: Context option
+    { /// Decided only for a lambda kept and run later by code the graph cannot see.
+      Context: Context option
+      /// A batch encloses the code: the context is InBatch unless a tracked body encloses it too.
+      Batched: bool
       /// Some None: untracked.
       Tracker: Site option option
       Writer: Writer option
@@ -79,6 +82,7 @@ let private outside: Env =
 
 let private undecided: Pending =
     { Pending.Context = None
+      Batched = false
       Tracker = None
       Writer = None
       Certainty = Must
@@ -86,7 +90,14 @@ let private undecided: Pending =
 
 /// The pending parts decided by the frames outside them, which e stands for.
 let private finish (p: Pending) (e: Env) : Env =
-    { Env.Context = defaultArg p.Context e.Context
+    { Env.Context =
+        match p.Context, e.Context with
+        | Some c, _ -> c
+        // A tracked body flushes only once its update has finished, batch or not (spec §3).
+        | None, InTracked c -> InTracked c
+        // A batch inside the body decides the flush whatever its unseen caller.
+        | None, _ when p.Batched -> InBatch
+        | None, c -> c
       Tracker = defaultArg p.Tracker e.Tracker
       Writer = defaultArg p.Writer e.Writer
       Certainty = both p.Certainty e.Certainty
@@ -205,25 +216,29 @@ type private Project(fragments: Fragment list) =
                         // The computation is one abstract node for every call of the function creating it.
                         Scope = None } ]
             | Untracked :: rest -> go { p with Tracker = Some(defaultArg p.Tracker None) } rest
-            | Batched :: rest -> go { p with Context = Some(defaultArg p.Context InBatch) } rest
+            | Batched :: rest -> go { p with Batched = true } rest
             | Loop :: rest -> go p rest
             | Lambda l :: rest ->
-                // Code the graph cannot see runs the lambda, now or later, any number of times: now, a tracked read
-                // joins the enclosing computation (a may edge); later, any computation.
-                let p =
-                    { Pending.Context = Some(defaultArg p.Context UnknownContext)
-                      Tracker = p.Tracker
-                      Writer = Some(defaultArg p.Writer WriterUnknown)
-                      Certainty = May
-                      Opaque = p.Opaque || p.Tracker.IsNone }
+                // Code the graph cannot see runs the lambda, now or later, any number of times. Now, in the enclosing
+                // code: a tracked read joins the enclosing computation (a may edge). Later, anywhere: in any
+                // computation, and in a context the graph cannot see, unless a batch inside the lambda decides it.
+                let now =
+                    { p with
+                        Writer = Some(defaultArg p.Writer WriterUnknown)
+                        Certainty = May
+                        Opaque = p.Opaque || p.Tracker.IsNone }
+
+                let later =
+                    { now with Context = Some(defaultArg p.Context (if p.Batched then InBatch else UnknownContext)) }
 
                 // There its parameters are another function's, or another call's: names in it denote any call's values.
                 let elsewhere =
                     match runs.TryGetValue l with
-                    | true, es -> [ for e in es -> finish p { e with Scope = None } ]
+                    | true, es -> [ for e in es -> finish now { e with Scope = None } ]
                     | _ -> []
 
-                go p rest @ elsewhere
+                // An outer lambda already decided the context: the two walks would be the same.
+                (if p.Context.IsSome then [] else go now rest) @ go later rest @ elsewhere
             | Body g :: _ ->
                 match envs.TryGetValue g with
                 | true, es -> [ for e in es -> finish p e ]
@@ -303,9 +318,9 @@ let private framesOf (e: Event) =
     | Escape(_, _, fs) -> fs
     | Bind _ -> []
 
-/// Whether code in these frames may run more than once: in a loop or a lambda, or in a function whose body runs more
-/// than once. Such a function is opened (public, or without a call the graph sees), called more than once, or called
-/// from such code.
+/// Whether code in these frames may run more than once: in a loop, a lambda or a tracked body (which re-runs), or in a
+/// function whose body runs more than once. Such a function is opened (public, reached through dispatch, or without a
+/// call the graph sees), called more than once, or called from such code.
 let private runsMany (p: Project) : Frame list -> bool =
     let calls =
         p.Events
@@ -323,7 +338,8 @@ let private runsMany (p: Project) : Frame list -> bool =
         |> List.exists (fun f ->
             match f with
             | Loop
-            | Lambda _ -> true
+            | Lambda _
+            | Tracked _ -> true
             | _ -> false)
         || (match List.tryLast frames with
             | Some(Body h) -> many.Contains h || not (p.Definitions.ContainsKey h)
@@ -377,6 +393,7 @@ let build (fragments: Fragment list) : ReactiveGraph =
     let names = Dictionary<Site, string>()
     let escapes = HashSet<Site>()
     let unknownReaders = HashSet<Site>()
+    let readsUnknown = HashSet<Site>()
     let edges = Dictionary<Site, Dictionary<Site, Certainty>>()
 
     let addEdge (n: Site) (c: Site) (certainty: Certainty) =
@@ -428,6 +445,11 @@ let build (fragments: Fragment list) : ReactiveGraph =
                 let v = p.ResolveIn(env.Scope, target)
                 // Several nodes, or one that may be another: each is read on some runs only.
                 let one = if v.Nodes.Count = 1 && not v.Unknown then Must else May
+
+                // The node the graph cannot name escaped, which marks it; the computation reading it is marked here.
+                match env.Tracker with
+                | Some c when v.Unknown || v.Nodes.IsEmpty -> readsUnknown.Add c |> ignore
+                | _ -> ()
 
                 for n in v.Nodes do
                     match env.Tracker with
@@ -512,6 +534,7 @@ let build (fragments: Fragment list) : ReactiveGraph =
               Many = many' || count > 1
               Escapes = escapes.Contains site
               UnknownReaders = unknownReaders.Contains site
+              ReadsUnknown = readsUnknown.Contains site
               CustomComparer = custom }
 
         readers[site] <-

@@ -84,6 +84,8 @@ type Definition =
     { Key: SymbolKey
       Name: string
       Params: int
+      /// Callable from code outside the project graph: accessible outside the assembly, or a member reached through
+      /// dispatch (an override, an interface implementation). Its callers include unknown ones.
       Public: bool
       Site: Site }
 
@@ -164,13 +166,16 @@ module Fragment =
                 Events = List.map event fragment.Events
                 Defines = List.map definition fragment.Defines }
 
-/// Where a write runs, which decides when the effects it wakes run (spec §6.2, call context).
+/// Where a write runs, which decides when the effects it wakes run (spec §6.2, call context). A tracked body enclosing
+/// the write, in its function or in a caller's context, wins over a batch (spec §3).
 type Context =
     /// Outside any batch and tracked body: the write flushes on its own.
     | TopLevel
-    /// Inside batch: the flush waits for the batch to end.
+    /// Inside batch and no tracked body: the flush waits for the batch to end. A batch in the write's own body counts
+    /// even when the body's callers are unseen.
     | InBatch
-    /// Inside the tracked body of the computation at that site: the flush waits for the current update to end.
+    /// Inside the tracked body of the computation at that site, batch or not: the flush waits for the current update to
+    /// end.
     | InTracked of Site
     /// Reached from code the graph cannot see: a public function's callers, or a lambda given to opaque code.
     | UnknownContext
@@ -189,6 +194,9 @@ type NodeInfo =
       /// A tracked read of it may run in a computation the graph cannot see: in a lambda given to opaque code, or in
       /// a function called from outside the project.
       UnknownReaders: bool
+      /// The computation has a tracked read whose node the project graph cannot resolve: in its body, through a call,
+      /// or through a parameter that resolves to Unknown. It may be woken by nodes its Readers edges do not show.
+      ReadsUnknown: bool
       CustomComparer: bool }
 
 type WriteInfo =
