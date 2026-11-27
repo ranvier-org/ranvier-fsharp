@@ -1,5 +1,6 @@
 /// Ranvier 0.2.4 in the analysis: createRoot, a node held in a Ranvier struct, the scope CEs and their builder members,
-/// CEs the analysis does not model, and the 0.2.4 lambda creators. The fixture is tests/fixtures/Reactive/Ces.fs.
+/// CEs the analysis does not model, the 0.2.4 lambda creators, and the node CEs (memo, effect, signal, ...). The
+/// fixture is tests/fixtures/Reactive/Ces.fs.
 module Rfs.Reactive.Tests.CeTests
 
 open System.Collections.Generic
@@ -51,6 +52,18 @@ let private memberOf (path: string list) (compiledName: string) : FSharpMemberOr
 
 let private modelOf (roles: (string * Role) list) : ApiModel =
     { Roles = Dictionary(dict roles) :> IReadOnlyDictionary<string, Role> }
+
+/// Whether the computation created on the second marker's line reads the node created on the first's.
+let private reads (node: string) (computation: string) : bool =
+    readersOf node |> List.exists (fun (c, _) -> c = nodeAt computation)
+
+let rec private entitiesOf (e: FSharpEntity) : seq<FSharpEntity> =
+    seq {
+        yield e
+
+        for n in e.NestedEntities do
+            yield! entitiesOf n
+    }
 
 [<Tests>]
 let tests =
@@ -227,4 +240,132 @@ let tests =
                           Some args
                       | _ -> None)
 
-              Expect.equal passed [ [ None ] ] "root.owner's value is not a node" ]
+              Expect.equal passed [ [ None ] ] "root.owner's value is not a node"
+
+          testCase "every key the model lists names a member of Ranvier 0.2.4"
+          <| fun () ->
+              // A misspelt key matches no member, and its member falls silently to Opaque.
+              let known =
+                  set
+                      [ for e in (ranvier ()).Contents.Entities |> Seq.collect entitiesOf do
+                            for m in e.MembersFunctionsAndValues do
+                                let key =
+                                    match m.DeclaringEntity with
+                                    | Some d -> d.FullName + "." + m.CompiledName
+                                    | None -> m.CompiledName
+
+                                yield key
+                                yield ApiModel.overloadOf key m ]
+
+              Expect.isGreaterThan known.Count 1000 "the enumeration finds Ranvier's members"
+              let missing = [ for key in ApiModel.core.Roles.Keys do if not (known.Contains key) then key ]
+              Expect.isEmpty missing $"these keys name no member or overload of the fixture's Ranvier: %A{missing}"
+
+          testCase "a cold memo reads its body on every run"
+          <| fun () -> Expect.contains (readersOf "ceA") (nodeAt "coldMemo", Must) "memo { return a.Value + 1 }"
+
+          testCase "a bound memo reads its let! source and not its continuation"
+          <| fun () ->
+              Expect.contains (readersOf "ceA") (nodeAt "boundMemo", Must) "let! x = a"
+              Expect.isFalse (reads "ceB" "boundMemo") "x + b.Value runs after the bind, untracked"
+
+          testCase "a memo reads both of two sequential let!s"
+          <| fun () ->
+              Expect.isTrue (reads "ceA" "twoBinds") "let! x = a"
+              Expect.isTrue (reads "ceB" "twoBinds") "let! y = b, in x's continuation"
+
+          testCase "a bound memo's prefix runs in the caller, and may run again in the memo"
+          <| fun () ->
+              let readers = readersOf "cePre"
+              Expect.contains readers (nodeAt "prefixE", Must) "Run probes the body in the effect"
+              Expect.contains readers (nodeAt "prefixMemo", May) "a dynamic memo runs it again on each evaluation"
+
+          testCase "a let! inside a continuation is tracked by the memo"
+          <| fun () -> Expect.isTrue (reads "ceNb" "nestedMemo") "let! y = nb inside if, after let! x = a"
+
+          testCase "and! reads both sources"
+          <| fun () ->
+              // The carrier is read whole: each source on every run, not one of the two.
+              Expect.contains (readersOf "ceA") (nodeAt "andMemo", Must) "let! x = a"
+              Expect.contains (readersOf "ceB") (nodeAt "andMemo", Must) "and! y = b"
+
+          testCase "a previous token reads nothing"
+          <| fun () ->
+              Expect.isFalse (reads "prevMemo" "prevMemo") "memo.previousOr 0 is not a read of the memo"
+              Expect.contains (readersOf "ceA") (nodeAt "prevMemo", Must) "the let! after the token, on every run"
+
+          testCase "a write in an effect's continuation runs in the effect's run"
+          <| fun () ->
+              let write = writeAt "effectWrite"
+              Expect.equal write.Contexts [ InTracked(nodeAt "effectWrite") ] "ew.Value <- x"
+              Expect.equal write.Certainty May "a continuation runs on some of the effect's runs"
+
+          testCase "a cold Run whose body reaches a let! runs the body in the memo only"
+          <| fun () ->
+              // Combine leaves the phase open, so the CE takes the cold Run, which does not probe its body.
+              Expect.contains (readersOf "ceQ") (nodeAt "comboMemo", Must) "q.Value after the for loop, on every run"
+              Expect.isFalse (reads "ceQ" "comboE") "Run does not run the body in the effect"
+              Expect.contains (readersOf "ceA") (nodeAt "comboMemo", Must) "let! x = a"
+
+          testCase "a cold asyncMemo's body is untracked"
+          <| fun () -> Expect.isFalse (reads "ceA" "asyncMemo") "asyncMemo { return a.Value }"
+
+          testCase "a memo with a timing header stays opaque"
+          <| fun () ->
+              let created = graph.Force().Nodes.Keys |> Seq.filter (onLine "debounceMemo") |> List.ofSeq
+              Expect.isEmpty created "no memo is modelled for the CE"
+              Expect.contains (readersOf "ceDeb") (nodeAt "debounceE", May) "the effect may run the CE's body"
+              Expect.isTrue (infoAt "ceDeb").UnknownReaders "the body may run where the graph cannot see"
+
+          testCase "a memo with a debounced source stays opaque"
+          <| fun () ->
+              let created = graph.Force().Nodes.Keys |> Seq.filter (onLine "debSrc") |> List.ofSeq
+              Expect.isEmpty created "let! x = debounced ... a: a timer stands between a and the memo"
+
+          testCase "withComparer outside a node CE is opaque"
+          <| fun () ->
+              // Passed through, the memo that binds it would read a with no custom comparer.
+              let info = infoAt "outsideMemo"
+              Expect.isTrue info.ReadsUnknown "let! x = outsideComparer, made by withComparer outside the CE"
+              Expect.isFalse (reads "ceA" "outsideMemo") "no edge from a, whose comparer the memo would not know"
+
+          testCase "withComparer gives the memo a custom comparer"
+          <| fun () -> Expect.isTrue (infoAt "comparedMemo").CustomComparer "let! x = withComparer ... a"
+
+          testCase "a signal's body runs once, now, in the caller"
+          <| fun () -> Expect.contains (readersOf "ceSg") (nodeAt "signalE", Must) "signal { return sg.Value }"
+
+          testCase "a row given to opaque code has unknown readers"
+          <| fun () -> Expect.isTrue (infoAt "ceRr").UnknownReaders "GC.KeepAlive (row { let! x = rr in return x })"
+
+          testCase "each node builder makes its kind of node, and row none"
+          <| fun () ->
+              let kinds =
+                  [ "coldMemo", NodeKind.Memo
+                    "effectWrite", NodeKind.Effect
+                    "signalCe", NodeKind.Signal
+                    "editableCe", NodeKind.Editable
+                    "draftCe", NodeKind.Editable
+                    "boundaryCe", NodeKind.Boundary
+                    "asyncMemo", NodeKind.AsyncValue
+                    "streamCe", NodeKind.AsyncValue ]
+
+              for marker, kind in kinds do
+                  Expect.equal (infoAt marker).Kind kind $"@{marker}"
+
+              let rows = graph.Force().Nodes.Keys |> Seq.filter (onLine "rowKept") |> List.ofSeq
+              Expect.isEmpty rows "row { } is a reader, not a node"
+
+          testCase "a boundary runs its pending lambda, tracked, on some runs"
+          <| fun () ->
+              Expect.contains (readersOf "cePend") (nodeAt "boundaryCe", May) "pending (fun _ -> pend.Value)"
+              Expect.isFalse (infoAt "cePend").UnknownReaders "the boundary runs it, not code the graph cannot see"
+
+          testCase "return! is a read of the memo by the CE's node"
+          <| fun () -> Expect.contains (readersOf "coldMemo") (nodeAt "tailMemo", Must) "memo { return! coldMemo }"
+
+          testCase "a node builder's members called by hand are opaque"
+          <| fun () ->
+              // memo.Run(memo.Delay ...) on the builder value is not the applied builder lambda a CE compiles to.
+              let created = graph.Force().Nodes.Keys |> Seq.filter (onLine "handRun") |> List.ofSeq
+              Expect.isEmpty created "no memo is modelled for the hand-written Run" ]

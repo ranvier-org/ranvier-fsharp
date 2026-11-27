@@ -278,6 +278,9 @@ type private Named =
     | LMutable of SymbolKey
     /// A function of a let rec: it was walked once as an opaque lambda, and applying it is opaque.
     | LRecFn
+    /// The builder variable of a node CE the walk is inside (spec §6.3.1): its builder's members take their roles from
+    /// this CE. A closure made inside the CE, a row's reader among them, keeps it.
+    | LCe of CeScope
 
 /// What an expression's value may carry. Fn holds compiler objects, and lives only during the walk.
 and private Flow =
@@ -285,6 +288,28 @@ and private Flow =
     | Tup of Flow list
     /// A lambda not run yet, with the scope it closes over. Id tells closure instances apart.
     | Fn of lambda: FSharpExpr * env: ImmutableDictionary<FSharpMemberOrFunctionOrValue, Named> * id: int
+
+/// A node CE being walked: one walk of its body.
+and private CeScope =
+    { /// The builder variable of the CE's Run(Delay ...).
+      Builder: FSharpMemberOrFunctionOrValue
+      /// The CE's node: its Create site. None for row, which makes none.
+      Node: Site option
+      /// The frames at the Run call.
+      Outer: Frame list
+      /// The bound Run's probe, the walk of what runs once at Run in the caller's frames. A reactive bind ends it, and
+      /// a structural member's lambdas run in it on some runs only.
+      Probe: bool
+      /// row: the frames its bind sources are read in, inside a continuation, where the reader was called.
+      Resume: Frame list option
+      State: CeState }
+
+/// What the walks of one node CE find.
+and private CeState() =
+    /// comparer, option or withComparer: the node has a custom comparer.
+    member val Custom = false with get, set
+    /// The memos a return! ends the probe on: the bound Run's value may be one of them.
+    member val Tails: NodeRef list = [] with get, set
 
 type private Env = ImmutableDictionary<FSharpMemberOrFunctionOrValue, Named>
 
@@ -514,6 +539,35 @@ type private Walker(model: ApiModel, file: string) =
         { ctx with
             Certainty = May
             Block = site x.Range }
+
+    /// A node CE's body that may or may not run in each of the node's evaluations: its events from index start on that
+    /// run in that body, whose innermost tracked frame is Tracked(node, false), happen on some runs only.
+    let mayInRun (start: int) (node: Site) =
+        let inRun (frames: Frame list) =
+            List.tryFind (fun (f: Frame) -> f.IsTracked) frames = Some(Tracked(node, false))
+
+        for i in start .. events.Count - 1 do
+            match events[i] with
+            | Read(t, at, Must, fs) when inRun fs -> events[i] <- Read(t, at, May, fs)
+            | Write(t, at, Must, v, block, fs) when inRun fs -> events[i] <- Write(t, at, May, v, block, fs)
+            | Event.Call(g, args, at, Must, fs) when inRun fs -> events[i] <- Event.Call(g, args, at, May, fs)
+            | _ -> ()
+
+    /// The CE on builder variable b cannot be modelled: its body calls a member of the builder the model does not list,
+    /// or makes a timer-gated node (spec §6.3.1). True when the tree cannot be read.
+    let rec ceOpaque (b: FSharpMemberOrFunctionOrValue) (x: FSharpExpr) : bool =
+        attempt true (fun () ->
+            let here =
+                match x with
+                | Call(obj, m, _, _, _) ->
+                    match ApiModel.roleOf model m, Option.map strip obj with
+                    | Some TimerGated, _ -> true
+                    | Some(InCe _), _ -> false
+                    | _, Some(Value v) -> v.Equals b
+                    | _ -> false
+                | _ -> false
+
+            here || List.exists (ceOpaque b) x.ImmediateSubExpressions)
 
     let describe (e: FSharpExpr) =
         attempt "an expression the walk does not resolve" (fun () ->
@@ -750,7 +804,9 @@ type private Walker(model: ApiModel, file: string) =
         | true, LMutable key ->
             callsOpaque ()
             Refs [ Bound key ]
-        | true, LRecFn -> Refs []
+        | true, LRecFn
+        // A builder is not a node.
+        | true, LCe _ -> Refs []
         | _ when moduleValue v ->
             // An immutable module value is fixed once the module is initialised; a mutable one is not.
             if attempt true (fun () -> v.IsMutable) then
@@ -1182,17 +1238,7 @@ type private Walker(model: ApiModel, file: string) =
             | None -> Refs []
         | Runs slots ->
             w.EscapeRefs(ctx, at, receiver ())
-
-            let results =
-                args
-                |> List.mapi (fun i a ->
-                    match slots |> List.tryFind (fun (j, _) -> j = i) with
-                    | Some(_, slot) -> Some(w.Slot(ctx, at, false, slot, a))
-                    | None ->
-                        w.Escape(ctx, at, w.Walk(ctx, a))
-                        None)
-
-            w.Union(ctx, List.choose id results)
+            w.RunSlots(ctx, ctx, at, slots, args)
         | BindsToken index ->
             w.EscapeRefs(ctx, at, receiver ())
             others (Some index)
@@ -1206,7 +1252,268 @@ type private Walker(model: ApiModel, file: string) =
                 w.Walk(ctx, a) |> ignore
 
             Refs []
+        | RunsCe(ce, bound) -> w.RunCe(ctx, e, at, obj, args, ce, bound)
+        | InCe inner ->
+            match w.CeOf(ctx, obj) with
+            | Some scope -> w.CeMember(ctx, at, scope, args, inner)
+            | None -> w.OpaqueCall(ctx, at, obj, args)
+        | Wraps(index, comparer) ->
+            let ces =
+                [ for KeyValue(_, named) in ctx.Env do
+                      match named with
+                      | LCe scope when scope.Node.IsSome -> yield scope
+                      | _ -> () ]
+
+            // Outside a node CE, a key comparer would be lost on the way to the CE that binds it.
+            if comparer && ces.IsEmpty then
+                w.OpaqueCall(ctx, at, obj, args)
+            else
+                if comparer then
+                    // The CE that binds the wrapper is among those it is written in.
+                    for scope in ces do
+                        scope.State.Custom <- true
+
+                others (Some index)
+
+                match List.tryItem index args with
+                | Some a -> w.Walk(ctx, a)
+                | None -> Refs []
+        | BindsSource
+        | Merges
+        | ReturnsMemo
+        | Configures
+        | SetsComparer
+        | Fallback _
+        | TimerGated
         | Opaque -> w.OpaqueCall(ctx, at, obj, args)
+
+    /// Runs each lambda argument in its slot, from slotCtx, and escapes each other argument. Its value is the lambdas'.
+    member w.RunSlots(ctx: Ctx, slotCtx: Ctx, at: Site, slots: (int * Slot) list, args: FSharpExpr list) : Flow =
+        let results =
+            args
+            |> List.mapi (fun i a ->
+                match slots |> List.tryFind (fun (j, _) -> j = i) with
+                | Some(_, slot) -> Some(w.Slot(slotCtx, at, false, slot, a))
+                | None ->
+                    w.Escape(ctx, at, w.Walk(ctx, a))
+                    None)
+
+        w.Union(ctx, List.choose id results)
+
+    /// The node CE whose builder variable obj is.
+    member _.CeOf(ctx: Ctx, obj: FSharpExpr option) : CeScope option =
+        match Option.map strip obj with
+        | Some(Value v) ->
+            match ctx.Env.TryGetValue v with
+            | true, LCe scope -> Some scope
+            | _ -> None
+        | _ -> None
+
+    /// A node builder's Run (spec §6.3.1). The CE is Run(Delay(fun () -> body)) on one builder variable. Another
+    /// shape, or a body that calls a member of the builder the model does not list or makes a timer-gated node, is
+    /// Opaque.
+    member w.RunCe
+        (ctx: Ctx, e: FSharpExpr, at: Site, obj: FSharpExpr option, args: FSharpExpr list, ce: Ce, bound: bool)
+        : Flow =
+        let isDelay (m: FSharpMemberOrFunctionOrValue) =
+            ApiModel.roleOf model m = Some(InCe(PassesThrough 0))
+
+        let shape =
+            match Option.map strip obj, args with
+            | Some(Value b), [ Call(Some d, delay, _, _, [ lambda ]) ] when isDelay delay ->
+                match strip d, lambdaParts lambda with
+                | Value b', Some(_, body) when b.Equals b' -> Some(b, lambda, body)
+                | _ -> None
+            | _ -> None
+
+        match shape with
+        | Some(b, lambda, body) when not (ceOpaque b body) ->
+            let state = CeState()
+
+            let scope node probe =
+                { Builder = b
+                  Node = node
+                  Outer = ctx.Frames
+                  Probe = probe
+                  Resume = None
+                  State = state }
+
+            let walk (s: CeScope) (frames: Frame list) (certainty: Certainty) (block: Site) =
+                w.Walk(
+                    { Frames = frames
+                      Certainty = certainty
+                      Block = block
+                      Env = ctx.Env.SetItem(b, LCe s) },
+                    body
+                )
+
+            // The CE's value is kept in its node. Run's value is the node, unless Run returns unit, or, when a probe
+            // ends on return! m, m.
+            let create (kind: NodeKind) (walks: unit -> Flow list) =
+                let created = events.Count
+                emit (Create(at, kind, false, ctx.Frames))
+                callsOpaque ()
+
+                for result in walks () do
+                    w.Escape(ctx, at, result)
+
+                mayInRun (created + 1) at
+
+                if state.Custom then
+                    events[created] <- Create(at, kind, true, ctx.Frames)
+
+                if fullNameOf e.Type = Some "Microsoft.FSharp.Core.Unit" then
+                    Refs []
+                else
+                    Refs(Node at :: List.distinct state.Tails)
+
+            match ce with
+            // The reader runs where it is called, or, given to code the walk cannot see, as an opaque lambda.
+            | Ce.Reader -> Fn(lambda, ctx.Env.SetItem(b, LCe(scope None false)), w.NextFn())
+            // Its result is the initial value, not a write.
+            | Ce.Signal ->
+                create NodeKind.Signal (fun () -> [ walk (scope (Some at) false) ctx.Frames ctx.Certainty ctx.Block ])
+            | Ce.Node(kind, slot) ->
+                // The node's evaluations. A bind's read is Must at the top of the body; the rest of a body that runs on
+                // some evaluations only is made May by mayInRun.
+                let inNode every =
+                    match slot with
+                    | Slot.Untracked -> Untracked :: Tracked(at, false) :: ctx.Frames
+                    | Slot.Tracked when every -> Tracked(at, true) :: ctx.Frames
+                    | _ -> Tracked(at, false) :: ctx.Frames
+
+                let top = if slot = Slot.TrackedMay then May else Must
+                let evaluation every = walk (scope (Some at) false) (inNode every) top (site body.Range)
+
+                let walks () =
+                    if bound then
+                        // Run probes the body now, in the caller's frames, up to the first reactive bind; a dynamic
+                        // node runs all of it again in each evaluation. A probe cannot tell which the node is.
+                        [ walk (scope (Some at) true) ctx.Frames ctx.Certainty ctx.Block; evaluation false ]
+                    else
+                        // A cold body may still reach a let!, through a member that leaves the phase open (Combine).
+                        [ evaluation true ]
+
+                create kind walks
+        | _ -> w.OpaqueCall(ctx, at, obj, args)
+
+    /// A node builder's member inside its CE, on the CE's builder.
+    member w.CeMember(ctx: Ctx, at: Site, scope: CeScope, args: FSharpExpr list, role: Role) : Flow =
+        let others (skip: int) =
+            args
+            |> List.iteri (fun i a ->
+                if i <> skip then
+                    w.Escape(ctx, at, w.Walk(ctx, a)))
+
+        // A read by the CE's node, tracked wherever in the CE it is.
+        let readByNode (x: FSharpExpr) (refs: NodeRef list) =
+            match scope.Node with
+            | Some n -> w.Reads(ctx, site x.Range, Tracked(n, ctx.Certainty = Must) :: scope.Outer, refs)
+            | None -> w.Reads(ctx, site x.Range, defaultArg scope.Resume ctx.Frames, refs)
+
+        match role, args with
+        | PassesThrough index, _ ->
+            others index
+
+            match List.tryItem index args with
+            | Some a -> w.Walk(ctx, a)
+            | None -> Refs []
+        | NoNodeEffect, _ ->
+            for a in args do
+                w.Walk(ctx, a) |> ignore
+
+            Refs []
+        // The probe builds the step only, and a structural member runs its lambdas in the node's evaluations. Such a
+        // member leaves the step's phase open, so a probe meets one only in a branch or a token's continuation.
+        | Runs slots, _ -> w.RunSlots(ctx, (if scope.Probe then { ctx with Certainty = May } else ctx), at, slots, args)
+        | BindsToken index, _ ->
+            args
+            |> List.iteri (fun i a ->
+                if i <> index then
+                    match strip a with
+                    // The token's value, written on the builder value: memo.previous, memo.previousOr seed.
+                    | Call(Some _, m, _, _, xs) when ApiModel.roleOf model m = Some(InCe NoNodeEffect) ->
+                        for x in xs do
+                            w.Escape(ctx, at, w.Walk(ctx, x))
+                    | _ -> w.Escape(ctx, at, w.Walk(ctx, a)))
+
+            match List.tryItem index args with
+            | Some k ->
+                // With an ambient graph, a probe does not run a memo token's continuation.
+                let slot = if scope.Probe then Slot.MayRunNow else Slot.RunsNow
+                w.Slot(ctx, at, false, slot, k, (Refs [], { untainted ctx with Fresh = true }))
+            | None -> Refs []
+        | BindsSource, [ source; continuation ] ->
+            let flow = w.Walk(ctx, source)
+
+            if scope.Probe then
+                // The probe stops at the first reactive bind, whose source it builds and does not read.
+                Refs []
+            else
+                // An and! carrier holds each of its sources, and reading it reads every one.
+                let rec read (f: Flow) =
+                    match f with
+                    | Tup items -> List.iter read items
+                    | f -> readByNode source (w.RefsOf(ctx, f) |> List.distinct)
+
+                read flow
+
+                // After the read, tracking closes, and row resumes its reads where the reader was called.
+                let after, inner =
+                    match scope.Node with
+                    | Some n -> Untracked :: Tracked(n, false) :: scope.Outer, scope
+                    | None ->
+                        let frames = defaultArg scope.Resume ctx.Frames
+                        Untracked :: frames, { scope with Resume = Some frames }
+
+                match w.Walk(ctx, continuation) with
+                | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
+                    // Its parameter is the value read, which the walk does not follow.
+                    let _, body = (lambdaParts lambda).Value
+
+                    w.Walk(
+                        { Frames = after
+                          Certainty = May
+                          Block = site body.Range
+                          Env = env.SetItem(scope.Builder, LCe inner) },
+                        body
+                    )
+                | other ->
+                    callsOpaque ()
+                    w.Escape(ctx, at, other)
+                    Refs []
+        | Merges, _ -> Tup [ for a in args -> w.Walk(ctx, a) ]
+        | ReturnsMemo, [ m ] ->
+            let refs = w.RefsOf(ctx, w.Walk(ctx, m)) |> List.distinct
+
+            if scope.Probe then
+                scope.State.Tails <- refs @ scope.State.Tails
+            else
+                readByNode m refs
+
+            Refs []
+        | Configures, [ header; body ] ->
+            w.Escape(ctx, at, w.Walk(ctx, header))
+            w.Slot(ctx, at, false, Slot.RunsNow, body)
+        | SetsComparer, _ ->
+            scope.State.Custom <- true
+
+            for a in args do
+                w.Escape(ctx, at, w.Walk(ctx, a))
+
+            Refs []
+        | Fallback index, _ ->
+            others index
+
+            match List.tryItem index args, scope.Node with
+            // The node runs it, on some runs: Tracked(node, false), outside the CE's own frames.
+            | Some a, Some n ->
+                w.Escape(ctx, at, w.Slot({ ctx with Frames = scope.Outer }, n, true, Slot.TrackedMay, a))
+            | Some a, None -> w.Escape(ctx, at, w.Walk(ctx, a))
+            | None, _ -> ()
+
+            Refs []
+        | _ -> w.OpaqueCall(ctx, at, None, args)
 
     /// Runs a lambda argument of a Ranvier call in its slot's frames, and gives its result. The lambda's parameter
     /// holds given when there is one; otherwise it is a value the walk does not follow.

@@ -24,6 +24,18 @@ type Slot =
     /// Runs later, outside the call.
     | Deferred
 
+/// What a node builder's CE makes (spec §6.3.1).
+[<RequireQualifiedAccess>]
+type Ce =
+    /// A node of this kind, created at Run, whose body runs inside it in this slot: Tracked (memo, effect), TrackedMay
+    /// (editable, draft, boundary, as their create functions' slots are) or Untracked (asyncMemo, stream, of which only
+    /// the let! reads are tracked).
+    | Node of NodeKind * Slot
+    /// signal: its body runs once, now, in the caller's frames, and gives the signal's initial value.
+    | Signal
+    /// row: no node. The CE's value is its Delay lambda, a reader that runs wherever it is called.
+    | Reader
+
 /// What a call to a Ranvier member does to the graph.
 type Role =
     | Creates of NodeKind * lambdaSlots: (int * Slot) list * customComparer: bool
@@ -39,11 +51,39 @@ type Role =
     /// A builder member that runs its lambda arguments before it returns, each in its slot (Combine, While, For,
     /// TryWith, TryFinally, Using). Its value is what they return; its other arguments escape, as a Scope's do.
     | Runs of lambdaSlots: (int * Slot) list
-    /// A bind on a token that reads nothing (root.owner). The continuation at that index runs now, in the caller's
-    /// frames, and its parameter, the token's value, is not a node.
+    /// A bind on a token that reads nothing (root.owner; in a node CE previous, previousOr and cancellationToken). The
+    /// continuation at that index runs now, in the caller's frames (in a node CE, where the bind runs), and its
+    /// parameter, the token's value, is not a node.
     | BindsToken of continuation: int
-    /// getOwner, tryGetOwner, a CE builder value, a builder's Zero, root.owner.
+    /// getOwner, tryGetOwner, a CE builder value, a builder's Zero and Yield, root.owner, a token's value
+    /// (memo.previous), and the custom operations that change no read (owning, policy, node).
     | NoNodeEffect
+    /// A node builder's Run (spec §6.3.1). Over its Delay lambda it is the CE. Bound: the extension Run, whose top
+    /// step is a reactive bind, and whose prefix runs once at Run in the caller's frames too.
+    | RunsCe of Ce * bound: bool
+    /// A node builder's member. It has this role only when called on the builder of a CE whose Run(Delay ...) the walk
+    /// recognised; anywhere else it is Opaque.
+    | InCe of Role
+    /// In a node CE: Bind or BindReturn on a node, an and! carrier or a wrapper. The CE's node reads the source,
+    /// argument 0, and the continuation, argument 1, runs after the read, untracked, on the value read.
+    | BindsSource
+    /// In a node CE: MergeSources, the carrier of an and!, whose value is both its arguments'.
+    | Merges
+    /// In memo: return! m, a read of m by the CE's node. When it ends the probe of a bound Run, Run's value is m.
+    | ReturnsMemo
+    /// In a node CE: For over a header, which is not a loop. Argument 0 is the header, the custom operations, and
+    /// argument 1 is the CE's body.
+    | Configures
+    /// In a node CE: the comparer and option custom operations.
+    | SetsComparer
+    /// In boundary: pending and failed, whose lambda at that index the node runs, tracked, on some runs.
+    | Fallback of lambda: int
+    /// debounced, throttled and their kin: a timer stands between the source and the readers of the node they make.
+    /// Opaque, and so is any CE that uses one.
+    | TimerGated
+    /// withComparer and tryRead: the value is the argument's at that index. Comparer: withComparer, which gives the CE
+    /// that binds it a custom key comparer; outside a node CE it is Opaque.
+    | Wraps of source: int * comparer: bool
     /// A Ranvier member this release does not model.
     | Opaque
 
@@ -86,14 +126,13 @@ module ApiModel =
         let tracked0 = [ 0, Slot.Tracked ]
         let tracked1 = [ 1, Slot.Tracked ]
 
+        // The accessors each node type has; only Signal and Editable have a setter.
         let accessors =
             [ for t in nodeTypes do
                   yield t + ".get_Value", ReadsTracked
                   yield t + ".get_TryValue", ReadsTracked
-                  yield t + ".TryValue", ReadsTracked
-                  yield t + ".get_Peek", ReadsUntracked
-                  yield t + ".Peek", ReadsUntracked
-                  yield t + ".set_Value", WritesValue ]
+                  yield t + ".get_Peek", ReadsUntracked ]
+            @ [ for t in [ "Ranvier.Signal`1"; "Ranvier.Editable`1" ] -> t + ".set_Value", WritesValue ]
 
         // The fourteen Ranvier.CE builder values; dispatch takes the graph. What a CE does is in its builder's members.
         let builderValues =
@@ -105,7 +144,7 @@ module ApiModel =
         // A scope builder's members, keyed by overload. A CE is Run(Delay(fun () -> body)): Run is the scope, over the
         // lambda Delay passes through. unitStep is the type of Combine's first part; delayed is the type of a delayed
         // body, which Run, TryWith and TryFinally take: a lambda, or the GraphDelayed and OwnerDelayed of g { } and
-        // o { }. The node builders (memo, effect, ...) and dispatch are not listed: their members are Opaque.
+        // o { }. dispatch is not listed: its members are Opaque. The node builders (memo, effect, ...) follow.
         let scopeBuilder (entity: string) (unitStep: string) (delayed: string) (run: Slot) (own: (string * Role) list) =
             let shared =
                 [ "Zero()", NoNodeEffect
@@ -139,6 +178,185 @@ module ApiModel =
                   "BindReturn(Ranvier.Internal.RootOwnerToken)", BindsToken 1 ]
             @ scopeBuilder "GraphCeExtensions.Graph" unitStep "Ranvier.Internal.GraphDelayed`1" Slot.RunsNow returns
             @ scopeBuilder "GraphCeExtensions.Owner" unitStep "Ranvier.Internal.OwnerDelayed`1" Slot.RunsNow returns
+
+        // A node builder's members, keyed by overload (spec §6.3.1). Each but Run is InCe: it has its role only inside
+        // a CE whose Run the walk recognises. The structural members run their lambdas as a scope builder's do; step
+        // is the type of Combine's first part. A member not listed here (the timing operations debounce, throttle,
+        // throttleFirst, throttleLast and clock among them) makes its CE Opaque. bound lists the members the builder
+        // adds in BuilderExtensions, the bound path's; extended: it has those members and the bound Run.
+        let nodeBuilder (name: string) (step: string) (ce: Ce) (own: (string * Role) list) (extended: bool) bound =
+            let structural =
+                [ $"Combine({step})", Runs [ 1, Slot.RunsNow ]
+                  "While(fun)", Runs [ 0, Slot.LoopGuard; 1, Slot.Loop ]
+                  "TryWith(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.MayRunNow ]
+                  "TryFinally(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.RunsNow ]
+                  "Using('T)", Runs [ 1, Slot.RunsNow ]
+                  "For(System.Collections.Generic.IEnumerable`1)", Runs [ 1, Slot.Loop ] ]
+
+            let intrinsic = ("Delay(fun)", PassesThrough 0) :: ("Zero()", NoNodeEffect) :: structural @ own
+
+            [ yield "Ranvier.CE." + name + ".Run(fun)", RunsCe(ce, false)
+              for m, role in intrinsic -> "Ranvier.CE." + name + "." + m, InCe role
+              if extended then
+                  yield "Ranvier.CE.BuilderExtensions." + name + ".Run(fun)", RunsCe(ce, true)
+
+                  for m, role in structural @ bound -> "Ranvier.CE.BuilderExtensions." + name + "." + m, InCe role ]
+
+        let overloads (m: string) (firsts: string list) (role: Role) = [ for t in firsts -> $"{m}({t})", role ]
+        let reactive = [ "Ranvier.IReactive`1" ]
+        let merges = overloads "MergeSources" [ "Ranvier.Signal`1"; "Ranvier.Memo`1"; "Ranvier.IReactive`1" ] Merges
+        // A token's value, memo.previous, is written on the builder value, not on the CE's builder: the token bind
+        // walks it.
+        let tokens (getters: string list) (types: string list) =
+            [ for g in getters -> g, NoNodeEffect ]
+            @ overloads "Bind" types (BindsToken 1)
+            @ overloads "BindReturn" types (BindsToken 1)
+
+        let task = [ "System.Threading.Tasks.Task`1"; "System.Threading.Tasks.ValueTask`1" ]
+        let plainTask = [ "System.Threading.Tasks.Task"; "System.Threading.Tasks.ValueTask" ]
+        // An asyncMemo task bind's continuation may run after the await.
+        let taskBinds (types: string list) =
+            overloads "Bind" types (Runs [ 1, Slot.Deferred ])
+            @ overloads "BindReturn" types (Runs [ 1, Slot.Deferred ])
+            @ overloads "ReturnFrom" types (PassesThrough 0)
+
+        // editable and draft: the same members, each on token types of its own.
+        let editableLike (name: string) (tokenTypes: string list) =
+            nodeBuilder
+                name
+                "Ranvier.Internal.EditableStep`3"
+                (Ce.Node(Editable, Slot.TrackedMay))
+                ([ "Return('T)", PassesThrough 0 ]
+                 @ tokens [ "get_previous()"; "previousOr('T)" ] tokenTypes
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource
+                 @ overloads "BindReturn" reactive BindsSource)
+                true
+                []
+
+        let nodeBuilders =
+            nodeBuilder
+                "MemoBuilder"
+                "Ranvier.Internal.MemoStep`4"
+                (Ce.Node(Memo, Slot.Tracked))
+                ([ "Yield()", NoNodeEffect
+                   "Return('T)", PassesThrough 0
+                   "ReturnFrom(Ranvier.Memo`1)", ReturnsMemo
+                   "For(Ranvier.Internal.MemoHeader`3)", Configures
+                   "Owning(Ranvier.Internal.MemoHeader`3)", NoNodeEffect
+                   "Comparer(Ranvier.Internal.MemoHeader`3)", SetsComparer
+                   "Option(Ranvier.Internal.MemoHeader`3)", SetsComparer ]
+                 @ tokens
+                     [ "get_previous()"; "previousOr('T)" ]
+                     [ "Ranvier.Internal.MemoPreviousToken"; "Ranvier.Internal.MemoPreviousOrToken`1" ]
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource
+                 @ overloads
+                     "BindReturn"
+                     [ "Ranvier.Signal`1"
+                       "Ranvier.Memo`1"
+                       "Ranvier.Internal.MergedSignals`2"
+                       "Ranvier.Internal.MergedMemos`2"
+                       "Ranvier.Internal.MergedReactive`2"
+                       "Ranvier.IReactive`1" ]
+                     BindsSource)
+                true
+                (overloads "Bind" reactive BindsSource)
+            @ nodeBuilder
+                "EffectBuilder"
+                "Ranvier.Internal.EffectStep`2"
+                (Ce.Node(Effect, Slot.Tracked))
+                ([ "Yield()", NoNodeEffect
+                   "For(Ranvier.Internal.EffectHeader`2)", Configures
+                   "Node(Ranvier.Internal.EffectHeader`2)", NoNodeEffect ]
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource)
+                true
+                (overloads "Bind" reactive BindsSource)
+            @ editableLike
+                "EditableBuilder"
+                [ "Ranvier.Internal.EditablePreviousToken"; "Ranvier.Internal.EditablePreviousOrToken`1" ]
+            @ editableLike
+                "DraftBuilder"
+                [ "Ranvier.Internal.DraftPreviousToken"; "Ranvier.Internal.DraftPreviousOrToken`1" ]
+            @ nodeBuilder
+                "BoundaryBuilder"
+                "Ranvier.Internal.BoundaryStep`2"
+                (Ce.Node(Boundary, Slot.TrackedMay))
+                ([ "Yield()", NoNodeEffect
+                   "Return('T)", PassesThrough 0
+                   "For(Ranvier.Internal.BoundaryHeader`3)", Configures
+                   "Comparer(Ranvier.Internal.BoundaryHeader`3)", SetsComparer
+                   "Pending(Ranvier.Internal.BoundaryHeader`3)", Fallback 1
+                   "Failed(Ranvier.Internal.BoundaryHeader`3)", Fallback 1 ]
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource
+                 @ overloads "BindReturn" reactive BindsSource)
+                true
+                []
+            @ nodeBuilder
+                "RowBuilder"
+                "Ranvier.Internal.RowStep`2"
+                Ce.Reader
+                (let sources = [ "Ranvier.IReactive`1"; "fun"; "Ranvier.Internal.RowInput`1" ]
+
+                 [ "Return('T)", PassesThrough 0 ]
+                 @ overloads "Bind" sources BindsSource
+                 @ overloads "BindReturn" sources BindsSource
+                 @ overloads "MergeSources" sources Merges)
+                true
+                []
+            @ nodeBuilder
+                "AsyncMemoBuilder"
+                "Ranvier.Internal.AsyncStep`3"
+                (Ce.Node(AsyncValue, Slot.Untracked))
+                ([ "Yield()", NoNodeEffect
+                   "Return('T)", PassesThrough 0
+                   "For(Ranvier.Internal.AsyncHeader`3)", Configures
+                   "Owning(Ranvier.Internal.AsyncHeader`3)", NoNodeEffect
+                   "Policy(Ranvier.Internal.AsyncHeader`3)", NoNodeEffect ]
+                 @ tokens
+                     [ "get_previous()"; "get_cancellationToken()" ]
+                     [ "Ranvier.Internal.AsyncPreviousToken"; "Ranvier.Internal.AsyncCancellationToken" ]
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource
+                 @ overloads "BindReturn" reactive BindsSource
+                 @ taskBinds task)
+                true
+                (overloads "Bind" reactive BindsSource @ taskBinds plainTask)
+            @ nodeBuilder
+                "StreamBuilder"
+                "Ranvier.Internal.StreamStep`3"
+                (Ce.Node(AsyncValue, Slot.Untracked))
+                ([ "Yield()", NoNodeEffect
+                   "Return(Ranvier.StreamSource`1)", PassesThrough 0
+                   "ReturnFrom(Ranvier.StreamSource`1)", PassesThrough 0
+                   "For(Ranvier.Internal.StreamHeader`2)", Configures
+                   // fold's folder runs on the thread that delivers the stream's items.
+                   "Fold(Ranvier.Internal.StreamHeader`2)", Opaque ]
+                 @ tokens [ "get_cancellationToken()" ] [ "Ranvier.Internal.StreamCancellationToken" ]
+                 @ merges
+                 @ overloads "Bind" reactive BindsSource
+                 @ overloads "BindReturn" reactive BindsSource)
+                true
+                (overloads "Bind" reactive BindsSource)
+            @ nodeBuilder
+                "SignalBuilder"
+                unitStep
+                Ce.Signal
+                [ "Yield()", NoNodeEffect
+                  "Return('T)", PassesThrough 0
+                  "ReturnFrom('T)", PassesThrough 0
+                  "For(Ranvier.Internal.SignalHeader`1)", Configures
+                  "Comparer(Ranvier.Internal.SignalHeader`1)", SetsComparer ]
+                false
+                []
+
+        let wrappers =
+            [ "Ranvier.CE.Builders.withComparer", Wraps(1, true)
+              "Ranvier.CE.Builders.tryRead", Wraps(0, false) ]
+            @ [ for t in [ "debounced"; "throttled"; "throttledFirst"; "throttledLast" ] do
+                    for name in [ t; t + "With" ] -> "Ranvier.CE.Builders." + name, TimerGated ]
 
         creates [ "createSignal" ] Signal [] false
         @ creates [ "createSignalWithComparer" ] Signal [] true
@@ -194,6 +412,8 @@ module ApiModel =
         @ accessors
         @ builderValues
         @ scopeBuilders
+        @ nodeBuilders
+        @ wrappers
 
     /// The roles of Ranvier core.
     let core: ApiModel =

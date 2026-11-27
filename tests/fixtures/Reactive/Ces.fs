@@ -65,3 +65,96 @@ let private ownerE =
     createEffect (fun () -> root { let! o = root.owner in return ownerOf o + c.Value } |> ignore) // @ownerE
 
 let private graphE = createEffect (fun () -> Graph.Current { return c.Value } |> ignore) // @graphE
+
+// Task 3c: the node CEs. A case whose test reads a signal's readers or flags has a signal of its own.
+let private pre = createSignal 0 // @cePre
+let private nb = createSignal 0 // @ceNb
+let private ew = createSignal 0 // @ceEw
+let private deb = createSignal 0 // @ceDeb
+let private sg = createSignal 0 // @ceSg
+let private rr = createSignal 0 // @ceRr
+let private pend = createSignal 0 // @cePend
+let private q = createSignal 0 // @ceQ
+
+let private coldMemo = memo { return a.Value + 1 } // @coldMemo
+let private boundMemo = memo { let! x = a in return x + b.Value } // @boundMemo
+let private twoBinds = memo { let! x = a in let! y = b in return x + y } // @twoBinds
+
+let private prefixE =
+    createEffect (fun () -> // @prefixE
+        memo { let p = pre.Value in let! x = a in return x + p } |> ignore) // @prefixMemo
+
+// Combine leaves the step's phase open, so Run is the cold one although a let! follows the for loop.
+let private comboE =
+    createEffect (fun () -> // @comboE
+        memo { // @comboMemo
+            for _ in items do
+                ()
+
+            let p = q.Value
+            let! x = a
+            return x + p
+        }
+        |> ignore)
+
+let private nestedMemo =
+    memo { // @nestedMemo
+        let! x = a
+
+        if x > 0 then
+            let! y = nb
+            return x + y
+        else
+            return 0
+    }
+
+let private andMemo =
+    memo { // @andMemo
+        let! x = a
+        and! y = b
+        return x + y
+    }
+
+let private prevMemo = memo { let! p = memo.previousOr 0 in let! x = a in return x + p } // @prevMemo
+let private effectWrite = effect { let! x = a in ew.Value <- x } // @effectWrite
+let private asyncMemoA = asyncMemo { return a.Value } // @asyncMemo
+
+let private debounceE =
+    createEffect (fun () -> // @debounceE
+        memo { // @debounceMemo
+            debounce (System.TimeSpan.FromMilliseconds 10.0)
+            let! x = a
+            return x + deb.Value
+        }
+        |> ignore)
+
+let private comparedMemo = memo { let! x = withComparer HashIdentity.Structural a in return x } // @comparedMemo
+
+let private signalE =
+    createEffect (fun () -> // @signalE
+        signal { return sg.Value } |> ignore) // @signalCe
+
+let private rowKept = System.GC.KeepAlive(row { let! x = rr in return x }) // @rowKept
+
+// One CE of each other node builder, for the kind each makes.
+let private editableCe = editable { return a.Value } // @editableCe
+let private draftCe = draft { let! x = a in return x } // @draftCe
+
+let private boundaryCe =
+    boundary { // @boundaryCe
+        pending (fun _ -> pend.Value)
+        let! x = a
+        return x
+    }
+
+let private tailMemo = memo { return! coldMemo } // @tailMemo
+
+let private streamCe = stream { let! x = a in return Unchecked.defaultof<StreamSource<int>> } // @streamCe
+
+// Builder members called by hand, outside a CE's Run(Delay ...).
+let private handRun = memo.Run(memo.Delay(fun () -> memo.Return(a.Value + 2))) // @handRun
+
+// A timer-gated source, and a key comparer made outside the CE that binds it.
+let private debouncedMemo = memo { let! x = debounced (System.TimeSpan.FromMilliseconds 10.0) a in return x } // @debSrc
+let private outsideComparer = withComparer HashIdentity.Structural a
+let private outsideMemo = memo { let! x = outsideComparer in return x } // @outsideMemo

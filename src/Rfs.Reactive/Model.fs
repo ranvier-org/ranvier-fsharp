@@ -41,9 +41,10 @@ type NodeRef =
 
 /// The code an event runs inside, innermost first.
 type Frame =
-    /// A tracked slot of the create call at that site.
+    /// A tracked slot of the create call at that site, or the body of the node CE that creates its node there.
     | Tracked of computation: Site * runsEveryTime: bool
-    /// untrack and untracked { }, Peek scope, createEffectOn act, onCleanup and cleanup { } bodies.
+    /// untrack and untracked { }, Peek scope, createEffectOn act, onCleanup and cleanup { } bodies, a node CE's code
+    /// after a reactive bind, and the bodies of asyncMemo and stream.
     | Untracked
     /// batch (fun () -> ...).
     | Batched
