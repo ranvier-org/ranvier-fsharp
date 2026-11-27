@@ -1310,8 +1310,8 @@ type private Walker(model: ApiModel, file: string) =
         | _ -> None
 
     /// A node builder's Run (spec §6.3.1). The CE is Run(Delay(fun () -> body)) on one builder variable. Another
-    /// shape, a delayed type that carries a timer, or a body that calls a member of the builder the model does not list
-    /// or makes a timer-gated node, is Opaque.
+    /// shape, a delayed type that carries a timer or that the model does not classify, or a body that calls a member of
+    /// the builder the model does not list or makes a timer-gated node, is Opaque.
     member w.RunCe
         (ctx: Ctx, e: FSharpExpr, at: Site, obj: FSharpExpr option, args: FSharpExpr list, ce: Ce, bound: bool)
         : Flow =
@@ -1335,21 +1335,24 @@ type private Walker(model: ApiModel, file: string) =
 
             mentionsOr true isTimedHeader false lambda.Type
 
-        match shape with
-        | Some(b, lambda, body) when not (timed lambda || ceOpaque b body) ->
-            // The header, For over the custom operations, is the delayed body's top step. Run calls d () at Run, in the
-            // caller's frames, for a header with arguments (comparer, pending, failed, policy, fold), and only such a
-            // header has any: the header runs once, there, and the CE's body is the For's lambda.
-            let header, body =
-                match strip body with
-                | Call(Some o, m, _, _, [ h; rest ]) when
+        // The header, For over the custom operations, is the delayed body's top step. Where it runs is the Run
+        // overload's (ApiModel.headerRuns). AtRun: once, now, in the caller's frames, and the CE's body is the For's
+        // lambda. InNode: in the node's evaluations (and a bound Run's probe), as part of the body, where Configures
+        // walks it.
+        let parts =
+            match shape with
+            | Some(b, lambda, body) when not (timed lambda || ceOpaque b body) ->
+                match ApiModel.headerRuns lambda.Type, strip body with
+                | Some HeaderRuns.AtRun, Call(Some o, m, _, _, [ h; rest ]) when
                     onBuilder b o && ApiModel.roleOf model m = Some(InCe Configures)
                     ->
-                    match lambdaParts rest with
-                    | Some(_, inner) -> Some h, inner
-                    | None -> None, body
-                | _ -> None, body
+                    lambdaParts rest |> Option.map (fun (_, inner) -> b, lambda, Some h, inner)
+                | Some(HeaderRuns.InNode | HeaderRuns.Nowhere), _ -> Some(b, lambda, None, body)
+                | _ -> None
+            | _ -> None
 
+        match parts with
+        | Some(b, lambda, header, body) ->
             let state = CeState()
 
             let scope node probe =
@@ -1531,6 +1534,10 @@ type private Walker(model: ApiModel, file: string) =
                 readByNode m refs
 
             Refs []
+        // A header the node runs (HeaderRuns.InNode): it runs where the body does, as does the body after it.
+        | Configures, [ header; body ] ->
+            w.Escape(ctx, at, w.Walk(ctx, header))
+            w.Slot(ctx, at, false, Slot.RunsNow, body)
         | SetsComparer, _ ->
             scope.State.Custom <- true
 

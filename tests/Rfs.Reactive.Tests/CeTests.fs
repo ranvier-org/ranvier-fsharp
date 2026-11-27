@@ -391,6 +391,30 @@ let tests =
               Expect.isTrue (infoAt "ceAb").UnknownReaders "after the await, in whatever computation is current"
               Expect.contains (writeAt "awaitBindWrite").Contexts UnknownContext "the let!'s continuation, there too"
 
+          testCase "a lazy Run's header runs in the node, a statement before owning included"
+          <| fun () ->
+              Expect.contains (readersOf "ceHd1") (nodeAt "owningMemo", Must) "do ignore hd1.Value; owning"
+              Expect.isFalse (reads "ceHd1" "owningE") "Run does not run that header in the effect"
+
+          testCase "an effect's node header runs in the effect it makes"
+          <| fun () ->
+              Expect.contains (readersOf "ceHd2") (nodeAt "nodeEffect", Must) "do ignore hd2.Value; node"
+              Expect.isFalse (reads "ceHd2" "nodeE") "not in the effect around it"
+
+          testCase "a bound lazy Run's header runs in the probe, and may run again in the node"
+          <| fun () ->
+              Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderE", Must) "the probe, at Run, in the effect"
+              Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderMemo", May) "a dynamic memo's evaluations"
+
+          testCase "every type the header table names is a type of Ranvier 0.2.4"
+          <| fun () ->
+              // A misspelt name leaves its Run overloads unclassified, and their CEs fall silently to Opaque.
+              let entities = (ranvier ()).Contents.Entities |> Seq.collect entitiesOf
+              let types = set [ for e in entities -> defaultArg e.TryFullName "" ]
+
+              let missing = ApiModel.headerTypes |> List.filter (fun t -> not (types.Contains t))
+              Expect.isEmpty missing $"these header table types are not in the fixture's Ranvier: %A{missing}"
+
           testCase "a node builder's members called by hand are opaque"
           <| fun () ->
               // memo.Run(memo.Delay ...) on the builder value is not the applied builder lambda a CE compiles to.

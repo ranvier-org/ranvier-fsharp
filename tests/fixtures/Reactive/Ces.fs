@@ -196,3 +196,37 @@ let private awaitBind =
         aw.Value <- x // @awaitBindWrite
         return x
     }
+
+// Fix round 2. A statement before the first custom operation is part of the header. A Run without arguments in its
+// header (owning, node) hands the node fun () -> (d ()).Body(): the node runs the header on each evaluation.
+let private hd1 = createSignal 0 // @ceHd1
+let private hd2 = createSignal 0 // @ceHd2
+let private hd3 = createSignal 0 // @ceHd3
+
+let private owningE =
+    createEffect (fun () -> // @owningE
+        memo { // @owningMemo
+            do ignore hd1.Value
+            owning
+            return a.Value
+        }
+        |> ignore)
+
+let private nodeE =
+    createEffect (fun () -> // @nodeE
+        effect { // @nodeEffect
+            do ignore hd2.Value
+            node
+            ignore a.Value
+        }
+        |> ignore)
+
+let private boundHeaderE =
+    createEffect (fun () -> // @boundHeaderE
+        memo { // @boundHeaderMemo
+            do ignore hd3.Value
+            owning
+            let! x = a
+            return x
+        }
+        |> ignore)

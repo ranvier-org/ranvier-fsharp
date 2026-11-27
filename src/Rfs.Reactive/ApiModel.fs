@@ -36,6 +36,17 @@ type Ce =
     /// row: no node. The CE's value is its Delay lambda, a reader that runs wherever it is called.
     | Reader
 
+/// Where a node builder's Run runs the CE's header, For over the custom operations, with any statement written before
+/// the first of them.
+[<RequireQualifiedAccess>]
+type HeaderRuns =
+    /// The delayed type has no header.
+    | Nowhere
+    /// Run calls d () itself, once, in the caller's frames, and gives the node the body: let cfg = d ().
+    | AtRun
+    /// The node calls d (), header included, as its body: fun () -> (d ()).Body().
+    | InNode
+
 /// What a call to a Ranvier member does to the graph.
 type Role =
     | Creates of NodeKind * lambdaSlots: (int * Slot) list * customComparer: bool
@@ -71,9 +82,9 @@ type Role =
     | Merges
     /// In memo: return! m, a read of m by the CE's node. When it ends the probe of a bound Run, Run's value is m.
     | ReturnsMemo
-    /// In a node CE: For over a header, which is not a loop. Argument 0 is the header, the custom operations, and
-    /// argument 1 is the CE's body. Only as the top step of the CE's Delay lambda, where the walk takes it apart; as
-    /// any other step it is Opaque.
+    /// In a node CE: For over a header, which is not a loop. Argument 0 is the header: the custom operations, with any
+    /// statement written before them. Argument 1 is the CE's body. Where the header runs is up to the Run overload
+    /// (HeaderRuns).
     | Configures
     /// In a node CE: the comparer and option custom operations.
     | SetsComparer
@@ -461,6 +472,63 @@ module ApiModel =
                 "?"
 
         key + "(" + first + ")"
+
+    /// Where each node-builder Run overload runs its header, by its delayed type unit -> result: result's type, and
+    /// for a header type the header state at one of its type arguments (Builders.fs:3901-6401). A timed delayed type
+    /// (timedHeader) is not classified: its CE is Opaque.
+    let private headers: (string * (int * string) option * HeaderRuns) list =
+        let internal' n = "Ranvier.Internal." + n
+
+        [ for step in
+              [ "MemoStep`4"; "MemoTail`3"; "EffectStep`2"; "EditableStep`3"; "RowStep`2"; "AsyncStep`3"; "StreamStep`3"
+                "SignalResult`1" ] do
+              yield internal' step, None, HeaderRuns.Nowhere
+
+          for memo in [ "ConfiguredMemo`7"; "ConfiguredMemoTail`6" ] do
+              yield internal' memo, Some(1, internal' "WithCmp`1"), HeaderRuns.AtRun
+              yield internal' memo, Some(1, internal' "NoCmp"), HeaderRuns.InNode
+
+          yield internal' "ConfiguredEffect`4", None, HeaderRuns.InNode
+          yield internal' "ConfiguredBoundary`5", None, HeaderRuns.AtRun
+          yield internal' "ConfiguredAsync`6", Some(1, internal' "ExplicitPolicy"), HeaderRuns.AtRun
+          yield internal' "ConfiguredAsync`6", Some(1, internal' "DefaultPolicy"), HeaderRuns.InNode
+          yield internal' "ConfiguredStream`5", Some(0, internal' "FoldMode`2"), HeaderRuns.AtRun
+          yield internal' "ConfiguredStream`5", Some(0, internal' "LatestMode"), HeaderRuns.InNode
+          yield internal' "ConfiguredSignal`2", Some(0, internal' "WithCmp`1"), HeaderRuns.AtRun ]
+
+    /// Every type the header table names: each must be a type of Ranvier.
+    let headerTypes: string list =
+        [ for result, at, _ in headers do
+              yield result
+
+              match at with
+              | Some(_, state) -> yield state
+              | None -> () ]
+        |> List.distinct
+
+    /// Where a node builder's Run whose delayed type this is runs the CE's header. None: a delayed type the model
+    /// does not classify, which makes the CE Opaque.
+    let headerRuns (delayed: FSharpType) : HeaderRuns option =
+        let rec strip (t: FSharpType) =
+            if t.IsAbbreviation then strip t.AbbreviatedType else t
+
+        try
+            match strip delayed with
+            | t when t.IsFunctionType && t.GenericArguments.Count = 2 ->
+                let result = strip t.GenericArguments[1]
+                let name = spell result
+                let args = [ for a in result.GenericArguments -> spell a ]
+
+                headers
+                |> List.tryPick (fun (r, at, runs) ->
+                    match at with
+                    | _ when r <> name -> None
+                    | None -> Some runs
+                    | Some(index, state) when List.tryItem index args = Some state -> Some runs
+                    | Some _ -> None)
+            | _ -> None
+        with _ ->
+            None
 
     /// None: not a Ranvier member. Some Opaque: a Ranvier member, or an overload of one, not in the table.
     let roleOf (model: ApiModel) (mfv: FSharpMemberOrFunctionOrValue) : Role option =
