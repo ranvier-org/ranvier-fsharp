@@ -738,6 +738,28 @@ let tests =
               do! idle reactive
           }
 
+          testTask "a job that ends after the option is off publishes no hazards" {
+              let walks = new Threading.ManualResetEventSlim(false)
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ hazards ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s hazards).IsEmpty)
+              // The next job parks in its walk; the option goes off, and the job is let go as it does
+              reactive.HoldWalks walks
+              do! s.Lsp.DidChange(hazards, 1, append s hazards "\n// an edit\n")
+              do! eventually "the edit published" (fun () -> hasVersion s hazards 1)
+              let turnedOff = Task.Run(fun () -> off s.Server)
+              walks.Set()
+              do! turnedOff
+              do! s.Server.Publisher.Flushed()
+              do! s.Server.Host.Read(fun () -> ())
+              do! s.Server.Publisher.Flushed()
+
+              let _, _, list = publishesOf s hazards |> Array.last
+              Expect.isFalse (list |> List.exists (fun d -> d.Source = "Ranvier")) "no Ranvier diagnostic after the off"
+          }
+
           testTask "unknown verdicts publish nothing" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s

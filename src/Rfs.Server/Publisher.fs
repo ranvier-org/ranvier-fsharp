@@ -727,7 +727,9 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
 
                         let fresh = r.Epoch <> sent
                         sent <- r.Epoch
-                        let hazards = ranvier.Value |> Map.tryFind (rowKey r.Path) |> Option.defaultValue []
+                        let hazards =
+                            let all = ranvier.Value
+                            if all.IsEmpty then [] else all |> Map.tryFind (rowKey r.Path) |> Option.defaultValue []
                         send r.Path r.Uri (Some r.LspVersion) ((union r.Path found) @ extraAnalyzers @ hazards) fresh true
 
                         if fresh then
@@ -1098,13 +1100,17 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
     /// Replaces the Ranvier hazard diagnostics of the open documents with `byPath` (paths compared without case): a
     /// path it does not name has none. Posts to the graph thread, and writes the signal only when the set differs, so
     /// a row whose list is unchanged is not sent again.
-    member internal _.SetRanvierDiagnostics(byPath: IReadOnlyDictionary<string, Rfs.Lsp.Diagnostic list>) : unit =
-        let next =
-            Map.ofSeq [ for KeyValue(p, l) in byPath do if not l.IsEmpty then rowKey p, l ]
+    member internal this.SetRanvierDiagnostics(byPath: IReadOnlyDictionary<string, Rfs.Lsp.Diagnostic list>) : unit =
+        post (fun () -> this.SetRanvierDiagnosticsNow byPath)
 
-        post (fun () ->
-            if not (isNull (box ranvier)) && ranvier.Value <> next then
-                ranvier.Value <- next)
+    /// Graph thread: as `SetRanvierDiagnostics`, without the post, so the caller's checks and the write are one step
+    member internal _.SetRanvierDiagnosticsNow(byPath: IReadOnlyDictionary<string, Rfs.Lsp.Diagnostic list>) : unit =
+        if not (isNull (box ranvier)) then
+            let next =
+                Map.ofSeq [ for KeyValue(p, l) in byPath do if not l.IsEmpty then rowKey p, l ]
+
+            if ranvier.Value <> next then
+                ranvier.Value <- next
 
     /// Withdraws every Ranvier hazard diagnostic
     member internal _.ClearRanvierDiagnostics() : unit =

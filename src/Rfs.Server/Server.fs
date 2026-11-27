@@ -175,18 +175,20 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                                  | true, l -> if List.contains d l then l else l @ [ d ]
                                  | _ -> [ d ])
 
-        publisher.SetRanvierDiagnostics merged
+        publisher.SetRanvierDiagnosticsNow merged
 
     /// Off the graph thread, after a project's graph is rebuilt: the consumers of it
-    let onGraph (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
+    let onGraph (owner: ReactiveService ref) (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
         // The hazards are read here, off the graph thread
         let hazards = RanvierDiagnostics.ofGraph built
 
         try
             host.Post(fun () ->
-                // The option may have turned off since: its withdrawal has been posted, and this must not undo it
-                if (Volatile.Read &reactive).IsSome then
-                    publishHazards graph hazards)
+                // The check and the write are one step on the graph thread, where the withdrawal also runs: once the
+                // service that built this graph is no longer the current one, nothing it built is published
+                match Volatile.Read &reactive with
+                | Some current when obj.ReferenceEquals(current, owner.Value) -> publishHazards graph hazards
+                | _ -> ())
 
             host.Post refreshLenses
         with :? ObjectDisposedException ->
@@ -196,7 +198,9 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let switchReactive (on: bool) =
         match Volatile.Read &reactive with
         | None when on && Volatile.Read &disposed = 0 ->
-            let service = new ReactiveService(host, workspace, documents, onGraph)
+            let owner = ref Unchecked.defaultof<ReactiveService>
+            let service = new ReactiveService(host, workspace, documents, onGraph owner)
+            owner.Value <- service
             Volatile.Write(&reactive, Some service)
 
             try
