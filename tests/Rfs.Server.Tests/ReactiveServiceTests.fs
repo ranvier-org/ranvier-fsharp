@@ -470,6 +470,32 @@ let tests =
               Expect.equal reactive.FragmentCount fragments "the same fragments"
           }
 
+          testTask "a change to the module header extracts the file's units again" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let reactive = serviceOf s
+              let graph = graphOf s
+
+              let shared () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      let line = 1 + markerLine s calls "@shared"
+                      g.Nodes |> Seq.find (fun kv -> Path.GetFileName kv.Key.File = "Calls.fs" && kv.Key.Line = line)
+                  | ValueNone -> failtest "the project has a graph"
+
+              Expect.isTrue (shared ()).Value.Escapes "a public module value escapes"
+
+              // Only the header changes: no declaration's text does
+              do! s.Lsp.DidChange(calls, 1, replace s calls "module Calls" "module internal Calls")
+              do! eventually "the edit published" (fun () -> hasVersion s calls 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              Expect.isFalse (shared ()).Value.Escapes "in an internal module it stays in the assembly"
+          }
+
           testTask "the hook's results of an older result of the same text are not read" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s

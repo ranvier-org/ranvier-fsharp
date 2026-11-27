@@ -248,8 +248,9 @@ module private ReactivePlan =
             text.Substring(start, stop - start)
 
     /// SHA-256 hex of the fingerprints of the signatures the result was set up from, in order, then of the file's own
-    /// declarations, by key
-    let private envStamp (view: FileView) : string =
+    /// declarations, by key, then of the file's header: the text before its first declaration (its module or namespace
+    /// line, the attributes on it), which no unit's text holds, with blank lines and the space around lines left out
+    let private envStamp (view: FileView) (header: string) : string =
         use hash = IncrementalHash.CreateHash HashAlgorithmName.SHA256
 
         let add (s: string) =
@@ -263,6 +264,13 @@ module private ReactivePlan =
 
         for KeyValue(_, fingerprint) in view.Result.Fingerprints |> Seq.sortBy (fun kv -> kv.Key) do
             add fingerprint
+
+        hash.AppendData [| 2uy |]
+
+        for line in header.Split '\n' do
+            match line.Trim() with
+            | "" -> ()
+            | text -> add text
 
         Convert.ToHexString(hash.GetHashAndReset())
 
@@ -293,7 +301,9 @@ module private ReactivePlan =
             Planned
                 { Identity = view.Identity
                   Mark = mark
-                  Stamp = envStamp view
+                  Stamp =
+                    let headerEnd = if spans.Length > 0 then fst spans[0] - 1 else starts.Length
+                    envStamp view (slice view.Text starts 1 headerEnd)
                   Units = units
                   Friends = namesFriends view.Text
                   Uses =
