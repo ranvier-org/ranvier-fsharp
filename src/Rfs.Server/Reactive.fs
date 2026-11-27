@@ -388,8 +388,8 @@ type private Attachment =
 /// settles at a new result and on each analysed graph's <c>Checked</c> events; by its whole-check hook; and by
 /// <c>QueueAll</c> and <c>Loaded</c>, which offer a file they find unsettled once it settles. An offer names the result
 /// it is for (<c>FileView.Identity</c>). A project's graph is Complete only while every implementation file has an
-/// entry. The queue holds one
-/// job per file, and jobs run one at a time on the pool. A newer result cancels the running job of its file; an offer of
+/// entry. The queue holds one job per file. Once no file has been offered for 500 ms the jobs run one at a time on the
+/// pool, then the projects whose fragments changed are joined. A newer result cancels the running job of its file; an offer of
 /// the result that job reads, or that a job reads before it ends, is done by it. A job reads the file with
 /// <c>ProjectGraph.ReadFile</c> once to plan its units, once for the file's symbol uses before its first walk, then once
 /// per unit it cannot reuse, so a check of the file waits for one of those reads, never for two walks; every FCS read and
@@ -407,6 +407,8 @@ type private Attachment =
 type internal ReactiveService
     (host: GraphHost, workspace: Workspace, documents: Documents, onGraph: ProjectGraph -> ReactiveGraph -> unit) =
     let gate = obj ()
+    // How long no file has been offered before the queued jobs run, then the joins
+    let quietFor = TimeSpan.FromMilliseconds 500.
     let mutable disposed = false
     let lifetime = new CancellationTokenSource()
     let worker = ReactiveWorker()
@@ -423,10 +425,14 @@ type internal ReactiveService
     // A drain is on the pool: set by the offer that starts it, cleared by it once the queue is empty
     let mutable draining = false
     let mutable idle: TaskCompletionSource<unit> = null
+    // Released, under gate, by each offer made while a drain runs: one waiting for quiet waits again
+    let offered = new SemaphoreSlim(0)
     // The whole-check hook's results: the file, the FileResult they are of, and when each was stored. At most two.
     let slot = List<struct (FileKey * obj * FSharpCheckFileResults * int64)>()
     let mutable slotStored = 0L
     let mutable slotUses = 0
+    // How many graphs were built, for tests
+    let mutable joinsRun = 0
     // Graph thread writes, any thread reads: how often the settled-results effects ran, and the files they looked at
     let mutable watchRuns = 0
     let mutable watchVisits = 0
@@ -688,6 +694,7 @@ type internal ReactiveService
 
     let join (graph: ProjectGraph) (fragments: Fragment list) (friends: bool) =
         let built = worker.Run(fun () -> Join.buildWith friends fragments)
+        Interlocked.Increment &joinsRun |> ignore
 
         let stored =
             lock gate (fun () ->
@@ -706,11 +713,9 @@ type internal ReactiveService
                 if not (quietly ex) then
                     log "a consumer of the project graph failed" ex
 
-    /// Under gate: the next job, or null once the queue is empty, which ends the drain
+    /// Under gate: the next job, or null when the queue is empty
     let rec take () : RunningJob =
         if disposed || queue.Count = 0 then
-            draining <- false
-            quiet ()
             null
         else
             let key = queue.Dequeue()
@@ -721,9 +726,28 @@ type internal ReactiveService
             else
                 take ()
 
+    /// Under gate: ends the drain when no job is queued, so the next offer starts another
+    let stop () : bool =
+        if disposed || queue.Count = 0 then
+            draining <- false
+            quiet ()
+            true
+        else
+            false
+
+    /// Under gate, once the queue is empty: what toJoin gives for each project with fragments stored since its join
+    let joins () : (ProjectGraph * struct (Fragment list * bool)) list =
+        if queue.Count > 0 then
+            []
+        else
+            [ for graph in List.ofSeq unjoined do
+                  match toJoin graph with
+                  | ValueSome fragments -> yield graph, fragments
+                  | ValueNone -> () ]
+
     /// Under gate: the job ended. Its file is queued again when `again`; an offer queued since of the result it read is
-    /// done. What toJoin gives for the project.
-    let finish (current: RunningJob) (again: bool) : struct (Fragment list * bool) voption =
+    /// done.
+    let finish (current: RunningJob) (again: bool) : unit =
         let key = current.Key
         running <- null
 
@@ -738,37 +762,52 @@ type internal ReactiveService
 
             dropRead key current.Reading
 
-        toJoin key.Graph
-
-    /// Runs the queued jobs one at a time until the queue is empty
+    /// Once no file has been offered for quietFor, runs the queued jobs one at a time until the queue is empty, then
+    /// joins each project whose fragments changed: a run of edits is extracted and joined once, after it, and the
+    /// analysis's reads of a file never meet the requests that follow its edits
     let drain () : Task =
         task {
             try
-                let mutable current = lock gate take
+                let mutable stopped = false
 
-                while not (isNull current) do
-                    let! again =
-                        task {
-                            try
-                                return! job current
-                            with ex ->
-                                if not (quietly ex) then
-                                    log $"extracting %s{current.Key.Path} failed" ex
+                while not stopped do
+                    // Nothing runs while offers keep coming: until none has come for quietFor
+                    let mutable woken = true
 
-                                return false
-                        }
+                    while woken do
+                        lock gate (fun () ->
+                            while offered.Wait 0 do
+                                ())
 
-                    match lock gate (fun () -> finish current again) with
-                    | ValueSome(struct (fragments, friends)) ->
+                        let! w = offered.WaitAsync(quietFor, lifetime.Token)
+                        woken <- w
+
+                    let mutable current = lock gate take
+
+                    while not (isNull current) do
+                        let! again =
+                            task {
+                                try
+                                    return! job current
+                                with ex ->
+                                    if not (quietly ex) then
+                                        log $"extracting %s{current.Key.Path} failed" ex
+
+                                    return false
+                            }
+
+                        lock gate (fun () -> finish current again)
+                        current.Cancellation.Dispose()
+                        current <- lock gate take
+
+                    for graph, struct (fragments, friends) in lock gate joins do
                         try
-                            join current.Key.Graph fragments friends
+                            join graph fragments friends
                         with ex ->
                             if not (quietly ex) then
                                 log "joining the project graph failed" ex
-                    | ValueNone -> ()
 
-                    current.Cancellation.Dispose()
-                    current <- lock gate take
+                    stopped <- lock gate stop
             with ex ->
                 // The next offer starts a drain again
                 lock gate (fun () ->
@@ -776,7 +815,8 @@ type internal ReactiveService
                     draining <- false
                     quiet ())
 
-                log "the job queue stopped" ex
+                if not (quietly ex) then
+                    log "the job queue stopped" ex
         }
 
     /// Queues the file for `result` (FileView.Identity; null when the offer cannot name it). The running job of the file
@@ -799,6 +839,11 @@ type internal ReactiveService
                         enqueue key result
                         let start = not draining
                         draining <- true
+
+                        // Wakes a drain waiting to join: the job runs first
+                        if not start then
+                            offered.Release() |> ignore
+
                         let cancel = if same && not (isNull current.Reading) then current.Cancellation else null
                         struct (cancel, start))
 
@@ -963,8 +1008,8 @@ type internal ReactiveService
             | true, g -> ValueSome g
             | _ -> ValueNone)
 
-    /// Completes when no job is queued or running, once the posts and settle steps made before the call have offered
-    /// their files
+    /// Completes when no job is queued or running and no join waits, once the posts and settle steps made before the
+    /// call have offered their files
     member internal _.Idle() : Task =
         task {
             do! host.Read ignore
@@ -999,6 +1044,9 @@ type internal ReactiveService
 
     /// FileView.Identity of the result the running job reads, null when none runs or it has not planned. For tests.
     member internal _.RunningResult: obj = lock gate (fun () -> if isNull running then null else running.Reading)
+
+    /// How many project graphs were built. For tests.
+    member internal _.Joins: int = Volatile.Read &joinsRun
 
     /// How many times the settled-results effects ran, and how many files they looked at. For tests.
     member internal _.WatchRuns: int = Volatile.Read &watchRuns

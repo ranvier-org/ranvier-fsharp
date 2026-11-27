@@ -519,6 +519,25 @@ let tests =
               Expect.equal reactive.FragmentCount fragments "the same fragments"
           }
 
+          testTask "edits in a burst are joined once, after it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ basics; calls ]
+              let joins = reactive.Joins
+
+              // Each edit's job ends long before the next edit's: well inside the join delay of each other
+              do! s.Lsp.DidChange(basics, 1, append s basics "\n// burst one\n")
+              do! eventually "the first edit published" (fun () -> hasVersion s basics 1)
+              do! s.Lsp.DidChange(calls, 1, append s calls "\n// burst two\n")
+              do! eventually "the second edit published" (fun () -> hasVersion s calls 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              Expect.equal (reactive.Joins - joins) 1 "one join for both edits"
+          }
+
           testTask "a change to the module header extracts the file's units again" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s
