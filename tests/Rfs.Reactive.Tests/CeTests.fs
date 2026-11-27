@@ -364,6 +364,33 @@ let tests =
           testCase "return! is a read of the memo by the CE's node"
           <| fun () -> Expect.contains (readersOf "coldMemo") (nodeAt "tailMemo", Must) "memo { return! coldMemo }"
 
+          testCase "a comparer's argument runs once, at Run, in the caller"
+          <| fun () ->
+              // Run calls d () for a header with arguments, so the memo never runs them.
+              Expect.contains (readersOf "ceStrict") (nodeAt "comparerE", Must) "Run evaluates the header in the effect"
+              Expect.isFalse (reads "ceStrict" "comparerMemo") "comparer (if strict.Value ...) is not the memo's read"
+
+          testCase "a Run whose delayed type carries a timer stays opaque"
+          <| fun () ->
+              let created = graph.Force().Nodes.Keys |> Seq.filter (onLine "timedMemo") |> List.ofSeq
+              Expect.isEmpty created "for () in timing do ..., a debounce header built on the builder value"
+
+              let types = (ranvier ()).Contents.Entities |> Seq.collect entitiesOf
+              let named = types |> Seq.exists (fun t -> t.TryFullName = Some ApiModel.timedHeader)
+              Expect.isTrue named $"{ApiModel.timedHeader} is a type of the fixture's Ranvier"
+
+          testCase "a write after an asyncMemo part that awaited may run outside the flight"
+          <| fun () ->
+              let write = writeAt "awaitWrite"
+              Expect.contains write.Contexts (InTracked(nodeAt "awaitMemo")) "when the task had already completed"
+              Expect.contains write.Contexts UnknownContext "in the await's continuation"
+
+          testCase "a let! after an asyncMemo part that awaited may be read outside the flight"
+          <| fun () ->
+              Expect.contains (readersOf "ceAb") (nodeAt "awaitBind", May) "let! x = ab, when the task had completed"
+              Expect.isTrue (infoAt "ceAb").UnknownReaders "after the await, in whatever computation is current"
+              Expect.contains (writeAt "awaitBindWrite").Contexts UnknownContext "the let!'s continuation, there too"
+
           testCase "a node builder's members called by hand are opaque"
           <| fun () ->
               // memo.Run(memo.Delay ...) on the builder value is not the applied builder lambda a CE compiles to.

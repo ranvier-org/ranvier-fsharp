@@ -1310,24 +1310,46 @@ type private Walker(model: ApiModel, file: string) =
         | _ -> None
 
     /// A node builder's Run (spec §6.3.1). The CE is Run(Delay(fun () -> body)) on one builder variable. Another
-    /// shape, or a body that calls a member of the builder the model does not list or makes a timer-gated node, is
-    /// Opaque.
+    /// shape, a delayed type that carries a timer, or a body that calls a member of the builder the model does not list
+    /// or makes a timer-gated node, is Opaque.
     member w.RunCe
         (ctx: Ctx, e: FSharpExpr, at: Site, obj: FSharpExpr option, args: FSharpExpr list, ce: Ce, bound: bool)
         : Flow =
-        let isDelay (m: FSharpMemberOrFunctionOrValue) =
-            ApiModel.roleOf model m = Some(InCe(PassesThrough 0))
+        let onBuilder (b: FSharpMemberOrFunctionOrValue) (x: FSharpExpr) =
+            match strip x with
+            | Value v -> v.Equals b
+            | _ -> false
 
         let shape =
             match Option.map strip obj, args with
-            | Some(Value b), [ Call(Some d, delay, _, _, [ lambda ]) ] when isDelay delay ->
-                match strip d, lambdaParts lambda with
-                | Value b', Some(_, body) when b.Equals b' -> Some(b, lambda, body)
-                | _ -> None
+            | Some(Value b), [ Call(Some d, delay, _, _, [ lambda ]) ] when
+                onBuilder b d && ApiModel.roleOf model delay = Some(InCe(PassesThrough 0))
+                ->
+                lambdaParts lambda |> Option.map (fun (_, body) -> b, lambda, body)
             | _ -> None
 
+        // However the header was built, a timing operation's state is in the delayed type Run takes.
+        let timed (lambda: FSharpExpr) =
+            let isTimedHeader (t: FSharpEntity) =
+                attempt true (fun () -> t.TryFullName = Some ApiModel.timedHeader)
+
+            mentionsOr true isTimedHeader false lambda.Type
+
         match shape with
-        | Some(b, lambda, body) when not (ceOpaque b body) ->
+        | Some(b, lambda, body) when not (timed lambda || ceOpaque b body) ->
+            // The header, For over the custom operations, is the delayed body's top step. Run calls d () at Run, in the
+            // caller's frames, for a header with arguments (comparer, pending, failed, policy, fold), and only such a
+            // header has any: the header runs once, there, and the CE's body is the For's lambda.
+            let header, body =
+                match strip body with
+                | Call(Some o, m, _, _, [ h; rest ]) when
+                    onBuilder b o && ApiModel.roleOf model m = Some(InCe Configures)
+                    ->
+                    match lambdaParts rest with
+                    | Some(_, inner) -> Some h, inner
+                    | None -> None, body
+                | _ -> None, body
+
             let state = CeState()
 
             let scope node probe =
@@ -1353,6 +1375,9 @@ type private Walker(model: ApiModel, file: string) =
                 let created = events.Count
                 emit (Create(at, kind, false, ctx.Frames))
                 callsOpaque ()
+
+                for h in Option.toList header do
+                    w.Escape(ctx, at, w.Walk({ ctx with Env = ctx.Env.SetItem(b, LCe(scope (Some at) false)) }, h))
 
                 for result in walks () do
                     w.Escape(ctx, at, result)
@@ -1405,11 +1430,24 @@ type private Walker(model: ApiModel, file: string) =
                 if i <> skip then
                     w.Escape(ctx, at, w.Walk(ctx, a)))
 
-        // A read by the CE's node, tracked wherever in the CE it is.
+        // A lambda in the CE's own frames that the node does not run now: an asyncMemo part after an await, or one
+        // given to opaque code. A bind below it reads where that lambda runs (ReadTrackedOn, Builders.fs:1345-1361): in
+        // the node, untracked, or in whatever computation is current.
+        let detached =
+            ctx.Frames
+            |> List.truncate (max 0 (ctx.Frames.Length - scope.Outer.Length))
+            |> List.tryPick (fun f ->
+                match f with
+                | Frame.Lambda l -> Some l
+                | _ -> None)
+
+        // A read by the CE's node, tracked wherever in the CE it is; below a detached lambda, maybe by another.
         let readByNode (x: FSharpExpr) (refs: NodeRef list) =
-            match scope.Node with
-            | Some n -> w.Reads(ctx, site x.Range, Tracked(n, ctx.Certainty = Must) :: scope.Outer, refs)
-            | None -> w.Reads(ctx, site x.Range, defaultArg scope.Resume ctx.Frames, refs)
+            match scope.Node, detached with
+            | Some n, None -> w.Reads(ctx, site x.Range, Tracked(n, ctx.Certainty = Must) :: scope.Outer, refs)
+            | Some n, Some l ->
+                w.Reads({ ctx with Certainty = May }, site x.Range, Lambda l :: Tracked(n, false) :: scope.Outer, refs)
+            | None, _ -> w.Reads(ctx, site x.Range, defaultArg scope.Resume ctx.Frames, refs)
 
         match role, args with
         | PassesThrough index, _ ->
@@ -1460,9 +1498,10 @@ type private Walker(model: ApiModel, file: string) =
 
                 // After the read, tracking closes, and row resumes its reads where the reader was called.
                 let after, inner =
-                    match scope.Node with
-                    | Some n -> Untracked :: Tracked(n, false) :: scope.Outer, scope
-                    | None ->
+                    match scope.Node, detached with
+                    | Some n, None -> Untracked :: Tracked(n, false) :: scope.Outer, scope
+                    | Some n, Some l -> Untracked :: Lambda l :: Tracked(n, false) :: scope.Outer, scope
+                    | None, _ ->
                         let frames = defaultArg scope.Resume ctx.Frames
                         Untracked :: frames, { scope with Resume = Some frames }
 
@@ -1492,9 +1531,6 @@ type private Walker(model: ApiModel, file: string) =
                 readByNode m refs
 
             Refs []
-        | Configures, [ header; body ] ->
-            w.Escape(ctx, at, w.Walk(ctx, header))
-            w.Slot(ctx, at, false, Slot.RunsNow, body)
         | SetsComparer, _ ->
             scope.State.Custom <- true
 

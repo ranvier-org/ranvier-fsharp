@@ -158,3 +158,41 @@ let private handRun = memo.Run(memo.Delay(fun () -> memo.Return(a.Value + 2))) /
 let private debouncedMemo = memo { let! x = debounced (System.TimeSpan.FromMilliseconds 10.0) a in return x } // @debSrc
 let private outsideComparer = withComparer HashIdentity.Structural a
 let private outsideMemo = memo { let! x = outsideComparer in return x } // @outsideMemo
+
+// Fix round 1. A comparer's argument runs once, at Run, in the caller: Run calls d () there for a header with one.
+let private strict = createSignal false // @ceStrict
+
+let private comparerE =
+    createEffect (fun () -> // @comparerE
+        memo { // @comparerMemo
+            comparer (if strict.Value then HashIdentity.Structural else HashIdentity.Structural)
+            return a.Value
+        }
+        |> ignore)
+
+// A timing header built on the builder value: the Run's delayed type carries the timer.
+let private timing = memo.Debounce(memo.Yield(), System.TimeSpan.FromMilliseconds 10.0)
+let private timedMemo = memo { for () in timing do let! x = a in return x } // @timedMemo
+
+// asyncMemo: what follows a part that awaited runs in the await's continuation.
+let private aw = createSignal 0 // @ceAw
+let private ab = createSignal 0 // @ceAb
+
+let private awaitMemo =
+    asyncMemo { // @awaitMemo
+        if a.Value > 0 then
+            do! System.Threading.Tasks.Task.CompletedTask
+
+        aw.Value <- 1 // @awaitWrite
+        return 0
+    }
+
+let private awaitBind =
+    asyncMemo { // @awaitBind
+        if a.Value > 0 then
+            do! System.Threading.Tasks.Task.CompletedTask
+
+        let! x = ab
+        aw.Value <- x // @awaitBindWrite
+        return x
+    }

@@ -72,7 +72,8 @@ type Role =
     /// In memo: return! m, a read of m by the CE's node. When it ends the probe of a bound Run, Run's value is m.
     | ReturnsMemo
     /// In a node CE: For over a header, which is not a loop. Argument 0 is the header, the custom operations, and
-    /// argument 1 is the CE's body.
+    /// argument 1 is the CE's body. Only as the top step of the CE's Delay lambda, where the walk takes it apart; as
+    /// any other step it is Opaque.
     | Configures
     /// In a node CE: the comparer and option custom operations.
     | SetsComparer
@@ -94,6 +95,11 @@ type ApiModel = { Roles: IReadOnlyDictionary<string, Role> }
 
 module ApiModel =
     let private api name = "Ranvier.Api." + name
+
+    /// The header state of a CE with a timing operation (debounce, throttle, ...). A node builder's Run whose delayed
+    /// type carries it puts a timer between the CE's sources and its node, however the header was built: the CE is
+    /// Opaque (spec §6.3.1).
+    let timedHeader = "Ranvier.Internal.TimedSpec`1"
 
     /// Every node type with a value accessor, by full name.
     let private nodeTypes =
@@ -179,20 +185,34 @@ module ApiModel =
             @ scopeBuilder "GraphCeExtensions.Graph" unitStep "Ranvier.Internal.GraphDelayed`1" Slot.RunsNow returns
             @ scopeBuilder "GraphCeExtensions.Owner" unitStep "Ranvier.Internal.OwnerDelayed`1" Slot.RunsNow returns
 
-        // A node builder's members, keyed by overload (spec §6.3.1). Each but Run is InCe: it has its role only inside
-        // a CE whose Run the walk recognises. The structural members run their lambdas as a scope builder's do; step
-        // is the type of Combine's first part. A member not listed here (the timing operations debounce, throttle,
-        // throttleFirst, throttleLast and clock among them) makes its CE Opaque. bound lists the members the builder
-        // adds in BuilderExtensions, the bound path's; extended: it has those members and the bound Run.
-        let nodeBuilder (name: string) (step: string) (ce: Ce) (own: (string * Role) list) (extended: bool) bound =
-            let structural =
-                [ $"Combine({step})", Runs [ 1, Slot.RunsNow ]
-                  "While(fun)", Runs [ 0, Slot.LoopGuard; 1, Slot.Loop ]
-                  "TryWith(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.MayRunNow ]
-                  "TryFinally(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.RunsNow ]
-                  "Using('T)", Runs [ 1, Slot.RunsNow ]
-                  "For(System.Collections.Generic.IEnumerable`1)", Runs [ 1, Slot.Loop ] ]
+        // A node builder's structural members, which run their lambdas now, as a scope builder's do. step is the type
+        // of Combine's first part.
+        let runNow (step: string) =
+            [ $"Combine({step})", Runs [ 1, Slot.RunsNow ]
+              "While(fun)", Runs [ 0, Slot.LoopGuard; 1, Slot.Loop ]
+              "TryWith(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.MayRunNow ]
+              "TryFinally(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.RunsNow ]
+              "Using('T)", Runs [ 1, Slot.RunsNow ]
+              "For(System.Collections.Generic.IEnumerable`1)", Runs [ 1, Slot.Loop ] ]
 
+        // asyncMemo's: what follows a part that awaited runs in the await's continuation, later and outside the
+        // flight's run (AsyncRunner.EvalCombine, EvalWhile, EvalTryWith, EvalTryFinally, EvalForSeq, Builders.fs
+        // 2917-3145): Combine's second part, a loop's guard and body, a handler, a finally. A try body and a use body
+        // start now.
+        let afterAwait (step: string) =
+            [ $"Combine({step})", Runs [ 1, Slot.Deferred ]
+              "While(fun)", Runs [ 0, Slot.Deferred; 1, Slot.Deferred ]
+              "TryWith(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.Deferred ]
+              "TryFinally(fun)", Runs [ 0, Slot.RunsNow; 1, Slot.Deferred ]
+              "Using('T)", Runs [ 1, Slot.RunsNow ]
+              "For(System.Collections.Generic.IEnumerable`1)", Runs [ 1, Slot.Deferred ] ]
+
+        // A node builder's members, keyed by overload (spec §6.3.1). Each but Run is InCe: it has its role only inside
+        // a CE whose Run the walk recognises. structural is runNow or afterAwait. A member not listed here (the timing
+        // operations debounce, throttle, throttleFirst, throttleLast and clock among them) makes its CE Opaque. bound
+        // lists the members the builder adds in BuilderExtensions, the bound path's; extended: it has those members
+        // and the bound Run.
+        let nodeBuilder name (structural: (string * Role) list) (ce: Ce) (own: (string * Role) list) extended bound =
             let intrinsic = ("Delay(fun)", PassesThrough 0) :: ("Zero()", NoNodeEffect) :: structural @ own
 
             [ yield "Ranvier.CE." + name + ".Run(fun)", RunsCe(ce, false)
@@ -224,7 +244,7 @@ module ApiModel =
         let editableLike (name: string) (tokenTypes: string list) =
             nodeBuilder
                 name
-                "Ranvier.Internal.EditableStep`3"
+                (runNow "Ranvier.Internal.EditableStep`3")
                 (Ce.Node(Editable, Slot.TrackedMay))
                 ([ "Return('T)", PassesThrough 0 ]
                  @ tokens [ "get_previous()"; "previousOr('T)" ] tokenTypes
@@ -237,7 +257,7 @@ module ApiModel =
         let nodeBuilders =
             nodeBuilder
                 "MemoBuilder"
-                "Ranvier.Internal.MemoStep`4"
+                (runNow "Ranvier.Internal.MemoStep`4")
                 (Ce.Node(Memo, Slot.Tracked))
                 ([ "Yield()", NoNodeEffect
                    "Return('T)", PassesThrough 0
@@ -264,7 +284,7 @@ module ApiModel =
                 (overloads "Bind" reactive BindsSource)
             @ nodeBuilder
                 "EffectBuilder"
-                "Ranvier.Internal.EffectStep`2"
+                (runNow "Ranvier.Internal.EffectStep`2")
                 (Ce.Node(Effect, Slot.Tracked))
                 ([ "Yield()", NoNodeEffect
                    "For(Ranvier.Internal.EffectHeader`2)", Configures
@@ -281,7 +301,7 @@ module ApiModel =
                 [ "Ranvier.Internal.DraftPreviousToken"; "Ranvier.Internal.DraftPreviousOrToken`1" ]
             @ nodeBuilder
                 "BoundaryBuilder"
-                "Ranvier.Internal.BoundaryStep`2"
+                (runNow "Ranvier.Internal.BoundaryStep`2")
                 (Ce.Node(Boundary, Slot.TrackedMay))
                 ([ "Yield()", NoNodeEffect
                    "Return('T)", PassesThrough 0
@@ -296,7 +316,7 @@ module ApiModel =
                 []
             @ nodeBuilder
                 "RowBuilder"
-                "Ranvier.Internal.RowStep`2"
+                (runNow "Ranvier.Internal.RowStep`2")
                 Ce.Reader
                 (let sources = [ "Ranvier.IReactive`1"; "fun"; "Ranvier.Internal.RowInput`1" ]
 
@@ -308,7 +328,7 @@ module ApiModel =
                 []
             @ nodeBuilder
                 "AsyncMemoBuilder"
-                "Ranvier.Internal.AsyncStep`3"
+                (afterAwait "Ranvier.Internal.AsyncStep`3")
                 (Ce.Node(AsyncValue, Slot.Untracked))
                 ([ "Yield()", NoNodeEffect
                    "Return('T)", PassesThrough 0
@@ -326,7 +346,7 @@ module ApiModel =
                 (overloads "Bind" reactive BindsSource @ taskBinds plainTask)
             @ nodeBuilder
                 "StreamBuilder"
-                "Ranvier.Internal.StreamStep`3"
+                (runNow "Ranvier.Internal.StreamStep`3")
                 (Ce.Node(AsyncValue, Slot.Untracked))
                 ([ "Yield()", NoNodeEffect
                    "Return(Ranvier.StreamSource`1)", PassesThrough 0
@@ -342,7 +362,7 @@ module ApiModel =
                 (overloads "Bind" reactive BindsSource)
             @ nodeBuilder
                 "SignalBuilder"
-                unitStep
+                (runNow unitStep)
                 Ce.Signal
                 [ "Yield()", NoNodeEffect
                   "Return('T)", PassesThrough 0
