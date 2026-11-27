@@ -10,6 +10,7 @@ open FSharp.Compiler.Text
 open Ionide.LanguageServerProtocol.Types
 open Newtonsoft.Json.Linq
 open Rfs.Checker
+open Rfs.Reactive
 
 type private LspPos = Ionide.LanguageServerProtocol.Types.Position
 type private LspRange = Ionide.LanguageServerProtocol.Types.Range
@@ -110,22 +111,51 @@ let private formatSymbolSignature (displayContext: FSharpDisplayContext) (symbol
     with _ ->
         None
 
-/// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`.
-let lenses
+let private siteRange (s: Site) : LspRange =
+    { Start =
+        { Line = uint32 (max 0 (s.Line - 1))
+          Character = uint32 (max 0 s.Column) }
+      End =
+        { Line = uint32 (max 0 (s.EndLine - 1))
+          Character = uint32 (max 0 s.EndColumn) } }
+
+/// The Ranvier lenses of `path` from the project's last complete graph: site, data kind and title. None while the
+/// option is off or the project has no graph.
+let private ranvierTitled (reactive: ReactiveService option) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
+    match reactive |> Option.map _.GraphOf(graph) with
+    | Some(ValueSome g) ->
+        [ for l in Queries.writeLenses g path -> l.At, "ranvierWrite", Queries.LensText.write l
+          for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
+    | _ -> []
+
+/// The (0-based line, title) of each Ranvier lens `path` has now: what a client shows, to tell whether it must ask again
+let internal ranvierTitles (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (int * string) list =
+    [ for site, _, title in ranvierTitled (Some reactive) graph path -> site.Line - 1, title ]
+
+/// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`, and the Ranvier lenses
+/// while the analysis runs.
+let internal lenses
     (config: FSharpConfig)
+    (reactive: ReactiveService option)
     (graph: ProjectGraph)
     (path: string)
     (ct: CancellationToken)
     : Task<CodeLens[] option> =
-    if
-        String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase)
-        || (not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled)
-    then
+    if String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase) then
+        Task.FromResult(Some [||])
+    elif not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled && reactive.IsNone then
         Task.FromResult(Some [||])
     else
         task {
             let! textView = graph.LatestParse(path, ct)
             let uri = Paths.toUri path
+
+            let ranvier =
+                [| for site, kind, _ in ranvierTitled reactive graph path ->
+                       { Range = siteRange site
+                         Command = None
+                         Data = Some(makeData uri kind (site.Line - 1) site.Column) } |]
+
             let lines = textView.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
 
             let findDeclColumn (decl: NavigationItem) (line0: int) (baseCol: int) : int =
@@ -172,7 +202,7 @@ let lenses
 
                     out.ToArray())
 
-            return Some items
+            return Some(Array.append items ranvier)
         }
 
 let private setterSuffix = "|setter"
@@ -437,9 +467,37 @@ let private locationJson (r: range) : JToken =
     loc["range"] <- rng
     loc :> JToken
 
-let resolve
+let private siteJson (s: Site) : JToken =
+    let loc = JObject()
+    loc["uri"] <- JValue(Paths.toUri s.File)
+    let rng = JObject()
+    let st = JObject()
+    st["line"] <- JValue(max 0 (s.Line - 1))
+    st["character"] <- JValue(max 0 s.Column)
+    let en = JObject()
+    en["line"] <- JValue(max 0 (s.EndLine - 1))
+    en["character"] <- JValue(max 0 s.EndColumn)
+    rng["start"] <- st
+    rng["end"] <- en
+    loc["range"] <- rng
+    loc :> JToken
+
+/// As the references lens does: with sites, the command shows them; with none, the title stands alone and has no command
+let private ranvierCommand (uri: string) (line: int) (char: int) (title: string) (sites: Site list) : Command =
+    if sites.IsEmpty then
+        { Title = title; Command = ""; Arguments = None }
+    else
+        let posJson = JObject(JProperty("line", line), JProperty("character", char)) :> JToken
+        let locsJson = JArray(sites |> List.map siteJson) :> JToken
+
+        { Title = title
+          Command = "fsharp.showReferences"
+          Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
+
+let internal resolve
     (scope: References.Scope)
     (ownersOf: string -> ProjectGraph list)
+    (reactive: ReactiveService option)
     (lens: CodeLens)
     (ct: CancellationToken)
     : Task<CodeLens> =
@@ -480,6 +538,23 @@ let resolve
                             { Title = $"%d{nonDefRanges.Length} References"
                               Command = "fsharp.showReferences"
                               Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
+
+                    return { lens with Command = Some cmd }
+                elif kind = "ranvierWrite" || kind = "ranvierWake" then
+                    let none = { Title = ""; Command = ""; Arguments = None }
+                    let at (site: Site) = site.Line = line + 1 && site.Column = char
+
+                    let cmd =
+                        match reactive |> Option.map _.GraphOf(graph) with
+                        | Some(ValueSome g) when kind = "ranvierWrite" ->
+                            match Queries.writeLenses g path |> List.tryFind (fun l -> at l.At) with
+                            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) l.Effects
+                            | None -> none
+                        | Some(ValueSome g) ->
+                            match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
+                            | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
+                            | None -> none
+                        | _ -> none
 
                     return { lens with Command = Some cmd }
                 else

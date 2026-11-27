@@ -381,7 +381,7 @@ type LspClient private (connection: JsonRpcConnection, server: Process option) =
             let capabilities =
                 JsonNode.Parse
                     """{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{"versionSupport":true}},
-                        "workspace":{"applyEdit":true,"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true,"didChangeConfiguration":{"dynamicRegistration":true}},
+                        "workspace":{"applyEdit":true,"codeLens":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true,"didChangeConfiguration":{"dynamicRegistration":true}},
                         "window":{"workDoneProgress":true}}"""
 
             if defaultArg watchers false then

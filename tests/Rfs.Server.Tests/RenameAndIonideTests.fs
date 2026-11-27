@@ -536,14 +536,14 @@ let renameTests =
                               let! graphThreadId = host.Read(fun () -> Thread.CurrentThread.ManagedThreadId) |> within
 
                               // 1. CodeLens.resolve on mutable `Prop` must count BOTH getter read and setter write (`2 References`)!
-                              let! lensesOpt = CodeLens.lenses FSharpConfig.Default libGraph libFile ct |> within
+                              let! lensesOpt = CodeLens.lenses FSharpConfig.Default None libGraph libFile ct |> within
                               Expect.isSome lensesOpt "CodeLens.lenses should succeed"
                               let propLine, _ = findPos libFs "member _.Prop" 0 10
                               let propLenses = lensesOpt.Value |> Array.filter (fun l -> int l.Range.Start.Line = propLine)
                               Expect.equal propLenses.Length 2 "Prop should have signature + references lenses"
 
                               let! resolvedPropLenses =
-                                  Task.WhenAll(propLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread l ct))
+                                  Task.WhenAll(propLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread None l ct))
                                   |> within
 
                               let propTitles = resolvedPropLenses |> Array.choose (fun l -> l.Command |> Option.map _.Title)
@@ -920,7 +920,7 @@ let inlayCodeLensInlineValueTests =
                                   { FSharpConfig.Default with
                                       LineLens = { FSharpConfig.Default.LineLens with Enabled = "replaceCodeLens" } }
 
-                              let! suppressed = CodeLens.lenses replacedCfg libGraph mathFs ct |> within
+                              let! suppressed = CodeLens.lenses replacedCfg None libGraph mathFs ct |> within
                               Expect.equal suppressed (Some [||]) "replaceCodeLens must return empty CodeLens[]"
 
                               // Non-blocking check: hold typecheck gate, edit Math.fs, verify CodeLens.lenses returns immediately!
@@ -935,7 +935,7 @@ let inlayCodeLensInlineValueTests =
                               let editedFs = libFs + "\n    let extraValue = 99"
                               let! _ = host.Read(fun () -> libGraph.SetText(mathFs, editedFs)) |> within
 
-                              let! lensesWhileHeld = CodeLens.lenses FSharpConfig.Default libGraph mathFs ct |> withinFast
+                              let! lensesWhileHeld = CodeLens.lenses FSharpConfig.Default None libGraph mathFs ct |> withinFast
                               Expect.isSome lensesWhileHeld "CodeLens.lenses must respond without waiting on held typecheck"
                               Expect.isNonEmpty lensesWhileHeld.Value "CodeLens.lenses must emit lenses for parsed declarations"
                               let extraLine, _ = findPos editedFs "let extraValue" 0 0
@@ -953,7 +953,7 @@ let inlayCodeLensInlineValueTests =
                               Expect.equal sqLenses.Length 2 "Expected signature + references lenses on `square`"
 
                               let! resolvedSq =
-                                  Task.WhenAll(sqLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread l ct))
+                                  Task.WhenAll(sqLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread None l ct))
                                   |> within
 
                               let titles = resolvedSq |> Array.choose (fun l -> l.Command |> Option.map _.Title)
@@ -968,20 +968,20 @@ let inlayCodeLensInlineValueTests =
                               let unusedLine, _ = findPos editedFs "let unusedHelper" 0 0
                               let unusedLenses = lensesWhileHeld.Value |> Array.filter (fun l -> int l.Range.Start.Line = unusedLine)
                               let! resolvedUnused =
-                                  Task.WhenAll(unusedLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread l ct))
+                                  Task.WhenAll(unusedLenses |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread None l ct))
                                   |> within
 
                               let zeroRef = resolvedUnused |> Array.find (fun l -> l.Command.Value.Title = "0 References")
                               Expect.equal zeroRef.Command.Value.Command "" "0 References lens has empty command"
 
                               // .fsi CodeLens + resolve
-                              let! fsiLenses = CodeLens.lenses FSharpConfig.Default libGraph mathFsi ct |> within
+                              let! fsiLenses = CodeLens.lenses FSharpConfig.Default None libGraph mathFsi ct |> within
                               Expect.isSome fsiLenses ".fsi CodeLens.lenses succeeds"
                               Expect.isNonEmpty fsiLenses.Value ".fsi declarations produce lenses"
                               let fsiSqLine, _ = findPos libFsi "val square" 0 0
                               let fsiSq = fsiLenses.Value |> Array.filter (fun l -> int l.Range.Start.Line = fsiSqLine)
                               let! resolvedFsi =
-                                  Task.WhenAll(fsiSq |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread l ct))
+                                  Task.WhenAll(fsiSq |> Array.map (fun l -> CodeLens.resolve scope ownersAnyThread None l ct))
                                   |> within
 
                               let fsiTitles = resolvedFsi |> Array.choose (fun l -> l.Command |> Option.map _.Title)
@@ -1019,7 +1019,7 @@ let inlayCodeLensInlineValueTests =
                           task {
                               let ct = CancellationToken.None
                               let file = libPath "Filter.fs"
-                              let! lensesOpt = CodeLens.lenses FSharpConfig.Default libGraph file ct |> within
+                              let! lensesOpt = CodeLens.lenses FSharpConfig.Default None libGraph file ct |> within
                               Expect.isSome lensesOpt "CodeLens.lenses returns Some"
                               let lensLines = lensesOpt.Value |> Array.map (fun l -> int l.Range.Start.Line) |> Set.ofArray
 

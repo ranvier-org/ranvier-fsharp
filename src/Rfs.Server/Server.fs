@@ -113,13 +113,51 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable canShowProgress = false
     let mutable canDocumentChanges = false
     let mutable canHtmlHovers = false
+    let mutable canRefreshLenses = false
     let mutable progress: Progress option = None
+    // Graph thread: the (path, line, title) of every Ranvier lens the client was last told about
+    let mutable lensTitles: Set<string * int * string> = Set.empty
+
+    /// Graph thread: asks the client for its lenses again when the Ranvier lenses of the open documents are not the ones
+    /// it last saw
+    let refreshLenses () =
+        match Volatile.Read &reactive with
+        | Some service ->
+            let titles =
+                set
+                    [ for d in documents.All do
+                          match workspace.OwnersOf d.Path with
+                          | graph :: _ ->
+                              for line, title in CodeLens.ranvierTitles service graph d.Path -> d.Path.ToUpperInvariant(), line, title
+                          | [] -> () ]
+
+            if titles <> lensTitles then
+                lensTitles <- titles
+
+                if canRefreshLenses then
+                    async {
+                        try
+                            do! (client :> ILspClient).WorkspaceCodeLensRefresh() |> Async.Ignore
+                        with ex ->
+                            // A closing connection is the end of the session, not a fault
+                            if not (ex.GetBaseException() :? StreamJsonRpc.ConnectionLostException) then
+                                eprintfn "[ranvierautocomplete] workspace/codeLens/refresh failed: %O" ex
+                    }
+                    |> Async.Start
+        | None -> lensTitles <- Set.empty
+
+    /// Off the graph thread, after a project's graph is rebuilt: the consumers of it
+    let onGraph (_: ProjectGraph) (_: Rfs.Reactive.ReactiveGraph) =
+        try
+            host.Post refreshLenses
+        with :? ObjectDisposedException ->
+            ()
 
     /// Under configGate: starts the Ranvier analysis, which queues every settled file, or stops it
     let switchReactive (on: bool) =
         match Volatile.Read &reactive with
         | None when on && Volatile.Read &disposed = 0 ->
-            let service = new ReactiveService(host, workspace, documents, (fun _ _ -> ()))
+            let service = new ReactiveService(host, workspace, documents, onGraph)
             Volatile.Write(&reactive, Some service)
 
             try
@@ -635,6 +673,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                     |> Option.bind _.AllowedTags
                     |> Option.exists (Array.exists (fun tag -> String.Equals(tag, "span", StringComparison.OrdinalIgnoreCase)))
 
+                canRefreshLenses <-
+                    p.Capabilities.Workspace
+                    |> Option.bind _.CodeLens
+                    |> Option.bind _.RefreshSupport
+                    |> Option.defaultValue false
+
                 canDocumentChanges <-
                     p.Capabilities.Workspace
                     |> Option.bind _.WorkspaceEdit
@@ -863,7 +907,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 try
                     do! publisher.Barrier().WaitAsync(TimeSpan.FromMinutes 10., ct) |> Async.AwaitTask
                     let scope = makeScope ()
-                    let! resolved = CodeLens.resolve scope workspace.OwnersOf lens ct |> Async.AwaitTask
+                    let! resolved = CodeLens.resolve scope workspace.OwnersOf (Volatile.Read &reactive) lens ct |> Async.AwaitTask
                     return Ok resolved
                 with ex ->
                     return handleReadExn "codeLens/resolve" lens ex
@@ -892,7 +936,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                     ct)
         member _.TextDocumentCodeLens(p: CodeLensParams) =
             readingAny "codeLens" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
-                CodeLens.lenses (Volatile.Read &config) graph path ct)
+                CodeLens.lenses (Volatile.Read &config) (Volatile.Read &reactive) graph path ct)
         member _.TextDocumentColorPresentation(p: ColorPresentationParams) =
             readingSyntax
                 "colorPresentation"

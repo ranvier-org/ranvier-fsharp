@@ -21,6 +21,9 @@ type RanvierClient(sendServerNotification: ClientNotificationSender, sendServerR
     override _.WorkspaceConfiguration(p: ConfigurationParams) =
         sendServerRequest.Send "workspace/configuration" (box p)
 
+    override _.WorkspaceCodeLensRefresh() =
+        sendServerRequest.Send "workspace/codeLens/refresh" ()
+
     override _.WorkspaceApplyEdit(p: ApplyWorkspaceEditParams) =
         sendServerRequest.Send "workspace/applyEdit" (box p)
 

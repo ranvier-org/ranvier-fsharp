@@ -5,6 +5,7 @@ open System.Diagnostics
 open System.IO
 open System.Reflection
 open System.Runtime.InteropServices
+open System.Text.Json.Nodes
 open System.Threading.Tasks
 open Expecto
 open Newtonsoft.Json.Linq
@@ -99,6 +100,56 @@ let private append (s: Session) (path: string) (text: string) : Edit =
 
 let private hasRanvierDiagnostic (s: Session) =
     s.Published.ToArray() |> Array.exists (fun (_, _, list) -> list |> List.exists (fun d -> d.Source = "Ranvier"))
+
+/// The node at the member names `path` below `n`; null when one is missing
+let private below (path: string list) (n: JsonNode) : JsonNode =
+    path |> List.fold (fun (node: JsonNode) key -> if isNull node then null else node[key]) n
+
+let private text (path: string list) (n: JsonNode) : string = (below path n).GetValue<string>()
+let private num (path: string list) (n: JsonNode) : int = (below path n).GetValue<int>()
+
+let private openAndSettle (s: Session) (paths: string list) : Task =
+    task {
+        do! openAll s paths
+
+        for p in paths do
+            do! eventually $"%s{Path.GetFileName p} published" (fun () -> hasVersion s p 0)
+
+        do! s.Server.Publisher.Barrier()
+        do! idle (serviceOf s)
+    }
+
+/// The 0-based line of the client's text of `path` that holds `marker`
+let private markerLine (s: Session) (path: string) (marker: string) : int =
+    let lines = (s.Lsp.Text path).Split '\n'
+    let index = lines |> Array.findIndex (fun l -> l.Contains("// " + marker))
+    index
+
+let private lensesOf (s: Session) (path: string) : Task<JsonNode list> =
+    task {
+        let! result, _ = s.Lsp.Request("textDocument/codeLens", textDocument [ "uri", JsonValue.Create(Paths.toUri path) ])
+        return [ for l in result.AsArray() -> l ]
+    }
+
+/// The lens of `kind` on the line of `marker`
+let private lensAt (s: Session) (path: string) (kind: string) (marker: string) : Task<JsonNode> =
+    task {
+        let line = markerLine s path marker
+        let! lenses = lensesOf s path
+
+        return
+            lenses
+            |> List.filter (fun l -> text [ "data"; "kind" ] l = kind && num [ "data"; "line" ] l = line)
+            |> function
+                | [ one ] -> one
+                | found -> failtest $"expected one %s{kind} lens at %s{marker}, found %d{found.Length}"
+    }
+
+let private resolveLens (s: Session) (lens: JsonNode) : Task<JsonNode> =
+    task {
+        let! result, _ = s.Lsp.Request("codeLens/resolve", lens.DeepClone())
+        return result
+    }
 
 [<Tests>]
 let tests =
@@ -517,4 +568,94 @@ let tests =
 
               Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread is left"
               Expect.isFalse (hasRanvierDiagnostic s) "no Ranvier-source diagnostic was published"
+          }
+
+          testTask "a write lens shows what it may run" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! lens = lensAt s basics "ranvierWrite" "@write2"
+              let! resolved = resolveLens s lens
+              Expect.equal (text [ "command"; "title" ] resolved) "may run 1 effect · via 1 memo · at end of batch" "the title"
+              Expect.equal (text [ "command"; "command" ] resolved) "fsharp.showReferences" "the command"
+              let arguments = (below [ "command"; "arguments" ] resolved).AsArray()
+              Expect.equal (arguments.[0].GetValue<string>()) (Paths.toUri basics) "the uri"
+              let locations = arguments.[2].AsArray()
+              Expect.equal locations.Count 1 "one effect"
+              Expect.equal (num [ "range"; "start"; "line" ] locations.[0]) (markerLine s basics "@logEffect") "at @logEffect"
+          }
+
+          testTask "a wake lens lists its write sites" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! lens = lensAt s basics "ranvierWake" "@logEffect"
+              let! resolved = resolveLens s lens
+              Expect.equal (text [ "command"; "title" ] resolved) "woken by 1 signal · 2 write sites" "the title"
+              Expect.equal (text [ "command"; "command" ] resolved) "fsharp.showReferences" "the command"
+              let locations = (below [ "command"; "arguments" ] resolved).AsArray().[2].AsArray()
+              let lines = [ for l in locations -> num [ "range"; "start"; "line" ] l ] |> List.sort
+              let writes = [ markerLine s basics "@write1"; markerLine s basics "@write2" ]
+              Expect.equal lines writes "the write sites"
+          }
+
+          testTask "a lens with an empty list has a title and no command, as the references lens does" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! write = lensAt s calls "ranvierWrite" "@writeD"
+              let! resolvedWrite = resolveLens s write
+              Expect.equal (text [ "command"; "title" ] resolvedWrite) "wakes nothing" "the write lens"
+              Expect.equal (text [ "command"; "command" ] resolvedWrite) "" "it has no command"
+              Expect.isNull (below [ "command"; "arguments" ] resolvedWrite) "and no arguments"
+
+              let! wake = lensAt s calls "ranvierWake" "@iterReader"
+              let! resolvedWake = resolveLens s wake
+              Expect.stringContains (text [ "command"; "title" ] resolvedWake) "0 write sites" "the wake lens"
+              Expect.equal (text [ "command"; "command" ] resolvedWake) "" "it has no command"
+              Expect.isNull (below [ "command"; "arguments" ] resolvedWake) "and no arguments"
+          }
+
+          testTask "no Ranvier lens kinds while off" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! lenses = lensesOf s basics
+              Expect.isNonEmpty lenses "the ordinary lenses are there"
+
+              for l in lenses do
+                  Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
+          }
+
+          testTask "a lens moves with its write after an edit above it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let before = markerLine s basics "@write2"
+              let! lens = lensAt s basics "ranvierWrite" "@write2"
+              Expect.equal (num [ "data"; "line" ] lens) before "the lens is on the write"
+              // The refresh after the first graph is sent from a post to the graph thread: let it go before counting
+              do! s.Server.Host.Read(fun () -> ())
+              do! Task.Delay 300
+
+              let refreshes () =
+                  s.Lsp.ServerRequests
+                  |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
+                  |> Array.length
+
+              let sent = refreshes ()
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh" (fun () -> refreshes () > sent)
+
+              Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
+              let! moved = lensAt s basics "ranvierWrite" "@write2"
+              Expect.equal (num [ "data"; "line" ] moved) (before + 1) "the lens moved with it"
           } ]
