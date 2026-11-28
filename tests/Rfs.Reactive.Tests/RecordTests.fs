@@ -134,6 +134,15 @@ let tests =
                     Bind(Returns moved, FieldRead(Bound(Local(line 10)), "T", "F", true)) ]
                   "every site moved by 3"
 
+          testCase "a public holder class escapes its type through its constructor"
+          <| fun () -> Expect.isTrue (infoAt "sbox").Escapes "outside code may build a SharedBox and read its SB"
+
+          testCase "a subclass given to opaque code escapes its base's fields"
+          <| fun () -> Expect.isTrue (infoAt "lbase").Escapes "sink gets a LeakSub, whose LB its LeakBase constructor made"
+
+          testCase "equality on a holder with its own Equals escapes it"
+          <| fun () -> Expect.isTrue (infoAt "ceq").Escapes "(=) runs Custom.Equals, which may keep its argument"
+
           testCase "a method's receiver carries the instance's fields"
           <| fun () ->
               let write = writeAt "ctrBump"

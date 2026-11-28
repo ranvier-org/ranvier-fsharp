@@ -416,9 +416,24 @@ let tests =
           <| fun () ->
               // A field set is read by units other than the one that stores into it: skipping the store would leave a
               // read of the field naming fewer values than it may hold.
+              let uses = usesIn "Records.fs" "slotStore"
+              Expect.isNonEmpty uses "the span of slotStore has symbol uses"
+              Expect.isFalse (Extract.canSkip ApiModel.core uses) "slotStore stores into Slot.Held"
+
+          testCase "a holder class that stores a constructor parameter is not skippable"
+          <| fun () ->
+              // Box2's constructor stores l into Kept's backing field: no field symbol use names it.
               let uses = usesIn "Records.fs" "hold"
-              Expect.isNonEmpty uses "the span of hold has symbol uses"
-              Expect.isFalse (Extract.canSkip ApiModel.core uses) "hold stores into Slot.Held"
+              Expect.isNonEmpty uses "the span of Box2 has symbol uses"
+              Expect.isFalse (Extract.canSkip ApiModel.core uses) "Box2 is a holder type, defined here"
+
+          testCase "a unit whose holder contact is an auto-property setter is not skippable"
+          <| fun () ->
+              let uses = usesIn "Records.fs" "stash"
+              Expect.isFalse (Extract.canSkip ApiModel.core uses) "stash stores into Latch.Held"
+              let setter = uses |> Array.filter (fun su -> su.Symbol.DisplayName = "Held")
+              Expect.isNonEmpty setter "the setter's use"
+              Expect.isFalse (Extract.canSkip ApiModel.core setter) "the setter call alone keeps the unit"
 
           testCase "a project active pattern use is not skippable"
           <| fun () ->

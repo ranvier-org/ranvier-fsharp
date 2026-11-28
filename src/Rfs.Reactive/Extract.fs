@@ -163,9 +163,9 @@ let rec private canBeNode (t: FSharpType) : bool =
             false)
 
 /// A record, class or struct defined in the project, with a field whose type can be a node or is a holder,
-/// transitively (spec §5.1). A class's fields are its FSharpFields: let fields, val fields and the backing fields of
-/// member val. seen holds the types already visited. False when the entity cannot be read: its values are then not
-/// followed, as before.
+/// transitively (spec §5.1), or a class whose base class is a holder. A class's fields are its FSharpFields: let
+/// fields, val fields and the backing fields of member val. seen holds the types already visited. False when the
+/// entity cannot be read: its values are then not followed, as before.
 let rec private holderEntityWith (seen: HashSet<string>) (e: FSharpEntity) : bool =
     attempt false (fun () ->
         e.Assembly.FileName.IsNone
@@ -181,7 +181,11 @@ let rec private holderEntityWith (seen: HashSet<string>) (e: FSharpEntity) : boo
             || e.IsFSharpAbbreviation
         )
         && seen.Add e.FullName
-        && e.FSharpFields |> Seq.exists (fun f -> not f.IsStatic && holdsWith seen f.FieldType))
+        && (e.FSharpFields |> Seq.exists (fun f -> not f.IsStatic && holdsWith seen f.FieldType)
+            // A subclass value carries its base class's fields.
+            || (match e.BaseType with
+                | Some b -> holderWith seen b
+                | None -> false)))
 
 /// A holder entity, or an anonymous record with a field that can hold a node or a holder.
 and private holderWith (seen: HashSet<string>) (t: FSharpType) : bool =
@@ -217,6 +221,112 @@ let private typeKey (t: FSharpType) : string =
             "{|" + String.concat ";" t.AnonRecordTypeDetails.SortedFieldNames + "|}"
         else
             t.TypeDefinition.FullName)
+
+/// The keys of a class's project base classes that are holders, nearest first: a subclass value is a value of each, and
+/// carries their field sets.
+let rec private holderBases (e: FSharpEntity) : string list =
+    attempt [] (fun () ->
+        match e.BaseType |> Option.map stripAbbrev with
+        | Some b when b.HasTypeDefinition && isHolderEntity b.TypeDefinition ->
+            b.TypeDefinition.FullName :: holderBases b.TypeDefinition
+        | _ -> [])
+
+/// The holder refs of a value of holder type t built in the project: its type's, then its project base holders'.
+let private holdersOf (t: FSharpType) : NodeRef list =
+    let bases =
+        attempt [] (fun () ->
+            let t = stripAbbrev t
+            if t.HasTypeDefinition then holderBases t.TypeDefinition else [])
+
+    [ for k in typeKey t :: bases -> Holder k ]
+
+/// For a field of a holder that can hold a node or a holder: the key of its declaring entity, whatever the type of the
+/// value it is read through.
+let private holderField (f: FSharpField) : string option =
+    attempt None (fun () ->
+        match f.DeclaringEntity with
+        | Some d when mayHold f.FieldType && isHolderEntity d -> Some d.FullName
+        | _ -> None)
+
+/// The type is a holder, or mentions one through abbreviations, generic arguments, functions and tuples. True when the
+/// type cannot be read.
+let rec private mentionsHolder (t: FSharpType) : bool =
+    attempt true (fun () ->
+        if t.IsAbbreviation then mentionsHolder t.AbbreviatedType
+        elif t.IsGenericParameter then false
+        else isHolder t || Seq.exists mentionsHolder t.GenericArguments)
+
+/// A project entity that declares no Equals, GetHashCode or CompareTo of its own (explicit interface implementations
+/// included) but compiler-generated ones, and neither does any base class up to System.Object or System.ValueType.
+let rec private ownEqualityGenerated (e: FSharpEntity) : bool =
+    attempt false (fun () ->
+        let custom (m: FSharpMemberOrFunctionOrValue) =
+            not m.IsCompilerGenerated
+            && (let n = m.CompiledName
+
+                [ "Equals"; "GetHashCode"; "CompareTo" ]
+                |> List.exists (fun s -> n = s || n.EndsWith("." + s, StringComparison.Ordinal)))
+
+        e.Assembly.FileName.IsNone
+        && not (Seq.exists custom e.MembersFunctionsAndValues)
+        && (match e.BaseType |> Option.map stripAbbrev with
+            | None -> true
+            | Some b ->
+                match fullNameOf b with
+                | Some("System.Object" | "System.ValueType") -> true
+                | _ -> b.HasTypeDefinition && ownEqualityGenerated b.TypeDefinition))
+
+/// Structural equality, hashing and comparison of values of type t run no code but compiler-generated members,
+/// Object's, FSharp.Core's and Ranvier's (a node's are by reference): nothing that may keep an argument. A type
+/// parameter, obj, or another assembly's type may run anything. seen breaks cycles. False when the type cannot be read.
+let rec private plainEqualityWith (seen: HashSet<string>) (t: FSharpType) : bool =
+    attempt false (fun () ->
+        let t = stripAbbrev t
+        let args () = Seq.forall (plainEqualityWith seen) t.GenericArguments
+
+        if t.IsGenericParameter || seen.Count > 64 then
+            false
+        elif t.IsFunctionType then
+            true
+        elif t.IsTupleType || t.IsStructTupleType || t.IsAnonRecordType then
+            args ()
+        elif not t.HasTypeDefinition then
+            false
+        else
+            let e = t.TypeDefinition
+
+            if e.IsArrayType then
+                args ()
+            elif e.Assembly.SimpleName = "Ranvier" || e.IsEnum || e.IsMeasure then
+                true
+            elif e.Assembly.FileName.IsNone then
+                // Met again inside itself: its members are already being checked.
+                not (seen.Add(t.Format(FSharpDisplayContext.Empty)))
+                || (ownEqualityGenerated e
+                    // A class compares by reference; a record, union or struct by its fields.
+                    && (not (e.IsFSharpRecord || e.IsFSharpUnion || e.IsValueType)
+                        || (let instantiate (ft: FSharpType) =
+                                if e.GenericParameters.Count = 0 then
+                                    ft
+                                else
+                                    ft.Instantiate(List.zip (List.ofSeq e.GenericParameters) (List.ofSeq t.GenericArguments))
+
+                            let fieldTypes =
+                                if e.IsFSharpUnion then
+                                    [ for c in e.UnionCases do
+                                          for f in c.Fields -> f.FieldType ]
+                                else
+                                    [ for f in e.FSharpFields do
+                                          if not f.IsStatic then
+                                              f.FieldType ]
+
+                            fieldTypes |> List.forall (fun ft -> plainEqualityWith seen (instantiate ft)))))
+            else
+                match e.TryFullName with
+                | Some name when plainData.Contains name -> args ()
+                | _ -> false)
+
+let private plainEquality (t: FSharpType) : bool = plainEqualityWith (HashSet()) t
 
 /// Accessible to the whole assembly, so outside it to a friend assembly (InternalsVisibleTo) too: public or internal,
 /// inside entities that are public or internal.
@@ -304,27 +414,40 @@ let private exactlyTyped (e: FSharpEntity) =
                                | :? bool as b -> b
                                | _ -> false))))))
 
+/// The symbol is a Ranvier symbol, or its type mentions a Ranvier entity. Or it is a holder type, a member or field of
+/// one (a constructor, an auto-property accessor), an anonymous holder's field, or its type mentions a holder:
+/// extracting the code that uses it may add a Store or a holder escape, which other units read.
 let private touchesRanvier (model: ApiModel) (symbol: FSharpSymbol) : bool =
     attempt true (fun () ->
         match symbol with
         | :? FSharpGenericParameter -> false
-        | :? FSharpMemberOrFunctionOrValue as m -> (ApiModel.roleOf model m).IsSome || mentionsRanvier m.FullType
+        | :? FSharpMemberOrFunctionOrValue as m ->
+            (ApiModel.roleOf model m).IsSome
+            || mentionsRanvier m.FullType
+            || mentionsHolder m.FullType
+            || (m.DeclaringEntity |> Option.exists isHolderEntity)
         | :? FSharpField as f ->
             (f.DeclaringEntity |> Option.exists isRanvierEntity)
             || mentionsRanvier f.FieldType
-            // A holder's field that can hold a node or a holder: other units read the values stored into it.
-            || (mayHold f.FieldType && (f.IsAnonRecordField || f.DeclaringEntity |> Option.exists isHolderEntity))
+            || mentionsHolder f.FieldType
+            || (f.DeclaringEntity |> Option.exists isHolderEntity)
+            || (f.IsAnonRecordField
+                && (let _, fieldTypes, _ = f.AnonRecordFieldDetails
+                    Array.exists mayHold fieldTypes))
         | :? FSharpUnionCase as u ->
             mentionsRanvier u.ReturnType
-            || u.Fields |> Seq.exists (fun f -> mentionsRanvier f.FieldType)
-        | :? FSharpParameter as p -> mentionsRanvier p.Type
-        | :? FSharpActivePatternCase as a -> mentionsRanvier a.Group.OverallType
-        | :? FSharpEntity as e -> isRanvierEntity e || (e.IsFSharpAbbreviation && mentionsRanvier e.AbbreviatedType)
+            || u.Fields |> Seq.exists (fun f -> mentionsRanvier f.FieldType || mentionsHolder f.FieldType)
+        | :? FSharpParameter as p -> mentionsRanvier p.Type || mentionsHolder p.Type
+        | :? FSharpActivePatternCase as a -> mentionsRanvier a.Group.OverallType || mentionsHolder a.Group.OverallType
+        | :? FSharpEntity as e ->
+            isRanvierEntity e
+            || isHolderEntity e
+            || (e.IsFSharpAbbreviation && (mentionsRanvier e.AbbreviatedType || mentionsHolder e.AbbreviatedType))
         | _ -> symbol.Assembly.SimpleName = "Ranvier")
 
-/// True only when no use is of a Ranvier symbol, of a holder's field that can hold a node or a holder, or of a symbol
-/// whose type mentions a Ranvier entity (through generic arguments, function types, tuples and abbreviations). Pass the
-/// uses whose range starts in the span.
+/// True only when no use is of a Ranvier symbol, of a holder type or its members and fields, or of a symbol whose type
+/// mentions a Ranvier entity or a holder (through generic arguments, function types, tuples and abbreviations): the
+/// walk would add no node event, no Store and no holder escape. Pass the uses whose range starts in the span.
 /// It is also false when the span uses a project member or module value defined outside it: a skipped unit would hide
 /// that call, and with it the context the callee runs in.
 let canSkip (model: ApiModel) (uses: FSharpSymbolUse[]) : bool =
@@ -518,25 +641,24 @@ let private passThrough =
 
 let private primitives = "Microsoft.FSharp.Core.LanguagePrimitives."
 
-/// FSharp.Core's structural equality, hashing and comparison: they keep nothing, and run only their arguments' own
-/// Equals, GetHashCode and CompareTo. The typed tree names the Generic* functions under LanguagePrimitives, and
-/// inlined code their HashCompare intrinsics.
+/// FSharp.Core's structural equality, hashing and comparison with FSharp.Core's own comparers: they keep nothing, and
+/// run only their arguments' own Equals, GetHashCode and CompareTo. The typed tree names the Generic* functions under
+/// LanguagePrimitives, and inlined code their HashCompare intrinsics. A *WithComparer* function is not one: it gives
+/// its arguments to the caller's comparer.
 let private structural (key: string) =
-    key.StartsWith(primitives + "HashCompare.Generic", StringComparison.Ordinal)
-    || List.contains
-        key
-        [ core + "op_Equality"
-          core + "op_Inequality"
-          core + "Hash"
-          core + "Compare"
-          primitives + "GenericEquality"
-          primitives + "GenericEqualityER"
-          primitives + "GenericEqualityWithComparer"
-          primitives + "GenericHash"
-          primitives + "GenericHashWithComparer"
-          primitives + "GenericLimitedHash"
-          primitives + "GenericComparison"
-          primitives + "GenericComparisonWithComparer" ]
+    not (key.Contains("WithComparer", StringComparison.Ordinal))
+    && (key.StartsWith(primitives + "HashCompare.Generic", StringComparison.Ordinal)
+        || List.contains
+            key
+            [ core + "op_Equality"
+              core + "op_Inequality"
+              core + "Hash"
+              core + "Compare"
+              primitives + "GenericEquality"
+              primitives + "GenericEqualityER"
+              primitives + "GenericHash"
+              primitives + "GenericLimitedHash"
+              primitives + "GenericComparison" ])
 
 let private isOption (t: FSharpType) =
     match fullNameOf t with
@@ -843,8 +965,8 @@ type private Walker(model: ApiModel, file: string) =
         | Coerce(_, x) -> w.Walk(ctx, x)
         | Value v -> w.ValueOf(ctx, v)
         // Every instance of a holder class is built by the project's constructor: `this` in its constructor and in
-        // its let functions is a holder built in the project.
-        | ThisValue t when isHolder t -> Refs [ Holder(typeKey t) ]
+        // its let functions is a holder built in the project, of its class and of its base holder classes.
+        | ThisValue t when isHolder t -> Refs(holdersOf t)
         | Const _
         | DefaultValue _
         | ThisValue _
@@ -878,9 +1000,9 @@ type private Walker(model: ApiModel, file: string) =
         | NewObject(ctor, _, args) ->
             match ApiModel.roleOf model ctor with
             | None when inProject ctor && isHolder e.Type ->
-                // The constructor body's stores and the call's parameters carry the arguments.
-                w.ProjectCall(ctx, at (), None, ctor, args, false, false) |> ignore
-                Refs [ Holder(typeKey e.Type) ]
+                // The constructor body's stores and the call's parameters carry the arguments. Its value is what the
+                // constructor returns: a holder of its class, or unknown when it has no Definition.
+                w.ProjectCall(ctx, at (), None, ctor, args, false, true)
             | None when inProject ctor -> w.ProjectCall(ctx, at (), None, ctor, args, true, false)
             | _ -> w.OpaqueCall(ctx, at (), None, args)
         | Application(f, _, args) ->
@@ -911,16 +1033,17 @@ type private Walker(model: ApiModel, file: string) =
             | _ ->
                 discard x
                 Refs []
-        | FSharpFieldGet(Some x, t, field) when isHolder t && attempt false (fun () -> mayHold field.FieldType) ->
+        // A field's key is its declaring entity's, whatever the type of the value it is read through.
+        | FSharpFieldGet(Some x, _, field) when (holderField field).IsSome ->
             // A mutable field holds what code earlier in the run stored, which the walk does not follow.
             if attempt true (fun () -> field.IsMutable) then
                 callsOpaque ()
 
-            w.ReadField(ctx, x, typeKey t, field.Name, fieldSettable field)
-        | FSharpFieldSet(Some x, t, field, value) when isHolder t && attempt false (fun () -> mayHold field.FieldType) ->
+            w.ReadField(ctx, x, (holderField field).Value, field.Name, fieldSettable field)
+        | FSharpFieldSet(Some x, _, field, value) when (holderField field).IsSome ->
             callsOpaque ()
             let into = w.RefsOf(ctx, w.Walk(ctx, x)) |> List.distinct
-            w.StoreInto(ctx, at (), into, typeKey t, field.Name, value)
+            w.StoreInto(ctx, at (), into, (holderField field).Value, field.Name, value)
             Refs []
         | NewUnionCase(_, _, args)
         | NewRecord(_, args)
@@ -1372,10 +1495,11 @@ type private Walker(model: ApiModel, file: string) =
             if not plain then
                 callsOpaque ()
 
-            // Structural equality, hashing and comparison keep nothing: a holder given to them does not escape. They
-            // run its own Equals, GetHashCode or CompareTo, and those of its fields; a node's are by reference.
+            // Structural equality, hashing and comparison keep nothing: a holder given to them does not escape, when
+            // its own Equals, GetHashCode and CompareTo, and those of its fields, are generated or Object's (a node's
+            // are by reference).
             let kept (a: FSharpExpr) =
-                not (structural key && attempt false (fun () -> isHolder a.Type))
+                not (structural key && attempt false (fun () -> isHolder a.Type && plainEquality a.Type))
 
             for a in Option.toList obj @ args do
                 match w.Walk(ctx, a) with
@@ -2127,6 +2251,14 @@ type private Walker(model: ApiModel, file: string) =
         else
             for r in w.RefsOf(ctx, result) |> List.distinct do
                 emit (Bind(key, r))
+
+        // A holder class's constructor returns a holder of its class and of its base holder classes: a public one hands
+        // a project-built instance to outside code.
+        match attempt None (fun () -> if v.IsConstructor then v.DeclaringEntity else None) with
+        | Some owner when isHolderEntity owner ->
+            for k in attempt "" (fun () -> owner.FullName) :: holderBases owner do
+                emit (Bind(Returns key, Holder k))
+        | _ -> ()
 
         w.Define(v, curried, body)
 

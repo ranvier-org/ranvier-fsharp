@@ -22,6 +22,20 @@ type private Counter() =
     let c = createSignal 0 // @ctr
     member _.Bump() = c.Value <- c.Value + 1 // @ctrBump
 type private Slot = { mutable Held: Leaky }
+type SharedBox() =
+    member val SB = createSignal 0 // @sbox
+type private LeakBase() =
+    member val LB = createSignal 0 // @lbase
+type private LeakSub() =
+    inherit LeakBase()
+[<CustomEquality; NoComparison>]
+type private Custom =
+    { C: Signal<int> }
+    override this.Equals(other: obj) = obj.ReferenceEquals(this, other)
+    override this.GetHashCode() = 0
+type private Box2(l: Leaky) = member val Kept = l with get, set // @hold
+type private Latch() =
+    member val Held: obj = null with get, set
 
 let private build () =
     let count = createSignal 0 // @rcount
@@ -64,9 +78,14 @@ let private writeOpen () = opened.O.Value <- 2 // @openWrite
 let private counter = Counter()
 let private sameModel () = model = relabelled // @req
 // No Ranvier symbol and no project member: only the store into a holder's field keeps the unit from being skipped.
-let private hold (s: Slot) (l: Leaky) = s.Held <- l // @hold
+let private slotStore (s: Slot) (l: Leaky) = s.Held <- l // @slotStore
+// Its holder contact is an auto-property's setter.
+let private stash (l: Latch) (o: obj) = l.Held <- o // @stash
+let private leakSub (sink: obj -> unit) = sink (box (LeakSub()))
+let private custom = { C = createSignal 0 } // @ceq
+let private sameCustom () = custom = custom
 
 do
     bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()
     pairs (); reassign (); disposed (); leak ignore; writeOpen ()
-    counter.Bump (); ignore (sameModel ())
+    counter.Bump (); ignore (sameModel ()); leakSub ignore; ignore (sameCustom ())
