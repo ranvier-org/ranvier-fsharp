@@ -36,6 +36,14 @@ type private Custom =
 type private Box2(l: Leaky) = member val Kept = l with get, set // @hold
 type private Latch() =
     member val Held: obj = null with get, set
+type private CBase() =
+    member val CB = createSignal 0 // @ceqBase
+type private CSub() =
+    inherit CBase()
+    override _.Equals(other: obj) = (Console.WriteLine(other); false)
+    override _.GetHashCode() = 0
+type private ObjBase() =
+    member val OB = createSignal 0 // @objBase
 
 let private build () =
     let count = createSignal 0 // @rcount
@@ -84,8 +92,14 @@ let private stash (l: Latch) (o: obj) = l.Held <- o // @stash
 let private leakSub (sink: obj -> unit) = sink (box (LeakSub()))
 let private custom = { C = createSignal 0 } // @ceq
 let private sameCustom () = custom = custom
+let private compareBase () =
+    let cx: CBase = CSub() :> CBase
+    let cy = CBase()
+    cx = cy
+let private leakObj (sink: obj -> unit) = sink (box { new ObjBase() with member _.ToString() = "x" })
 
 do
     bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()
     pairs (); reassign (); disposed (); leak ignore; writeOpen ()
     counter.Bump (); ignore (sameModel ()); leakSub ignore; ignore (sameCustom ())
+    ignore (compareBase ()); leakObj ignore

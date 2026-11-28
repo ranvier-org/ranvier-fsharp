@@ -143,6 +143,12 @@ let tests =
           testCase "equality on a holder with its own Equals escapes it"
           <| fun () -> Expect.isTrue (infoAt "ceq").Escapes "(=) runs Custom.Equals, which may keep its argument"
 
+          testCase "equality on an unsealed holder class escapes it"
+          <| fun () -> Expect.isTrue (infoAt "ceqBase").Escapes "(=) on a CBase may run a subclass's Equals"
+
+          testCase "an object expression over a holder base escapes its fields"
+          <| fun () -> Expect.isTrue (infoAt "objBase").Escapes "sink gets an ObjBase, whose OB its constructor made"
+
           testCase "a method's receiver carries the instance's fields"
           <| fun () ->
               let write = writeAt "ctrBump"

@@ -256,6 +256,23 @@ let rec private mentionsHolder (t: FSharpType) : bool =
         elif t.IsGenericParameter then false
         else isHolder t || Seq.exists mentionsHolder t.GenericArguments)
 
+/// A project record, union or struct, or a sealed project class: a value of it is of exactly that type, so an interface
+/// slot or a virtual member called on it runs that type's own implementation.
+let private exactlyTyped (e: FSharpEntity) =
+    attempt false (fun () ->
+        e.Assembly.FileName.IsNone
+        && (e.IsFSharpRecord
+            || e.IsFSharpUnion
+            || e.IsValueType
+            || (e.IsClass
+                && e.Attributes
+                   |> Seq.exists (fun a ->
+                       a.AttributeType.TryFullName = Some "Microsoft.FSharp.Core.SealedAttribute"
+                       && (a.ConstructorArguments.Count = 0
+                           || (match snd a.ConstructorArguments[0] with
+                               | :? bool as b -> b
+                               | _ -> false))))))
+
 /// A project entity that declares no Equals, GetHashCode or CompareTo of its own (explicit interface implementations
 /// included) but compiler-generated ones, and neither does any base class up to System.Object or System.ValueType.
 let rec private ownEqualityGenerated (e: FSharpEntity) : bool =
@@ -278,7 +295,9 @@ let rec private ownEqualityGenerated (e: FSharpEntity) : bool =
 
 /// Structural equality, hashing and comparison of values of type t run no code but compiler-generated members,
 /// Object's, FSharp.Core's and Ranvier's (a node's are by reference): nothing that may keep an argument. A type
-/// parameter, obj, or another assembly's type may run anything. seen breaks cycles. False when the type cannot be read.
+/// parameter, obj, an interface, a project class that is not sealed (a subclass may override Equals), or another
+/// assembly's type may run anything, and so may a Ranvier type that is not a node over arguments that may. seen breaks
+/// cycles. False when the type cannot be read.
 let rec private plainEqualityWith (seen: HashSet<string>) (t: FSharpType) : bool =
     attempt false (fun () ->
         let t = stripAbbrev t
@@ -297,12 +316,18 @@ let rec private plainEqualityWith (seen: HashSet<string>) (t: FSharpType) : bool
 
             if e.IsArrayType then
                 args ()
-            elif e.Assembly.SimpleName = "Ranvier" || e.IsEnum || e.IsMeasure then
+            elif e.IsEnum || e.IsMeasure then
                 true
+            elif e.Assembly.SimpleName = "Ranvier" then
+                // A node compares by reference; any other Ranvier type may compare its arguments.
+                isNodeEntity e || args ()
             elif e.Assembly.FileName.IsNone then
+                // Equals is virtual: only a type no subclass can override is checked by its own members.
+                not e.IsInterface
+                && exactlyTyped e
                 // Met again inside itself: its members are already being checked.
-                not (seen.Add(t.Format(FSharpDisplayContext.Empty)))
-                || (ownEqualityGenerated e
+                && (not (seen.Add(t.Format(FSharpDisplayContext.Empty)))
+                    || ownEqualityGenerated e
                     // A class compares by reference; a record, union or struct by its fields.
                     && (not (e.IsFSharpRecord || e.IsFSharpUnion || e.IsValueType)
                         || (let instantiate (ft: FSharpType) =
@@ -396,23 +421,6 @@ let private generatedEquality (v: FSharpMemberOrFunctionOrValue) =
         && (match v.DeclaringEntity with
             | Some e -> e.Assembly.FileName.IsNone
             | None -> false))
-
-/// A project record, union or struct, or a sealed project class: a value of it is of exactly that type, so an interface
-/// slot called on it runs that type's own implementation.
-let private exactlyTyped (e: FSharpEntity) =
-    attempt false (fun () ->
-        e.Assembly.FileName.IsNone
-        && (e.IsFSharpRecord
-            || e.IsFSharpUnion
-            || e.IsValueType
-            || (e.IsClass
-                && e.Attributes
-                   |> Seq.exists (fun a ->
-                       a.AttributeType.TryFullName = Some "Microsoft.FSharp.Core.SealedAttribute"
-                       && (a.ConstructorArguments.Count = 0
-                           || (match snd a.ConstructorArguments[0] with
-                               | :? bool as b -> b
-                               | _ -> false))))))
 
 /// The symbol is a Ranvier symbol, or its type mentions a Ranvier entity. Or it is a holder type, a member or field of
 /// one (a constructor, an auto-property accessor), an anonymous holder's field, or its type mentions a holder:
@@ -1144,9 +1152,9 @@ type private Walker(model: ApiModel, file: string) =
             callsOpaque ()
             w.OpaqueBody(ctx, at (), x, ctx.Env)
             Refs []
-        | ObjectExpr(_, baseCall, overrides, interfaces) ->
+        | ObjectExpr(objType, baseCall, overrides, interfaces) ->
             callsOpaque ()
-            discard baseCall
+            let built = w.Walk(ctx, baseCall)
             let before = events.Count
 
             for o in overrides @ List.collect snd interfaces do
@@ -1156,7 +1164,11 @@ type private Walker(model: ApiModel, file: string) =
             if events.Count > before then
                 opaque <- true
 
-            Refs []
+            // Over a project holder class, the object is a value of that holder, built by the base constructor call.
+            if attempt false (fun () -> isHolder objType) then
+                Refs(w.RefsOf(ctx, built))
+            else
+                Refs []
         | TraitCall(_, name, _, _, _, args) ->
             callsOpaque ()
             let refs = args |> List.collect (fun a -> w.RefsOf(ctx, w.Walk(ctx, a)))
