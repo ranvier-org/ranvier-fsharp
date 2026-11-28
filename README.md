@@ -201,9 +201,13 @@ For code that uses the Ranvier reactive library, the server can read the graph t
   - Ranvier.View.WebCore.Hmr 0.1.3, together with Ranvier.View 0.2.0 only.
 
   Any other release is unmodelled: the graph says unknown for what it would have seen, never a confident verdict.
-- Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
+- Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect or binding twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
-- The analysis assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
+- Known limits, where the analysis may be confidently wrong:
+  - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
+  - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
+  - A Ranvier.View lambda inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When the lambda passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
+  - In Ranvier.View 0.2.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
 
 ```jsonc
 {

@@ -118,7 +118,9 @@ part (the loop at :1360-1377 in 0.2.0): the lambdas of one part are one reader, 
 TemplateDom.fs:695-696 (0.2.0), :770-771 (0.3.0, 0.4.0, 0.5.0), :772-773 (0.7.0). Direct listeners (`listenDirect`): :1464
 (0.2.0), :1544 (0.3.0), :1564 (0.4.0, 0.5.0), :1566 (0.7.0). `grep` finds no `Api.batch` in TemplateDom.fs or Placement.fs in
 any of the five. The doc comment of `TagBase.on` says "The handler runs unbatched" (Dsl.fs:179-180, identical in all five).
-I did not read `Graph.Run` itself: it is in the Ranvier core repository, which is not among the mirrors.
+`Graph.Run` itself, from documentation: the doc comment of `GraphExtensions.Graph.Run` in Ranvier 0.2.4's XML docs (the
+package cache's `ranvier/0.2.4/lib/net10.0/Ranvier.xml`) says it "Activates the graph, runs `body`, and restores the
+previous ambient graph". Its code was not read: it is in the Ranvier core repository, which is not among the mirrors.
 
 **Assumption 3: placed hooks run once, untracked.** `Api.runWithOwner owner (fun () -> Api.createEffect (fun () -> Api.untrack hook))`.
 The effect's body is `untrack hook`, so it subscribes to nothing and does not re-run.

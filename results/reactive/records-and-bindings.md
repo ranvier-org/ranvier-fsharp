@@ -7,6 +7,20 @@ expectation, the measured value is given and the difference explained. No analys
 
 Scratch files are under `<scratchpad>`, the session's scratchpad folder. They are not committed.
 
+**Re-measured after the final review's fix wave** (ruling FW-7), on 2026-11-29, with commits 780b133 (C1: what Ranvier.View
+hands a function value), 921add8 (I2: a project class's subclasses escape with it) and c1d08a2 (I1 pinned, no code change)
+on top of 8432b0b. Same copies, same probe, same method, Release build. Every count in sections 2, 3 and 6 reads the same as
+at 8432b0b, and so do the hazards (section 2.6: no new H1 to H3 warning, none `Violated`). What moved: the escaped-type set
+has one more type, which holds no node (section 2.5); the gate is this wave's (section 8); section 9 gives a timing. Why the
+fixes move no count here, measured here and read in the source:
+- C1 applies where the instance's type is named. On both copies the walk emits no `Lends` event and no new escape of an
+  instance. The lambdas that reach Ranvier.View through a project helper go through the generic `Styles.fs` helpers over
+  `'instance` (ruling T1-f), where the instance's type has no name, so there is nothing to lend or escape.
+- I2 applies to project class hierarchies. The walk emits no `Extends` event: AstroShowcase's one `inherit` is of
+  `TextWriter` (Harness.fs:215).
+- The probe outputs are `<scratchpad>\fw\rb\probe-asis-1.txt` to `-3.txt` (three runs, identical apart from the timing line)
+  and `probe-internal.txt`. The 8432b0b outputs are kept in `<scratchpad>\astro-rb\`.
+
 ## 1. Method (measured here)
 
 - **Copies.** `<scratchpad>\astro-rb\asis` is Task 1's copy of AstroShowcase, without `bin` and `obj`, restored. The
@@ -16,7 +30,9 @@ Scratch files are under `<scratchpad>`, the session's scratchpad folder. They ar
   `Configuration` property), the options are MSBuild's default Debug: `-o:...\obj\Debug\net10.0\AstroShowcase.dll`,
   `--optimize-`, `--define:DEBUG`, and one `-r:` naming `Ranvier.View.WebCore.Hmr` (probe output, first lines). The
   `#if DEBUG` branch with `Hmr.Dev.RunWith` at Program.fs:80 is therefore in the tree, as Task 1's F8 read it from the source
-  (not re-read here), and the hot-reload host is modelled (Task 2's H, section 5 below).
+  (not re-read here), and the hot-reload host is modelled (Task 2's H, section 5 below). The probe's line
+  `calls to ...RunWith in the tree: 0` is so by design: `RunWith` is a modelled view call (ViewModel.fs:215), walked as
+  Ranvier.View calls are, not a project `Call` event.
 - **Build.** One clean (`--no-incremental`) Release build of `RanvierFSharp.slnx` with the FCS build directory, 3 warnings
   and 0 errors, all three known (section 8). The measurement uses that build.
 - **Probe.** `<scratchpad>\lensprobe` (Program.fs, not committed) runs the server's own plan and extract
@@ -120,10 +136,12 @@ Measured here. Making `app` internal removes groups A' and B (14 writes), but th
 Why, from the escaped-types set after the fixpoint, and from the fixpoint's first pass (probe, `Project` read by reflection).
 Six holder types escape in both copies: `Host.Session`, `Kit.Flow`, `App.State`, `Harness.ErrorWatch`, `Host.Props` and
 `Harness.Run`. A holder type that escapes takes every node in its field sets with it, so `State`'s escape is what escapes the
-24 signals. What adds each type in the first pass:
+24 signals. Since the fix wave a seventh type is in the set, `Stage.Engine`, which holds no node (8432b0b: six). What adds
+each type in the first pass:
 
 | Type | Cause |
 |---|---|
+| `Engine` (since the fix wave) | `flush batch` (Stage.fs:412), a call from one of `Engine`'s `let` functions to another, whose receiver is `this`. Since I2, `this` in a project class is a holder value of its class even when the class holds no node, and the receiver of a member of a class that holds no node escapes (the callee's walk cannot follow it). `Engine` has no field set and no subclass, so its escape changes no node. |
 | `Session`, `Flow` | a public class: its constructor is a public function returning a holder of its class (the rule that a public constructor hands a project-built instance to outside code) |
 | `ErrorWatch` | `Console.SetError errors` (Harness.fs:346), given to code outside the project |
 | `Run` | `body run` (Harness.fs:416), an argument to an opaque function value |
@@ -158,6 +176,11 @@ that removing cause 2 would bring `internal` near 14: `State` would still escape
 sites), and `Session`, `Flow`, `ErrorWatch` and `Run` would still escape their types. So this measurement does not show
 that the design's figure of about 14 is reachable on AstroShowcase without changes to the app itself.
 
+The final review adds that two more rules read an empty intermediate state as unseen in the same way: `ResolveIn`'s
+top-level rule that a `Bound` name with no values is unknown (Join.fs:299-300 at the fix wave's head), and the `Hands` rule
+(Join.fs:431 and :680). The follow-up that tells "no values yet" from "unseen" is not fixed here (ruling T10-2). The `Lends`
+rule the fix wave adds avoids it: it counts a function value with no lambda as unseen only once the fixpoint has settled.
+
 ### 2.6 Item 5: the H1 to H3 warnings
 
 Measured here, in both copies: 8 hazards of any verdict, all RVR003 (H3), all verdict `Unknown`. There are 0 H1, 0 H2
@@ -181,9 +204,9 @@ that text are these 8 writes).
 
 | Task 1 (F1 to F9) | Now | Difference |
 |---|---|---|
-| F1: 6 holders in 32 types | 6 holder types in the escaped set, and they are the same six | Same. Task 1 named them by what makes them a holder; here each also escapes (section 2.5). |
+| F1: 6 holders in 32 types | 6 holder types in the escaped set, and they are the same six; since the fix wave the set also has `Stage.Engine`, which holds no node | Same. Task 1 named them by what makes them a holder; here each also escapes (section 2.5). `Engine` is not a holder: it is in the set because `this` in a project class is now a holder value of the class (I2). |
 | F2: 84 stores; 2 store a node-capable value (`set_State <- box state` App.fs:963, `set_StyleEl <- box el`) | the App.fs:963 store is the first-pass cause of `State`'s escape | The graph treats the one store that holds a project holder as a store, and `StyleEl` holds an element, not a node. |
-| F4: 30 user-code positions that escape under today's rules | the first-pass causes are `Console.SetError errors`, `body run`, the two public constructors, the `Hands` to `d5View` and the App.fs:963 store | Task 1 counted positions from the typed tree by syntax. The graph resolves each to a holder type: a position matters only when it reaches a holder. Two causes are new since Task 1: the public-constructor rule (Task 3) and `Hands` (Task 5), which Task 1 predates. |
+| F4: 30 user-code positions that escape under today's rules | the first-pass causes are `Console.SetError errors`, `body run`, the two public constructors, the `Hands` to `d5View` and the App.fs:963 store (since the fix wave also `flush batch` at Stage.fs:412, which escapes `Engine` and no node) | Task 1 counted positions from the typed tree by syntax. The graph resolves each to a holder type: a position matters only when it reaches a holder. Two causes are new since Task 1: the public-constructor rule (Task 3) and `Hands` (Task 5), which Task 1 predates. |
 | F4: 2 returns from a private function (`setup`, `propsOf`) | not a cause | A private function's result is not an escape. |
 | F5: 18 Ranvier.View binding arguments (16 `Yield`, `input.checked`, `input.value`) | 18 `Binding` nodes | Same. |
 | F5: 13 Ranvier.Css `whenActive` conditions, never lambdas at the call site | 0 nodes; the nodes they read carry `UnknownReaders` (10 nodes) | As ruled (T1-f): unknown, not modelled. |
@@ -259,7 +282,22 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 - **Parked, awaiting the owner.**
   - The RVR001 order check (`Hazards.fs` `ordered`, with its pinned test `a write before the computation reads the node is
     violated once something else wakes it`).
-  - Task 3's base-constructor `this`: a base constructor that leaks `this`, with a subclass with node fields, is not escaped.
+- **Closed in the fix wave.** Task 3's base-constructor `this` (8432b0b: a base constructor that leaks `this`, with a
+  subclass with node fields, was not escaped) is fixed by I2 (921add8), as is the wider case the final review found, a base's
+  `let` function reached through a base member. The tests are in `Reactive.Records`.
+- **Found in the fix wave, not fixed (measured here on probe fixtures, reported to the controller).**
+  - **A generic helper's instance (ruling T1-f).** A Ranvier.View lambda or function value inside a project helper over a
+    type parameter gets an instance whose type the view model cannot name. When it passes that instance on to code the graph
+    cannot see, the instance's type does not escape: a probe lambda that gives its instance to `Console.WriteLine` left the
+    signal in it with `Escapes` false. AstroShowcase's 13 `whenActive` conditions are of this shape. There `State` escapes by
+    other causes (section 2.5), so no AstroShowcase figure rests on it.
+  - **A component's `Setup` and `Root` (I1's check).** In Ranvier.View 0.2.0, `Component<'props>` inherits
+    `TemplateComponent`, whose `Setup` (the setup function) and `Root` (the template's node tree, with its bindings, handlers
+    and hooks as `Func<obj, ...>` values) are public, and `Setup` has a public constructor. The analysis gives a public
+    component outside props and, through the parts the component is built from (ruling T5-6), an outside instance for its
+    template (section 2.1 group B). It does not model outside code that runs the setup itself and keeps the instances it
+    builds, which would escape the instance's type, nor outside code that runs the template's handlers or bindings in a
+    context of its own.
 
 ## 7. Review Focus items and their tests
 
@@ -279,33 +317,62 @@ readers, and the writes to them say `+ unknown`. No write in the project says `w
 
 ## 8. The gate
 
-Measured here, on 2026-11-29, at the head of the branch. One clean (`--no-incremental`) Release build of `RanvierFSharp.slnx`
-with `-p:FickleFcsDir` set to the FCS build directory, then each suite unfiltered, one at a time, with
-`dotnet run --project tests/<suite> -c Release --no-build`. The Agent suite ran with its own `RFS_STATE_DIR`. Each run had a
-watcher with a time limit (Server 25 minutes, with a stack snapshot before any stop; Checker 120; the others 30). No run
-hung.
+Measured here, on 2026-11-29, at the head of the branch, at 8432b0b (Task 10) and again after the fix wave (FW-8). Each
+time: one clean (`--no-incremental`) Release build of `RanvierFSharp.slnx` with `-p:FickleFcsDir` set to the FCS build
+directory, then each suite unfiltered, one at a time, with `dotnet run --project tests/<suite> -c Release --no-build`. The
+Agent suite ran with its own `RFS_STATE_DIR`. Each run had a watcher with a time limit (Server 25 minutes, with a stack
+snapshot before any stop; Checker 120; the others 30).
 
-| Suite | Passed | Failed | Errored | Ignored |
-|---|---|---|---|---|
-| Rfs.Reactive.Tests | 215 | 0 | 0 | 2 |
-| Rfs.Server.Tests | 796 | 0 | 0 | 0 |
-| Rfs.Decl.Tests | 245 | 0 | 0 | 0 |
-| Rfs.Harness.Tests | 84 | 0 | 0 | 1 |
-| Rfs.Checkpoint.Tests | 12 | 0 | 0 | 0 |
-| Rfs.Agent.Tests | 44 | 0 | 0 | 0 |
-| Rfs.Lsp.Tests | 23 | 0 | 0 | 0 |
-| Rfs.Checker.Tests (ruling T10-1, run last) | 446 | 0 | 0 | 0 |
+| Suite | 8432b0b: passed, failed, errored, ignored | fix wave: passed, failed, errored, ignored |
+|---|---|---|
+| Rfs.Reactive.Tests | 215, 0, 0, 2 | 224, 0, 0, 2 (the 9 new tests of C1, I2 and I1) |
+| Rfs.Server.Tests | 796, 0, 0, 0 | hung twice, no count (below) |
+| Rfs.Decl.Tests | 245, 0, 0, 0 | 245, 0, 0, 0 |
+| Rfs.Harness.Tests | 84, 0, 0, 1 | 84, 0, 0, 1 |
+| Rfs.Checkpoint.Tests | 12, 0, 0, 0 | 12, 0, 0, 0 |
+| Rfs.Agent.Tests | 44, 0, 0, 0 | 44, 0, 0, 0 |
+| Rfs.Lsp.Tests | 23, 0, 0, 0 | 23, 0, 0, 0 |
+| Rfs.Checker.Tests (ruling T10-1, run last) | 446, 0, 0, 0 | not run in the fix wave (the controller runs it on the final tree) |
 
-- The Server suite ran once. It did not hang, and the known flake (`References.cancelling ends the request during the scan,
-  with a read held`) did not error, so no re-run was needed. It took 11 minutes 42 seconds.
+- At 8432b0b the Server suite ran once. It did not hang, and the known flake (`References.cancelling ends the request during
+  the scan, with a read held`) did not error, so no re-run was needed. It took 11 minutes 42 seconds.
+- In the fix wave the Server suite hung in both runs, the first and the one re-run the procedure allows, so it has no pass.
+  - Run 1 stopped printing about 10 minutes in and was stopped at 25 minutes, after a `dotnet-stack` snapshot: 22 of its
+    36 threads are in `PublishFixTests`' CPU burners, the known hang of `Publish fixes / 500 back-to-back edits keep the
+    editor's text`. Before the hang one test errored: `Completion.an edit of the file cancels an ad hoc check, and the read
+    runs on its text` counted 3 ad hoc checks where it expects 1. The `Completion` lists, run alone, pass on this tree and at
+    8432b0b (232 of 232 each, the latter in a detached worktree since removed), so the error is not this wave's: it came
+    while the burners held every core.
+  - Run 2 also stopped printing about 10 minutes in, with no error before, and was stopped at 25 minutes. Its snapshot
+    file is empty, so it does not show where the run hung.
+  - The known flake did not error in either run. The `Server.Reactive` list, run alone as a working check and not as the
+    gate, passes (49 of 49).
 - The Checker suite took 47 minutes 42 seconds. The addendum quotes 444 tests at the previous plan's baseline; this run has
   446. This plan's range changes no file under `src/Rfs.Checker` or `tests/Rfs.Checker.Tests` (`git diff --stat` over the
   range is empty), so the two extra tests predate this plan, or the 444 was counted differently.
 
-**Build warnings.** 3 warnings and 0 errors, all three known and none from this plan (paths shortened):
+**Build warnings.** 3 warnings and 0 errors, all three known and none from this plan, the same three in both builds (paths
+shortened):
 
 ```
 src\Rfs.Server\Workspace.fs(684,9): warning FS3511: This state machine is not statically compilable. A 'let rec' occurred in the resumable code specification. An alternative dynamic implementation will be used, which may be slower. Consider adjusting your code to ensure this state machine is statically compilable, or else suppress this warning.
 tests\Rfs.Server.Tests\PublishFixTests.fs(257,35): warning FS0066: This upcast is unnecessary - the types are identical
 tests\Rfs.Server.Tests\ReferencesIndexTests.fs(381,23): warning FS3511: This state machine is not statically compilable. A 'let rec' occurred in the resumable code specification. An alternative dynamic implementation will be used, which may be slower. Consider adjusting your code to ensure this state machine is statically compilable, or else suppress this warning.
 ```
+
+## 9. Timing of one graph build (measured here, after the fix wave)
+
+Ruling FW-6: a measurement, not a target. On this machine, with the Release build of the fix wave's head, the lens probe on
+the `asis` copy, three runs, each a fresh process. Each run times with `Stopwatch` the extraction of every source file (the
+server's plan and extract through `ProjectGraph.ReadFile`, with the check results already in hand) and `Join.build` over the
+515 fragments, then the same two steps again in the same process.
+
+| | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|
+| extraction, first build in the process | 6392 ms | 6453 ms | 6151 ms | 6392 ms |
+| join, first build | 571 ms | 605 ms | 567 ms | 571 ms |
+| extraction, the same build again | 3322 ms | 3130 ms | 3228 ms | 3228 ms |
+| join, again | 448 ms | 447 ms | 456 ms | 448 ms |
+
+The `internal` copy, one run: 6388 ms and 586 ms, then 3183 ms and 474 ms. That the first build costs more is the JIT and
+first-use work of the walk (general knowledge, not separated here).
