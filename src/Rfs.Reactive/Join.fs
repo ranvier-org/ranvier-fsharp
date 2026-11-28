@@ -148,6 +148,8 @@ type private Project(fragments: Fragment list, friends: bool) =
     let escapedTypes = HashSet<string>()
     /// Each holder type's fields that have a field set.
     let fieldsOf = Dictionary<string, HashSet<string>>()
+    /// Each project class's project subclasses that are holders (Extends): a value of the class may be one of them.
+    let subclasses = Dictionary<string, HashSet<string>>()
     /// Instance and props keys a project-built template, part or component over which reached code the graph cannot
     /// see (ruling T5-1): that code may mount or render it with values of its own, so each key's values include
     /// unknown. It grows during the fixpoint.
@@ -179,6 +181,7 @@ type private Project(fragments: Fragment list, friends: bool) =
                 | Bind(k, r) -> bind k r
                 // A store adds its value to the field set, whatever holder it goes through.
                 | Store(_, t, f, value, _) -> bind (Field(t, f)) value
+                | Extends(sub, b) -> add subclasses b sub |> ignore
                 | _ -> ()
 
         // A public template or component (after the friends rule): outside code may mount it with instances or props
@@ -440,13 +443,22 @@ type private Project(fragments: Fragment list, friends: bool) =
                     addParameter (Local l, 0) given
             | _ -> ()
 
-        // An escaped type's field sets escape with it, and so do the holders stored in them and the keys of the views.
+        // An escaped type's field sets escape with it, and so do the holders stored in them and the keys of the views. Its
+        // value may be a subclass instance (`this` in its constructor): its project subclasses escape too.
         let mutable grew = true
 
         while grew do
             grew <- false
 
             for t in List.ofSeq escapedTypes do
+                match subclasses.TryGetValue t with
+                | true, subs ->
+                    for sub in subs do
+                        if escapedTypes.Add sub then
+                            changed <- true
+                            grew <- true
+                | _ -> ()
+
                 for f in p.FieldsOf t do
                     let stored = p.Resolve(Bound(Field(t, f)))
 
@@ -494,7 +506,8 @@ let private framesOf (e: Event) =
     | Lends(_, _, _, fs) -> fs
     | Bind _
     | Store _
-    | Exposes _ -> []
+    | Exposes _
+    | Extends _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
 /// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or

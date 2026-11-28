@@ -118,6 +118,9 @@ type Event =
     /// enclosing function: value escapes unless fn may be only lambdas given to that parameter, whose first parameter
     /// then denotes it too.
     | Lends of fn: NodeRef * value: NodeRef * at: Site * frames: Frame list
+    /// Holder type sub is a project class with the project class baseType among its bases: `this` in the constructor and
+    /// members of baseType may be a sub, so when baseType escapes, sub escapes with it.
+    | Extends of sub: string * baseType: string
 
 type Definition =
     { Key: SymbolKey
@@ -210,6 +213,7 @@ module Fragment =
                 | Exposes(by, k) -> Exposes(key by, key k)
                 | Hands(view, value, at, fs) -> Hands(nodeRef view, nodeRef value, site at, frames fs)
                 | Lends(fn, value, at, fs) -> Lends(nodeRef fn, nodeRef value, site at, frames fs)
+                | Extends _ -> e
 
             let definition (d: Definition) =
                 { d with

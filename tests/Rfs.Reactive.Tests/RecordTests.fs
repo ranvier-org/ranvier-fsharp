@@ -140,6 +140,23 @@ let tests =
           testCase "a subclass given to opaque code escapes its base's fields"
           <| fun () -> Expect.isTrue (infoAt "lbase").Escapes "sink gets a LeakSub, whose LB its LeakBase constructor made"
 
+          testCase "a base constructor that leaks this escapes its subclass's fields"
+          <| fun () ->
+              Expect.isTrue (infoAt "thisBase").Escapes "sink gets this, a ThisBase"
+              Expect.isTrue (infoAt "thisSub").Escapes "this may be a ThisSub, whose TS outside code then reads"
+
+          testCase "a base let function that leaks self escapes its subclass's fields"
+          <| fun () ->
+              Expect.isTrue (infoAt "letBase").Escapes "publish gives self, a LetBase, to sink"
+              Expect.isTrue (infoAt "letSub").Escapes "LetSub().Publish gives the LetSub itself"
+
+          testCase "a base constructor that holds no node and leaks this escapes its subclass's fields"
+          <| fun () -> Expect.isTrue (infoAt "plainSub").Escapes "PlainBase's constructor gives sink a PlainSub"
+
+          testCase "a member of a base class that holds no node escapes its receiver"
+          <| fun () ->
+              Expect.isTrue (infoAt "plainLetSub").Escapes "PlainLetSub().Publish may give the PlainLetSub to unseen code"
+
           testCase "equality on a holder with its own Equals escapes it"
           <| fun () -> Expect.isTrue (infoAt "ceq").Escapes "(=) runs Custom.Equals, which may keep its argument"
 

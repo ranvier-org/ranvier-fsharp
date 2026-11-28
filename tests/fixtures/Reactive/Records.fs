@@ -44,6 +44,32 @@ type private CSub() =
     override _.GetHashCode() = 0
 type private ObjBase() =
     member val OB = createSignal 0 // @objBase
+// `this` in a base class's constructor and members is the subclass instance.
+type private ThisBase(sink: obj -> unit) as this =
+    do sink (box this)
+    member val TB = createSignal 0 // @thisBase
+type private ThisSub(sink: obj -> unit) =
+    inherit ThisBase(sink)
+    member val TS = createSignal 0 // @thisSub
+type private LetBase() as self =
+    let publish (sink: obj -> unit) = sink (box self)
+    member val LBN = createSignal 0 // @letBase
+    member _.Publish(sink: obj -> unit) = publish sink
+type private LetSub() =
+    inherit LetBase()
+    member val LS = createSignal 0 // @letSub
+// The same through a base class that holds no node.
+type private PlainBase(sink: obj -> unit) as this =
+    do sink (box this)
+type private PlainSub(sink: obj -> unit) =
+    inherit PlainBase(sink)
+    member val PS = createSignal 0 // @plainSub
+type private PlainLetBase() as self =
+    let publish (sink: obj -> unit) = sink (box self)
+    member _.Publish(sink: obj -> unit) = publish sink
+type private PlainLetSub() =
+    inherit PlainLetBase()
+    member val PLS = createSignal 0 // @plainLetSub
 
 let private build () =
     let count = createSignal 0 // @rcount
@@ -97,6 +123,10 @@ let private compareBase () =
     let cy = CBase()
     cx = cy
 let private leakObj (sink: obj -> unit) = sink (box { new ObjBase() with member _.ToString() = "x" })
+let private leakThis (sink: obj -> unit) = ThisSub(sink) |> ignore
+let private leakLet (sink: obj -> unit) = LetSub().Publish sink
+let private leakPlain (sink: obj -> unit) = PlainSub(sink) |> ignore
+let private leakPlainLet (sink: obj -> unit) = PlainLetSub().Publish sink
 
 do
     bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()

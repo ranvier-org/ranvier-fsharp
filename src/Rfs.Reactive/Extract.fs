@@ -234,6 +234,21 @@ let rec private holderBases (e: FSharpEntity) : string list =
             b.TypeDefinition.FullName :: holderBases b.TypeDefinition
         | _ -> [])
 
+/// The keys of a class's project base classes, holders or not, nearest first: `this` in the constructor and members of
+/// each may be a value of the class.
+let rec private projectBases (e: FSharpEntity) : string list =
+    attempt [] (fun () ->
+        match e.BaseType |> Option.map stripAbbrev with
+        | Some b when b.HasTypeDefinition && b.TypeDefinition.Assembly.FileName.IsNone ->
+            b.TypeDefinition.FullName :: projectBases b.TypeDefinition
+        | _ -> [])
+
+/// A type defined in the project. False when it cannot be read.
+let private isProjectType (t: FSharpType) : bool =
+    attempt false (fun () ->
+        let t = stripAbbrev t
+        t.HasTypeDefinition && t.TypeDefinition.Assembly.FileName.IsNone)
+
 /// The holder refs of a value of holder type t built in the project: its type's, then its project base holders'.
 let private holdersOf (t: FSharpType) : NodeRef list =
     let bases =
@@ -1045,9 +1060,10 @@ type private Walker(model: ApiModel, file: string) =
         | TypeLambda(_, x)
         | Coerce(_, x) -> w.Walk(ctx, x)
         | Value v -> w.ValueOf(ctx, v)
-        // Every instance of a holder class is built by the project's constructor: `this` in its constructor and in
-        // its let functions is a holder built in the project, of its class and of its base holder classes.
-        | ThisValue t when isHolder t -> Refs(holdersOf t)
+        // Every instance of a project class is built by the project's constructors: `this` in its constructor and in its
+        // let functions is a holder built in the project, of its class and of its base holder classes. It may be a
+        // subclass instance: Join escapes the subclasses with the class (Extends), also when the class holds no node.
+        | ThisValue t when isHolder t || isProjectType t -> Refs(holdersOf t)
         | Const _
         | DefaultValue _
         | ThisValue _
@@ -2798,8 +2814,14 @@ type private Walker(model: ApiModel, file: string) =
         // a project-built instance to outside code.
         match attempt None (fun () -> if v.IsConstructor then v.DeclaringEntity else None) with
         | Some owner when isHolderEntity owner ->
-            for k in attempt "" (fun () -> owner.FullName) :: holderBases owner do
+            let own = attempt "" (fun () -> owner.FullName)
+
+            for k in own :: holderBases owner do
                 emit (Bind(Returns key, Holder k))
+
+            // `this` in each base class's constructor and members may be a value of this class.
+            for b in projectBases owner do
+                emit (Extends(own, b))
         | _ -> ()
 
         // A value or result of a type that names a template or component: Join makes its instances or props unknown
