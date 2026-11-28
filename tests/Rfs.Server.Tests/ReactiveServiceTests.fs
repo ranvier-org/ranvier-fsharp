@@ -450,7 +450,7 @@ let tests =
               let! hint = hintAt s counter "@bump"
               Expect.stringEnds (hintText hint) " + unknown" "the write hint says the graph may miss readers"
 
-              // Mended, Display.fs is extracted, and the write lens names its effect
+              // Mended, Display.fs is extracted, and the write hint names its effect
               do! s.Lsp.DidChange(display, 2, replace s display "let broken : int = \"x\"" "let mended : int = 1")
 
               do!
@@ -855,11 +855,37 @@ let tests =
               Expect.equal locations.Length 1 "one effect"
               Expect.equal (num [ "range"; "start"; "line" ] locations.[0]) (markerLine s basics "@logEffect") "at @logEffect"
               Expect.equal (arguments.[1].["line"].GetValue<int>()) (markerLine s basics "@write2") "the write's line"
+
+              Expect.equal
+                  (arguments.[1].["character"].GetValue<int>())
+                  ((s.Lsp.Text basics).Split('\n').[markerLine s basics "@write2"].IndexOf "count.Value")
+                  "the write's start column"
+
               Expect.equal (partsOf hint |> List.filter (fun p -> not (isNull (below [ "command" ] p)))).Length 1 "only the effects part links"
               Expect.isTrue ((below [ "paddingLeft" ] hint).GetValue<bool>()) "padded on the left"
               Expect.isNull (below [ "kind" ] hint) "no kind"
               Expect.isNull (below [ "textEdits" ] hint) "no text edits"
               Expect.isNull (below [ "tooltip" ] hint) "no tooltip"
+          }
+
+          testTask "a hint comes only for a write that ends inside the range" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let line = markerLine s basics "@write2"
+              let parameters = textDocument [ "uri", JsonValue.Create(Paths.toUri basics) ]
+
+              parameters["range"] <-
+                  JsonNode.Parse $"""{{"start":{{"line":%d{line},"character":0}},"end":{{"line":%d{line + 1},"character":0}}}}"""
+
+              let! (answer: JsonNode), _ = s.Lsp.Request("textDocument/inlayHint", parameters)
+
+              let ranvier =
+                  [ for (h: JsonNode) in answer.AsArray() do
+                        if below [ "label" ] h :? JsonArray then
+                            yield h ]
+
+              Expect.equal [ for h in ranvier -> num [ "position"; "line" ] h ] [ line ] "only the hint of the write on that line"
           }
 
           testTask "the hint sits at the end of its line" {
@@ -1008,7 +1034,7 @@ let tests =
                   Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
           }
 
-          testTask "a lens moves with its write after an edit above it" {
+          testTask "a wake lens moves with its effect after an edit above it" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s
               let reactive = serviceOf s

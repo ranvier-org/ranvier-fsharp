@@ -10,6 +10,7 @@ open Rfs.Reactive
 
 /// The write lenses of `path` from the project's last graph, in line then column order; none while the project has no
 /// graph
+[<MethodImpl(MethodImplOptions.NoInlining)>]
 let private writes (service: ReactiveService) (graph: ProjectGraph) (path: string) : Queries.WriteLens list =
     match service.GraphOf graph with
     | ValueSome g -> Queries.writeLenses g path |> List.sortBy (fun l -> l.At.EndLine, l.At.Line, l.At.Column)
