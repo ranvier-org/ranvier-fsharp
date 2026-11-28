@@ -184,11 +184,23 @@ A name containing `argb` or `rgba` (`Color.FromArgb`, `let argbAccent = 0x80FBBF
 
 #### Ranvier analysis (opt-in)
 
-For code that uses the Ranvier reactive library, the server can read the graph the code builds from the compiler's typed tree, without running it. It is off by default. While it is off the server starts no worker thread, extracts nothing, and adds no lenses or diagnostics. Turn it on with the `RanvierAnalysis` key (`"FSharp.ranvierAnalysis": true` in VS Code) or the `--ranvier-analysis` CLI flag. The key can be switched while the server runs. Only projects with a `Ranvier.dll` reference are analysed.
+For code that uses the Ranvier reactive library, the server can read the graph the code builds from the compiler's typed tree, without running it. It is off by default. While it is off the server starts no worker thread, extracts nothing, and adds no lenses, inlay hints or diagnostics. Turn it on with the `RanvierAnalysis` key (`"FSharp.ranvierAnalysis": true` in VS Code) or the `--ranvier-analysis` CLI flag. The key can be switched while the server runs. Only projects with a `Ranvier.dll` reference are analysed.
 
-- On each signal write, a lens shows what the write may run, for example `may run 2 effects · via 3 memos · at end of batch`, or `wakes nothing`. Clicking it lists the effects.
-- On each effect and memo, a lens shows what can wake it, for example `woken by 3 signals · 7 write sites`. Clicking it lists the write sites.
-- Either lens ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
+- On each signal write, an inlay hint at the end of the write's last line shows what the write may run, for example `may run 2 effects · updates 3 bindings · via 3 memos · at end of batch`, or `wakes nothing`. Clicking the effects part or the bindings part lists them.
+  - The hint counts effects and Ranvier.View bindings.
+  - The Ranvier hints come while the analysis is on, whatever `FSharp.inlayHints.typeAnnotations` and `FSharp.inlayHints.parameterNames` say. VS Code's own `editor.inlayHints.enabled` still applies.
+- On each effect and memo, a code lens shows what can wake it, for example `woken by 3 signals · 7 write sites`. Clicking it lists the write sites.
+  - A line that carries a Ranvier lens gets no signature or references lens.
+  - With `"FSharp.lineLens.enabled": "replaceCodeLens"`, the Ranvier lenses are kept.
+- Either text ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
+- Signals held in record and class fields are followed by the field's type. A write through `s.Count` names the signal stored in that field of that type, and says `+ unknown` where the record may come from code the graph cannot see, for example a public function's parameter.
+- Ranvier.View bindings (the lambdas of a template that read signals), handlers, setup functions and props are modelled for these releases only:
+  - Ranvier.View and Ranvier.View.Dom 0.2.0;
+  - Ranvier.Css 0.1.1, 0.2.0, 0.3.0 and 0.3.1;
+  - Ranvier.Css.View 0.1.1;
+  - Ranvier.View.WebCore.Hmr 0.1.3, together with Ranvier.View 0.2.0 only.
+
+  Any other release is unmodelled: the graph says unknown for what it would have seen, never a confident verdict.
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
 - The analysis assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
@@ -329,7 +341,7 @@ All settings can be passed either in LSP `initializeParams.initializationOptions
 | --- | --- | --- | --- |
 | `AutomaticWorkspaceInit` | `bool` | `false` | Automatically discover and load `.slnx` / `.sln` / `.fsproj` at `rootUri` on `initialized` (set `true` for non-Ionide editors) |
 | `WorkspaceDiagnostics` | `bool` | `false` | Publish compiler diagnostics for unopened files across all loaded projects on load/reload (also available via `--workspace-diagnostics` CLI flag); live typing remains open-file-only until save |
-| `RanvierAnalysis` | `bool` | `false` | Ranvier reactive-graph lenses and `Ranvier` hazard warnings for projects that reference `Ranvier.dll` (also available via `--ranvier-analysis` CLI flag); see [Ranvier analysis (opt-in)](#ranvier-analysis-opt-in) |
+| `RanvierAnalysis` | `bool` | `false` | Ranvier reactive-graph write hints (inlay hints), wake lenses and `Ranvier` hazard warnings for projects that reference `Ranvier.dll` (also available via `--ranvier-analysis` CLI flag); see [Ranvier analysis (opt-in)](#ranvier-analysis-opt-in) |
 | `WorkspaceModePeekDeepLevel` | `int` | `2` | Directory recursion depth when scanning for solutions/projects |
 | `ExcludeProjectDirectories` | `string[]` | `[".git", "node_modules", ".ionide"]` | Directory names skipped during workspace discovery |
 | `KeywordsAutocomplete` | `bool` | `false` | Include F# language keywords in completion lists |
