@@ -166,6 +166,20 @@ let tests =
               // viaParam2 gets a lambda at one call and pick's result at the other, which passes its instance on.
               Expect.isTrue (infoOf (nodeAt "mixedNode")).Escapes "pick's function reaches Console.WriteLine with the Mixed"
 
+          testCase "a public Component<P> exposes its props and its template's instance"
+          <| fun () ->
+              // Ranvier.View 0.2.0's TemplateComponent.Root is public: outside code that holds publicHidden can take
+              // hiddenBar's handler from it and run it with an instance of its own. A private component hides both.
+              let props = writeAt "hiddenProps"
+              Expect.isTrue props.TargetUnknown "outside code may render publicHidden with its own props"
+              Expect.contains props.Targets (nodeAt "mountHidden") "and the project renders it with its own HP"
+              Expect.isTrue (writeAt "hiddenWrite").TargetUnknown "s may be an instance outside code gives Root's handler"
+
+              let kept = writeAt "keptProps"
+              Expect.isFalse kept.TargetUnknown "keptApp is private, and mountKept renders it"
+              Expect.equal kept.Targets [ nodeAt "mountKept" ] "props.KP is the signal mountKept renders with"
+              Expect.isFalse (writeAt "keptWrite").TargetUnknown "keptBar's instance is the Kept setupKept builds"
+
           testCase "a property writer is not a handler"
           <| fun () ->
               // propertyWith's writer runs in the render effect's commit: unmodelled, as a lambda given to opaque code is.

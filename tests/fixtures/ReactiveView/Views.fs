@@ -155,3 +155,32 @@ let private mixedBar: TemplateView<Mixed> =
     }
 
 let private mixedApp: Component<unit> = Component.template setupMixed mixedBar
+
+// A component over a private template. Component<'props> inherits TemplateComponent's public Setup and Root (Ranvier.View
+// 0.2.0): outside code that holds a public one can run the template's handlers with an instance of its own.
+type private Hidden = { HD: Signal<int> }
+type HiddenProps = { HP: Signal<int> }
+
+let private setupHidden (_: Setup) (p: HiddenProps) : Hidden =
+    p.HP.Value <- 1 // @hiddenProps
+    { HD = createSignal 0 }
+
+let private hiddenBar: TemplateView<Hidden> =
+    button (button.onClick (fun (s: Hidden) _ -> s.HD.Value <- 2)) { "h" } // @hiddenWrite
+
+let publicHidden: Component<HiddenProps> = Component.template setupHidden hiddenBar
+let internal mountHidden () = Component.render publicHidden { HP = createSignal 3 } // @mountHidden
+
+// The same with a private component.
+type private Kept = { KD: Signal<int> }
+type private KeptProps = { KP: Signal<int> }
+
+let private setupKept (_: Setup) (p: KeptProps) : Kept =
+    p.KP.Value <- 1 // @keptProps
+    { KD = createSignal 0 }
+
+let private keptBar: TemplateView<Kept> =
+    button (button.onClick (fun (s: Kept) _ -> s.KD.Value <- 2)) { "k" } // @keptWrite
+
+let private keptApp: Component<KeptProps> = Component.template setupKept keptBar
+let internal mountKept () = Component.render keptApp { KP = createSignal 4 } // @mountKept

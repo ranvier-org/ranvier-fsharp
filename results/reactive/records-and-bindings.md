@@ -69,7 +69,7 @@ that field. Where the holder may come from code the graph cannot see, the write 
 |---|---|---|---|
 | A. The holder is the parameter of a public function (or of one a public function calls) | App.fs:85 (`writeRow`, called from public `bump` and `cycle`), 114 to 128 (`goTo`, 9 writes), 137 (`togglePlay`), 141 (`cycleTrail`), 149 (`cycleGraphics`), 152 and 153 (`zoomBy`) | 15 | 15 |
 | A'. As A, `endLaunch` (private; its caller is a handler whose instance is unknown when `app` is public) | App.fs:996 | 1 | 0 |
-| B. The holder is the instance Ranvier.View hands to a handler, mounted hook or `onClick`, and `app` is public so outside code may mount the template with instances of its own | App.fs:1006, 1007, 1010, 1012, 1028, 1034, 1052, 1058, 1059, 1110, 1114, 1122, 1328 | 13 | 0 |
+| B. The holder is the instance Ranvier.View hands to a handler, mounted hook or `onClick`, and `app` is public. A `Component<'props>` is a Ranvier.View 0.2.0 `TemplateComponent`, whose `Root` (the template's node tree, which carries its handlers and hooks as `Func<obj, ...>` values) and `Setup` are public, so outside code that holds `app` may run the template's handlers and hooks with an instance of its own (measured here from the 0.2.0 assembly's metadata, and read in its source) | App.fs:1006, 1007, 1010, 1012, 1028, 1034, 1052, 1058, 1059, 1110, 1114, 1122, 1328 | 13 | 0 |
 | C. The holder is a `State` read back out of `Session.State` (`props.Session.State :?> State`): `Session` has a public constructor and a settable `obj` property, so outside code may store its own value there | Harness.fs:398, 474, 487, 715, 797, 802, 819, 821, 822; Program.fs:43 | 10 | 10 |
 | Total | | 39 | 25 |
 
