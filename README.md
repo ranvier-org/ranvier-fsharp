@@ -206,7 +206,7 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 - Known limits, where the analysis may be confidently wrong:
   - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
   - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
-  - A Ranvier.View lambda inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When the lambda passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
+  - A Ranvier.View lambda or function value inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When it passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
   - In Ranvier.View 0.2.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
 
 ```jsonc

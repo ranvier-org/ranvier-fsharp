@@ -8,8 +8,9 @@ expectation, the measured value is given and the difference explained. No analys
 Scratch files are under `<scratchpad>`, the session's scratchpad folder. They are not committed.
 
 **Re-measured after the final review's fix wave** (ruling FW-7), on 2026-11-29, with commits 780b133 (C1: what Ranvier.View
-hands a function value), 921add8 (I2: a project class's subclasses escape with it) and c1d08a2 (I1 pinned, no code change)
-on top of 8432b0b. Same copies, same probe, same method, Release build. Every count in sections 2, 3 and 6 reads the same as
+hands a function value), 921add8 (I2: a project class's subclasses escape with it), c1d08a2 (I1 pinned, no code change)
+and 70dcfeb (an interface is never plain for structural equality) on top of 8432b0b; the probe at 70dcfeb reads the same as
+at c1d08a2. Same copies, same probe, same method, Release build. Every count in sections 2, 3 and 6 reads the same as
 at 8432b0b, and so do the hazards (section 2.6: no new H1 to H3 warning, none `Violated`). What moved: the escaped-type set
 has one more type, which holds no node (section 2.5); the gate is this wave's (section 8); section 9 gives a timing. Why the
 fixes move no count here, measured here and read in the source:
@@ -298,6 +299,11 @@ checked by the Server suite's tests, `with the option off the hints are today's`
     template (section 2.1 group B). It does not model outside code that runs the setup itself and keeps the instances it
     builds, which would escape the instance's type, nor outside code that runs the template's handlers or bindings in a
     context of its own.
+  - **A project subclass of a Ranvier node class with its own `Equals` (ruling FW-15).** Structural equality (`=`) on a
+    holder treats a field of a Ranvier node type as plain, because `Signal`, `Memo`, `Effect` and `AsyncMemo` are unsealed
+    and treating them as not plain would make `=` on every holder of nodes escape its type. A project class that inherits one
+    of them and overrides `Equals` to hand the other value to unseen code would launder that value's nodes through `=`. Read
+    from the source, not shown on a probe.
 
 ## 7. Review Focus items and their tests
 
@@ -323,20 +329,29 @@ directory, then each suite unfiltered, one at a time, with `dotnet run --project
 Agent suite ran with its own `RFS_STATE_DIR`. Each run had a watcher with a time limit (Server 25 minutes, with a stack
 snapshot before any stop; Checker 120; the others 30).
 
-| Suite | 8432b0b: passed, failed, errored, ignored | fix wave: passed, failed, errored, ignored |
+| Suite | 8432b0b: passed, failed, errored, ignored | 70dcfeb, after the fix wave: passed, failed, errored, ignored |
 |---|---|---|
-| Rfs.Reactive.Tests | 215, 0, 0, 2 | 224, 0, 0, 2 (the 9 new tests of C1, I2 and I1) |
-| Rfs.Server.Tests | 796, 0, 0, 0 | hung twice, no count (below) |
+| Rfs.Reactive.Tests | 215, 0, 0, 2 | 225, 0, 0, 2 (the 10 new tests of C1, I2, I1 and FW-9) |
+| Rfs.Server.Tests | 796, 0, 0, 0 | 796, 0, 0, 0 (the second run; the first hung, below) |
 | Rfs.Decl.Tests | 245, 0, 0, 0 | 245, 0, 0, 0 |
 | Rfs.Harness.Tests | 84, 0, 0, 1 | 84, 0, 0, 1 |
 | Rfs.Checkpoint.Tests | 12, 0, 0, 0 | 12, 0, 0, 0 |
 | Rfs.Agent.Tests | 44, 0, 0, 0 | 44, 0, 0, 0 |
 | Rfs.Lsp.Tests | 23, 0, 0, 0 | 23, 0, 0, 0 |
-| Rfs.Checker.Tests (ruling T10-1, run last) | 446, 0, 0, 0 | not run in the fix wave (the controller runs it on the final tree) |
+| Rfs.Checker.Tests (ruling T10-1, run last) | 446, 0, 0, 0 | 446, 0, 0, 0 (46 minutes) |
+
+The 70dcfeb column is one clean build at 70dcfeb and every suite run against it with `--no-build` (this commit changes
+only Markdown). The fix wave's own runs, at c1d08a2's code before 70dcfeb, are in the bullets below.
 
 - At 8432b0b the Server suite ran once. It did not hang, and the known flake (`References.cancelling ends the request during
   the scan, with a read held`) did not error, so no re-run was needed. It took 11 minutes 42 seconds.
-- In the fix wave the Server suite hung in both runs, the first and the one re-run the procedure allows, so it has no pass.
+- At 70dcfeb the Server suite's first run hung: it stopped printing about 11 minutes in and was stopped at 25 minutes, after
+  a `dotnet-stack` snapshot taken before the stop. 37 threads, with 44 frames in `PublishFixTests`' burner closure
+  (`PublishFixTests+burners@84`): the known hang of `Publish fixes / 500 back-to-back edits keep the editor's text`. No test
+  failed or errored before it. While it hung, the test process held 21.6 of this machine's 24 cores and every other process
+  together about 2, so the starvation comes from the burners, not from other load. The one re-run, on the same build,
+  passed: 796 of 796 in 11 minutes 29 seconds.
+- In the fix wave's own runs, at c1d08a2's code, the Server suite hung in both runs, so they have no pass.
   - Run 1 stopped printing about 10 minutes in and was stopped at 25 minutes, after a `dotnet-stack` snapshot: 22 of its
     36 threads are in `PublishFixTests`' CPU burners, the known hang of `Publish fixes / 500 back-to-back edits keep the
     editor's text`. Before the hang one test errored: `Completion.an edit of the file cancels an ad hoc check, and the read
@@ -344,14 +359,15 @@ snapshot before any stop; Checker 120; the others 30).
     8432b0b (232 of 232 each, the latter in a detached worktree since removed), so the error is not this wave's: it came
     while the burners held every core.
   - Run 2 also stopped printing about 10 minutes in, with no error before, and was stopped at 25 minutes. Its snapshot
-    file is empty, so it does not show where the run hung.
+    file is empty, so it does not show where the run hung: that run's script redirected `dotnet-stack`'s output with `*>`,
+    which writes nothing; the 70dcfeb runs pipe it to the file instead.
   - The known flake did not error in either run. The `Server.Reactive` list, run alone as a working check and not as the
     gate, passes (49 of 49).
-- The Checker suite took 47 minutes 42 seconds. The addendum quotes 444 tests at the previous plan's baseline; this run has
+- At 8432b0b the Checker suite took 47 minutes 42 seconds. The addendum quotes 444 tests at the previous plan's baseline; this run has
   446. This plan's range changes no file under `src/Rfs.Checker` or `tests/Rfs.Checker.Tests` (`git diff --stat` over the
   range is empty), so the two extra tests predate this plan, or the 444 was counted differently.
 
-**Build warnings.** 3 warnings and 0 errors, all three known and none from this plan, the same three in both builds (paths
+**Build warnings.** 3 warnings and 0 errors, all three known and none from this plan, the same three in every build (paths
 shortened):
 
 ```
