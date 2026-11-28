@@ -14,6 +14,8 @@ type private Values =
       Lambdas: Set<Site>
       /// Holder values built in the project, by type key.
       Holders: Set<string>
+      /// Templates, parts and components built in the project, by the instance or props key they are over.
+      Views: Set<SymbolKey>
       /// Something the graph cannot name.
       Unknown: bool }
 
@@ -21,6 +23,7 @@ let private noValues =
     { Nodes = Set.empty
       Lambdas = Set.empty
       Holders = Set.empty
+      Views = Set.empty
       Unknown = false }
 
 let private unknownValues = { noValues with Unknown = true }
@@ -29,6 +32,7 @@ let private union (a: Values) (b: Values) =
     { Nodes = a.Nodes + b.Nodes
       Lambdas = a.Lambdas + b.Lambdas
       Holders = a.Holders + b.Holders
+      Views = a.Views + b.Views
       Unknown = a.Unknown || b.Unknown }
 
 /// The computation whose run some code is part of.
@@ -144,6 +148,10 @@ type private Project(fragments: Fragment list, friends: bool) =
     let escapedTypes = HashSet<string>()
     /// Each holder type's fields that have a field set.
     let fieldsOf = Dictionary<string, HashSet<string>>()
+    /// Instance and props keys a project-built template, part or component over which reached code the graph cannot
+    /// see (ruling T5-1): that code may mount or render it with values of its own, so each key's values include
+    /// unknown. It grows during the fixpoint.
+    let exposed = HashSet<SymbolKey>()
 
     do
         let bind (k: SymbolKey) (r: NodeRef) =
@@ -220,7 +228,8 @@ type private Project(fragments: Fragment list, friends: bool) =
 
     /// What a reference may denote, through Bind chains and parameters, in code whose Env has this scope. A name with
     /// no Bind is unknown, and so is a parameter of a function without a Definition. A field read denotes its field
-    /// set, plus unknown when its holder may come from unseen code, or when unseen code may set the field.
+    /// set, plus unknown when its holder may come from unseen code, or when unseen code may set the field. An exposed
+    /// instance or props key denotes its values plus unknown.
     member p.ResolveIn(scope: (SymbolKey * Values list) option, r: NodeRef) : Values =
         // The field reads whose holder is being resolved, and in which scope.
         let reading = HashSet<NodeRef * bool>()
@@ -232,6 +241,7 @@ type private Project(fragments: Fragment list, friends: bool) =
             | Node s -> { noValues with Nodes = Set.singleton s }
             | Unknown _ -> unknownValues
             | Holder t -> { noValues with Holders = Set.singleton t }
+            | ViewOf k -> { noValues with Views = Set.singleton k }
             | Param(f, _) when not (defs.ContainsKey f) -> unknownValues
             | Param(f, i) ->
                 match scope with
@@ -252,9 +262,12 @@ type private Project(fragments: Fragment list, friends: bool) =
                     | PropsOf _ -> None
                     | Local _ -> scope
 
-                match binds.TryGetValue k with
-                | true, rs -> rs |> Seq.map (go visited scope) |> Seq.fold union noValues
-                | _ -> unknownValues
+                let bound =
+                    match binds.TryGetValue k with
+                    | true, rs -> rs |> Seq.map (go visited scope) |> Seq.fold union noValues
+                    | _ -> unknownValues
+
+                if exposed.Contains k then union bound unknownValues else bound
             | FieldRead(from, t, f, settable) ->
                 let set = go visited None (Bound(Field(t, f)))
 
@@ -350,11 +363,29 @@ type private Project(fragments: Fragment list, friends: bool) =
                 parameters[key] <- after
                 changed <- true
 
-        // A holder value that reaches code the graph cannot see escapes its type.
+        // A holder value that reaches code the graph cannot see escapes its type. A template, part or component that does
+        // exposes its key: that code may mount or render it with values of its own.
         let escape (v: Values) =
             for t in v.Holders do
                 if escapedTypes.Add t then
                     changed <- true
+
+            for k in v.Views do
+                if exposed.Add k then
+                    changed <- true
+
+        // What an escape at these frames reaches: the value's holders and views, and the lambdas a function parameter in
+        // it was given, which may run here.
+        let escapeAt (r: NodeRef) (frames: Frame list) =
+            let v = p.Resolve r
+            escape v
+            let lambdas = v.Lambdas
+
+            if not lambdas.IsEmpty then
+                for env in p.EnvsOf frames do
+                    for l in lambdas do
+                        if add runs l env then
+                            changed <- true
 
         for e in events do
             match e with
@@ -389,20 +420,12 @@ type private Project(fragments: Fragment list, friends: bool) =
                     passed |> List.iteri (fun i v -> addParameter (g, i) v)
             | LambdaArg(l, g, i, _) when defs.ContainsKey g ->
                 addParameter (g, i) { noValues with Lambdas = Set.singleton l }
-            | Escape(r, _, frames) ->
-                let v = p.Resolve r
-                escape v
-                // A function parameter that escapes is applied or kept here: the lambdas given to it may run here.
-                let lambdas = v.Lambdas
-
-                if not lambdas.IsEmpty then
-                    for env in p.EnvsOf frames do
-                        for l in lambdas do
-                            if add runs l env then
-                                changed <- true
+            | Escape(r, _, frames) -> escapeAt r frames
+            // Handed to a template, part or component that may be unseen code's: that code receives the value.
+            | Hands(view, value, _, frames) when (p.Resolve view).Unknown -> escapeAt value frames
             | _ -> ()
 
-        // An escaped type's field sets escape with it, and so do the holders stored in them.
+        // An escaped type's field sets escape with it, and so do the holders stored in them and the keys of the views.
         let mutable grew = true
 
         while grew do
@@ -410,10 +433,16 @@ type private Project(fragments: Fragment list, friends: bool) =
 
             for t in List.ofSeq escapedTypes do
                 for f in p.FieldsOf t do
-                    for h in (p.Resolve(Bound(Field(t, f)))).Holders do
+                    let stored = p.Resolve(Bound(Field(t, f)))
+
+                    for h in stored.Holders do
                         if escapedTypes.Add h then
                             changed <- true
                             grew <- true
+
+                    for k in stored.Views do
+                        if exposed.Add k then
+                            changed <- true
 
         for key in opened do
             let passed = List.replicate defs[key].Params unknownValues
@@ -436,7 +465,8 @@ let private framesOf (e: Event) =
     | Write(_, _, _, _, _, fs)
     | Call(_, _, _, _, fs)
     | LambdaArg(_, _, _, fs)
-    | Escape(_, _, fs) -> fs
+    | Escape(_, _, fs)
+    | Hands(_, _, _, fs) -> fs
     | Bind _
     | Store _
     | Exposes _ -> []
@@ -607,6 +637,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             if isPublic k then
                 escapes.UnionWith (p.Resolve r).Nodes
         | Escape(r, _, _) -> escapes.UnionWith (p.Resolve r).Nodes
+        | Hands(view, value, _, _) when (p.Resolve view).Unknown -> escapes.UnionWith (p.Resolve value).Nodes
         | Store(into, _, _, value, _) ->
             // Stored through a holder that may be unseen code's.
             if (p.Resolve into).Unknown then

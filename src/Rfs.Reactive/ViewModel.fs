@@ -212,7 +212,14 @@ module ViewModel =
           yield "Ranvier.View.Dsl.Elements.Element`2.Delay", [ 0, ViewArg.Now, Some Nothing ]
           yield "Ranvier.View.Sugar.Builders.Element`2.Delay", [ 0, ViewArg.Now, Some Nothing ]
           // The hot-reload host: the props factory takes the window, not an instance.
-          yield "Ranvier.View.WebCore.Hmr.Dev.RunWith", [ 5, ViewArg.Props true, Some Nothing ] ]
+          yield "Ranvier.View.WebCore.Hmr.Dev.RunWith", [ 5, ViewArg.Props true, Some Nothing ]
+
+          // The Ranvier.Css builders (ruling T5-1a): at every checked release Delay is `read ()` and For is
+          // `items |> Seq.collect body` (results/reactive/view-versions.md section 2.5). UtilityBuilderBase's members serve
+          // utility { }, whenActive { }, the condition builders and Ranvier.Css.View's styles { }.
+          for builder in [ "DeclarationBuilder"; "StyledBuilder"; "StylesheetBuilder"; "UtilityBuilderBase" ] do
+              yield "Ranvier.Css." + builder + ".Delay", [ 0, ViewArg.Now, Some Nothing ]
+              yield "Ranvier.Css." + builder + ".For", [ 1, ViewArg.AtBuild, Some Nothing ] ]
         |> Map.ofList
 
     /// The surface classify covers (ruling X7), as one explicit list, written into each member table's header. An entry
@@ -353,32 +360,99 @@ module ViewModel =
 
     let private componentType = "Ranvier.View.Template.Component`1"
 
-    let private templateType = "Ranvier.View.Template.TemplateView`1"
-
     /// The type is defined in a view assembly. False when the type cannot be read.
     let isViewType (t: FSharpType) : bool =
         attempt false (fun () ->
             let t = strip t
             t.HasTypeDefinition && isViewAssembly t.TypeDefinition.Assembly.SimpleName)
 
-    /// The keys outside code reaches through a value of type t (§5.2): InstanceOf T for each TemplateView<T> the type
-    /// mentions, PropsOf P for each Component<P>, through abbreviations, generic arguments, functions and tuples. A
-    /// component hides its instance, and outside code mounts a template or renders a component with values of its own,
-    /// so neither one's type argument is looked into. A type argument without a key (a generic parameter) gives none.
+    /// The type parameter names the view assemblies give an instance: 'inst (templates, parts, sources, builders), 'i
+    /// (element types), 'instance (Ranvier.Css).
+    let private instanceNames = set [ "inst"; "instance"; "i" ]
+
+    /// The index of an entity's instance type parameter.
+    let private instancePosition (e: FSharpEntity) : int option =
+        attempt None (fun () -> e.GenericParameters |> Seq.tryFindIndex (fun g -> instanceNames.Contains g.Name))
+
+    /// A type's key, else a stable string for it (a function type, a generic parameter): it names the type a view value
+    /// is over, which only proves the value built; no field read consults it.
+    let stableKey (t: FSharpType) : string =
+        match typeKey t with
+        | Some k -> k
+        | None -> attempt "type:?" (fun () -> "type:" + (strip t).Format(FSharpDisplayContext.Empty))
+
+    /// A view value type (ruling T5-1): Component<P>, or a generic type of a view assembly over an instance (a type
+    /// parameter named inst, instance or i). Values of it carry a ViewOf flow. False when the type cannot be read.
+    let isViewValue (t: FSharpType) : bool =
+        attempt false (fun () ->
+            let t = strip t
+
+            t.HasTypeDefinition
+            && isViewAssembly t.TypeDefinition.Assembly.SimpleName
+            && t.GenericArguments.Count > 0
+            && (t.TypeDefinition.TryFullName = Some componentType
+                || (instancePosition t.TypeDefinition).IsSome))
+
+    /// The key the view values of type t are over: PropsOf P for Component<P>, InstanceOf T for the instance argument of
+    /// any other view value type; for an array of view values, its element's. None for any other type.
+    let viewKey (t: FSharpType) : SymbolKey option =
+        attempt None (fun () ->
+            let t = strip t
+
+            let t =
+                if t.HasTypeDefinition && t.TypeDefinition.IsArrayType then
+                    strip t.GenericArguments[0]
+                else
+                    t
+
+            if not (isViewValue t) then
+                None
+            elif t.TypeDefinition.TryFullName = Some componentType then
+                Some(PropsOf(stableKey t.GenericArguments[0]))
+            else
+                instancePosition t.TypeDefinition
+                |> Option.map (fun i -> InstanceOf(stableKey t.GenericArguments[i])))
+
+    /// The type is a view value type or mentions one, through abbreviations, generic arguments, functions and tuples.
+    /// False when the type cannot be read.
+    let rec mentionsViewValue (t: FSharpType) : bool =
+        attempt false (fun () ->
+            isViewValue t || (strip t).GenericArguments |> Seq.exists mentionsViewValue)
+
+    /// The keys outside code reaches through a value of type t (§5.2, ruling T5-2): PropsOf P for each Component<P> the
+    /// type mentions (a component hides its instance), InstanceOf T for each other view value type over T, and InstanceOf
+    /// for each project type argument of any other generic view-assembly type, through abbreviations, generic arguments,
+    /// functions and tuples. Outside code mounts or renders such a value with values of its own, so a view value's own
+    /// type argument is not looked into. A type argument without a key (a generic parameter) gives none.
     let rec templateKeys (t: FSharpType) : SymbolKey list =
         attempt [] (fun () ->
             let t = strip t
 
-            let name =
-                if t.HasTypeDefinition && t.GenericArguments.Count = 1 then
-                    t.TypeDefinition.TryFullName
-                else
-                    None
+            let projectKey (a: FSharpType) =
+                attempt None (fun () ->
+                    let a = strip a
 
-            match name with
-            | Some n when n = templateType -> typeKey t.GenericArguments[0] |> Option.map InstanceOf |> Option.toList
-            | Some n when n = componentType -> typeKey t.GenericArguments[0] |> Option.map PropsOf |> Option.toList
-            | _ -> t.GenericArguments |> Seq.collect templateKeys |> Seq.distinct |> List.ofSeq)
+                    if a.IsAnonRecordType || (a.HasTypeDefinition && a.TypeDefinition.Assembly.FileName.IsNone) then
+                        typeKey a
+                    else
+                        None)
+
+            if isViewValue t then
+                if t.TypeDefinition.TryFullName = Some componentType then
+                    typeKey t.GenericArguments[0] |> Option.map PropsOf |> Option.toList
+                else
+                    instancePosition t.TypeDefinition
+                    |> Option.bind (fun i -> typeKey t.GenericArguments[i])
+                    |> Option.map InstanceOf
+                    |> Option.toList
+            elif
+                t.HasTypeDefinition
+                && isViewAssembly t.TypeDefinition.Assembly.SimpleName
+                && t.GenericArguments.Count > 0
+            then
+                t.GenericArguments |> Seq.choose projectKey |> Seq.distinct |> Seq.map InstanceOf |> List.ofSeq
+            else
+                t.GenericArguments |> Seq.collect templateKeys |> Seq.distinct |> List.ofSeq)
 
     /// The 'props of the first Component<_> among the types.
     let private propsTypeIn (types: FSharpType list) : string option =

@@ -134,7 +134,8 @@ let private isReactiveEntity (e: FSharpEntity) =
                | Some("Ranvier.IReactive`1" | "Ranvier.ITryReactive`1") -> true
                | _ -> false))
 
-/// A value of this type can be a node, or a tuple or option holding one. A collection, or a record that is not a
+/// A value of this type can be a node or a view value (ViewModel.isViewValue: a template, part or component, which
+/// carries a ViewOf flow), or a tuple or option holding one. A collection, or a record that is not a
 /// holder (isHolder), is not one: storing a node in it is an Escape, and taking one out is Unknown. A holder's fields
 /// are followed by type instead. Nor is a Ranvier data type, one that implements
 /// neither IReactive nor ITryReactive: a parameter of one is then unbound, and using it in a written value is opaque.
@@ -154,6 +155,8 @@ let rec private canBeNode (t: FSharpType) : bool =
             isRanvierObjectOr true e
             || isReactiveEntity e
             || e.IsInterface
+            // A template, part or component carries a ViewOf flow (ruling T5-1).
+            || ViewModel.isViewValue t
             || (match e.TryFullName with
                 | Some "System.Object" -> true
                 | Some("Microsoft.FSharp.Core.FSharpOption`1" | "Microsoft.FSharp.Core.FSharpValueOption`1") ->
@@ -1070,8 +1073,14 @@ type private Walker(model: ApiModel, file: string) =
 
             Refs []
         | Call(obj, m, typeArgs, methodArgs, args) -> w.Call(ctx, e, obj, m, typeArgs @ methodArgs, args)
-        | NewObject(ctor, _, args) ->
+        | NewObject(ctor, typeArgs, args) ->
+            // An element or builder of a checked Ranvier.View release is classified as a call is (ruling T5-1b).
+            let view =
+                lazy (attempt None (fun () -> ViewModel.classify ctor [ for a in args -> a.Type ] e.Type))
+
             match ApiModel.roleOf model ctor with
+            | None when not (inProject ctor) && view.Value.IsSome ->
+                w.View(ctx, at (), None, ctor, typeArgs, args, view.Value.Value, e.Type)
             | None when inProject ctor && isHolder e.Type ->
                 // The constructor body's stores and the call's parameters carry the arguments. Its value is what the
                 // constructor returns: a holder of its class, or unknown when it has no Definition.
@@ -1489,14 +1498,15 @@ type private Walker(model: ApiModel, file: string) =
             args: FSharpExpr list
         ) : Flow =
         let at = site e.Range
-        let holderResult = attempt true (fun () -> isHolder e.Type)
+        // What a project function returns is followed when it is a holder or a view value.
+        let holderResult = attempt true (fun () -> isHolder e.Type || ViewModel.isViewValue e.Type)
         // How a checked Ranvier.View release runs each argument; None for any other member, walked as before.
         let view =
             lazy (attempt None (fun () -> ViewModel.classify m [ for a in args -> a.Type ] e.Type))
 
         match ApiModel.roleOf model m with
         | Some role -> w.Ranvier(ctx, e, at, obj, args, role)
-        | None when view.Value.IsSome -> w.View(ctx, at, obj, m, typeArgs, args, view.Value.Value)
+        | None when view.Value.IsSome -> w.View(ctx, at, obj, m, typeArgs, args, view.Value.Value, e.Type)
         | None when isFSharpCore m -> w.Core(ctx, e, at, obj, m, typeArgs, args)
         | None when obj.IsNone && args.IsEmpty && moduleValue m -> w.ValueOf(ctx, m)
         | None when obj.IsSome && (autoProperty m).IsSome -> w.AutoProperty(ctx, at, obj.Value, m, args)
@@ -1508,8 +1518,8 @@ type private Walker(model: ApiModel, file: string) =
             | Some(receiver, implementation) -> w.ProjectCall(ctx, at, Some receiver, implementation, args, false, holderResult)
             | None -> w.OpaqueCall(ctx, at, obj, args)
 
-    /// A call into a checked Ranvier.View release (§5.2): each argument walked as Ranvier.View runs it. Its value is no
-    /// node: the templates, parts and components it builds carry none the walk follows.
+    /// A call into a checked Ranvier.View release (§5.2): each argument walked as Ranvier.View runs it. Its value is the
+    /// template, part or component it builds: a ViewOf of the key resultType is over (ruling T5-1), or no node.
     member w.View
         (
             ctx: Ctx,
@@ -1518,13 +1528,31 @@ type private Walker(model: ApiModel, file: string) =
             m: FSharpMemberOrFunctionOrValue,
             typeArgs: FSharpType list,
             args: FSharpExpr list,
-            call: ViewCall
+            call: ViewCall,
+            resultType: FSharpType
         ) : Flow =
         callsOpaque ()
 
+        // The view values composed into what this call builds, with the key each is over, and the values Ranvier.View
+        // hands to the composed values over a key: props to a component, an instance to a template.
+        let composed = ResizeArray<SymbolKey option * NodeRef list>()
+        let handed = ResizeArray<SymbolKey * NodeRef list>()
+
+        // A view value composed here: its refs. An array of view values the walk does not follow is unknown, as the
+        // type rule makes any other value of a view value type.
+        let compose (t: FSharpType) (flow: Flow) =
+            let key = ViewModel.viewKey t
+
+            let refs =
+                match w.RefsOf(ctx, flow) |> List.distinct with
+                | [] when key.IsSome -> [ Unknown "a view value the walk does not follow" ]
+                | refs -> refs
+
+            composed.Add((key, refs))
+
         // An element or a builder is composed into the template; any other receiver goes to code outside the project.
         match obj with
-        | Some o when ViewModel.isViewType o.Type -> w.Walk(ctx, o) |> ignore
+        | Some o when ViewModel.isViewType o.Type -> compose o.Type (w.Walk(ctx, o))
         | Some o -> w.EscapeArg(ctx, at, o)
         | None -> ()
 
@@ -1540,6 +1568,15 @@ type private Walker(model: ApiModel, file: string) =
         let instanceFirst (i: int) (p: FSharpMemberOrFunctionOrValue) =
             if i = 0 then w.InstanceParam(call, p) else ruled p
 
+        // A value Ranvier.View hands, by key, to the view values composed here (Props false, Instance): bound, and handed.
+        let give (key: SymbolKey) (flow: Flow) =
+            let refs = w.RefsOf(ctx, flow) |> List.distinct
+
+            for r in refs do
+                emit (Bind(key, r))
+
+            handed.Add((key, refs))
+
         args
         |> List.iteri (fun i a ->
             match List.tryItem i call.Args with
@@ -1554,40 +1591,80 @@ type private Walker(model: ApiModel, file: string) =
                 | Some walked -> w.Escape(walked.Inner, walked.At, walked.Result)
                 | None -> ()
             | Some ViewArg.Setup ->
-                // Its Setup context, then its props. What it returns is the instance, which Ranvier.View hands only to
-                // the template's functions.
+                // Its Setup context, then its props. What it returns is the instance, which Ranvier.View hands to the
+                // template it is given.
                 let param (i: int) (p: FSharpMemberOrFunctionOrValue) =
                     if i = 1 then w.PropsParam(call, p) else ruled p
 
-                w.Gives(InstanceOf, call.Instance, w.ViewOnce(ctx, at, a, applied i 2, param), "an instance a setup the walk does not see returns")
+                let given =
+                    w.Gives(InstanceOf, call.Instance, w.ViewOnce(ctx, at, a, applied i 2, param), "an instance a setup the walk does not see returns")
+
+                for t in Option.toList call.Instance do
+                    handed.Add((InstanceOf t, given))
             | Some(ViewArg.Props false) ->
                 let flow = w.Walk(ctx, a)
 
                 match call.PropsType with
                 | Some t when attempt None (fun () -> ViewModel.typeKey a.Type) = Some t ->
-                    // Ranvier.View hands the props only to the component's setup.
-                    for r in w.RefsOf(ctx, flow) |> List.distinct do
-                        emit (Bind(PropsOf t, r))
+                    // Ranvier.View hands the props to the component's setup.
+                    give (PropsOf t) flow
                 | _ ->
                     w.Expose a.Type
                     w.Escape(ctx, at, flow)
             | Some(ViewArg.Props true) ->
-                w.Gives(PropsOf, call.PropsType, w.ViewOnce(ctx, at, a, applied i 1, instanceFirst), "props a factory the walk does not see returns")
+                let given =
+                    w.Gives(PropsOf, call.PropsType, w.ViewOnce(ctx, at, a, applied i 1, instanceFirst), "props a factory the walk does not see returns")
+
+                for t in Option.toList call.PropsType do
+                    handed.Add((PropsOf t, given))
             | Some ViewArg.AtBuild -> w.Slot(ctx, at, false, Slot.Loop, a) |> ignore
             | Some ViewArg.Now -> w.Slot(ctx, at, false, Slot.RunsNow, a) |> ignore
             | Some ViewArg.Instance ->
                 let flow = w.Walk(ctx, a)
 
                 match attempt None (fun () -> ViewModel.typeKey a.Type) |> Option.orElse call.Instance with
-                | Some t ->
-                    for r in w.RefsOf(ctx, flow) |> List.distinct do
-                        emit (Bind(InstanceOf t, r))
+                | Some t -> give (InstanceOf t) flow
                 | None ->
                     w.Expose a.Type
                     w.Escape(ctx, at, flow)
-            | Some ViewArg.Composed -> w.Walk(ctx, a) |> ignore
+            | Some ViewArg.Composed ->
+                // A ParamArray's array composes each element (ruling T5-1b).
+                match strip a with
+                | NewArray(_, elements) ->
+                    for x in elements do
+                        compose x.Type (w.Walk(ctx, x))
+                | _ -> compose a.Type (w.Walk(ctx, a))
             | Some ViewArg.Unmodelled
             | None -> w.EscapeArg(ctx, at, a))
+
+        // A value handed by key goes to the view values composed over that key; with none, to code the walk cannot see.
+        for key, values in handed do
+            let receivers =
+                [ for k, refs in composed do
+                      if k = Some key then
+                          yield! refs ]
+
+            if receivers.IsEmpty then
+                w.EscapeRefs(ctx, at, values)
+            else
+                for view in receivers do
+                    for value in values do
+                        w.HandTo(ctx, at, view, value)
+
+        // The instance this call's templates and parts get (the call's instance type, and the one each composed view value
+        // is over) goes to every view value composed here: when one may be unseen code's, every instance of the type
+        // escapes.
+        for key, refs in composed do
+            let own =
+                match key with
+                | Some(InstanceOf _ as k) -> [ k ]
+                | _ -> []
+
+            let instances = [ for t in Option.toList call.Instance -> InstanceOf t ] @ own |> List.distinct
+
+            for view in refs do
+                for k in instances do
+                    w.HandTo(ctx, at, view, Bound k)
 
         // A component whose instance Ranvier.View builds itself, from a class or from static members: the templates over
         // its type get an instance the walk does not see. A type the call does not name is left without, so unknown.
@@ -1597,7 +1674,15 @@ type private Walker(model: ApiModel, file: string) =
             for t in List.distinct types do
                 emit (Bind(InstanceOf t, Unknown "a component whose instance Ranvier.View builds"))
 
-        Refs []
+        match ViewModel.viewKey resultType with
+        | Some k -> Refs [ ViewOf k ]
+        | None -> Refs []
+
+    /// value goes to the view value view: a Hands event, unless view is a ViewOf, which the project built.
+    member _.HandTo(ctx: Ctx, at: Site, view: NodeRef, value: NodeRef) : unit =
+        match view with
+        | ViewOf _ -> ()
+        | _ -> emit (Hands(view, value, at, ctx.Frames))
 
     /// A binding (§5.2): the lambda is a Binding node at its site, Many through its Lambda frame, whose body Ranvier.View
     /// runs tracked on each run, with the instance. readsResult: Ranvier.View reads the Value of what it returns (Dsl.from);
@@ -1624,26 +1709,34 @@ type private Walker(model: ApiModel, file: string) =
         w.ViewLambda(ctx, at, a, count, (fun l -> Untracked :: Lambda l :: ctx.Frames), May, param, ignore)
 
     /// What a setup or a props factory returns becomes the values of key of the type named (InstanceOf T, PropsOf P),
-    /// which Ranvier.View hands only to the project's functions: Binds, no escape. A result with no ref, of a type that
-    /// may hold a node, gives an unknown value (ruling T5-4). When the walk does not see the result (no lambda, or fewer
-    /// parameters than Ranvier.View gives), the key gets an unknown value and the result escapes; with no type named, the
-    /// result escapes.
-    member w.Gives(key: string -> SymbolKey, named: string option, walked: Walked option, why: string) : unit =
+    /// which Ranvier.View hands to the template or component it is given: Binds, no escape, and the refs bound, which
+    /// the caller hands on. A result with no ref, of a type that may hold a node, gives an unknown value (ruling T5-4).
+    /// When the walk does not see the result (no lambda, or fewer parameters than Ranvier.View gives), the key gets an
+    /// unknown value and the result escapes; with no type named, the result escapes.
+    member w.Gives(key: string -> SymbolKey, named: string option, walked: Walked option, why: string) : NodeRef list =
         match walked, named with
         | Some walked, Some t when walked.Complete ->
             match w.RefsOf(walked.Inner, walked.Result) |> List.distinct with
-            | [] when attempt true (fun () -> mayHold walked.ResultType) -> emit (Bind(key t, Unknown why))
+            | [] when attempt true (fun () -> mayHold walked.ResultType) ->
+                emit (Bind(key t, Unknown why))
+                []
             | refs ->
                 for r in refs do
                     emit (Bind(key t, r))
+
+                refs
         | Some walked, _ ->
             w.Escape(walked.Inner, walked.At, walked.Result)
 
             for t in Option.toList named do
                 emit (Bind(key t, Unknown why))
+
+            []
         | None, _ ->
             for t in Option.toList named do
                 emit (Bind(key t, Unknown why))
+
+            []
 
     /// A function argument Ranvier.View runs: the lambda's first count curried parameters bound by param (from their
     /// position), and its innermost body walked in frames (from the lambda's site) with certainty; start runs before the
@@ -1900,8 +1993,11 @@ type private Walker(model: ApiModel, file: string) =
         let key = keyOf file m
         let all = Option.toList obj @ args
 
+        // A view value passed to a parameter typed as one flows into the callee, as a holder does.
         let typedAs (t: FSharpType) =
-            mentionsOr false (isRanvierObjectOr false) false t || attempt false (fun () -> isHolder t)
+            mentionsOr false (isRanvierObjectOr false) false t
+            || attempt false (fun () -> isHolder t)
+            || ViewModel.mentionsViewValue t
 
         let declared =
             let ps =
@@ -2569,8 +2665,13 @@ type private Walker(model: ApiModel, file: string) =
 
         let result = w.Walk(ctx, body)
 
-        if isFunction && attempt false (fun () -> isHolder v.ReturnParameter.Type) then
-            // What a function returns, when its declared return type is a holder, is followed through Returns key.
+        if
+            isFunction
+            && attempt false (fun () ->
+                isHolder v.ReturnParameter.Type || ViewModel.isViewValue v.ReturnParameter.Type)
+        then
+            // What a function returns, when its declared return type is a holder or a view value, is followed through
+            // Returns key; a public function's escapes through the public-key rule.
             for r in w.RefsOf(ctx, result) |> List.distinct do
                 match r with
                 | Node _ -> emit (Escape(r, site body.Range, ctx.Frames))

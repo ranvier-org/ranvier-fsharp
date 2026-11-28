@@ -213,6 +213,31 @@ fixture's references.
 - **Hmr 0.1.3** has no baseline. Its table is the evidence for the by-name row: `Dev.RunWith`'s sixth argument (index 5, declared
   `Window -> 'props`) is the props factory; no fixture references it.
 
+### 2.5 Ranvier.Css builders: `Delay` runs its thunk now, `For` runs its body in a loop (Task 5, ruling T5-1a)
+
+Read with `git show <commit>:<path>` from the Ranvier.Css mirror, at the commits of section 2 (measured). Every builder's `Delay`
+is `member _.Delay(read: unit -> ...) = read ()`: the thunk runs during the builder's own call chain, so its role is `Now`.
+Every `For` is `items |> Seq.collect body |> Seq.toList`, or for the utility builder `items |> Seq.collect (fun item -> (body item).Nodes)`:
+the body runs once per item, there, so its role is `AtBuild`. The item sequence (argument 0) stays `Unmodelled`.
+
+| Member (`src/Ranvier.Css/...`) | 0.1.1 (54cb13f) | 0.2.0 (c2c76c7) | 0.3.0 (3c0a446) | 0.3.1 (c2fb26e) |
+|---|---|---|---|---|
+| `DeclarationBuilder.Delay` (Styles.fs) | :261 | :262 | :262 | :359 |
+| `DeclarationBuilder.For` (Styles.fs) | :264-265 | :265-266 | :265-266 | :362-363 |
+| `StyledBuilder.Delay` (Styles.fs) | :289 | :290 | :290 | :387 |
+| `StyledBuilder.For` (Styles.fs) | :292-293 | :293-294 | :293-294 | :390-391 |
+| `StylesheetBuilder.Delay` (Styles.fs) | :313 | :314 | :314 | :411 |
+| `StylesheetBuilder.For` (Styles.fs) | :316-317 | :317-318 | :317-318 | :414-415 |
+| `UtilityBuilderBase.Delay`, both overloads (Utilities.fs) | :113, :115 | :113, :115 | :113, :115 | :113, :115 |
+| `UtilityBuilderBase.For`, both overloads (Utilities.fs) | :118-123, :126-131 | the same | the same | the same |
+
+- `UtilityBuilderBase` is the base of `UtilityBuilder` (Utilities.fs:134 in all four), so its members serve `utility { }`, the condition
+  builders and Ranvier.Css.View's `styles { }`. The typed tree names the base's members (records-probe F7: 351 `UtilityBuilderBase.Delay`
+  calls in AstroShowcase).
+- Ranvier.Css.View 0.1.1 has no builder member with a function-typed parameter of its own (its table lists only the `CssView` readers).
+- No checked release does something else, so no release leaves `checkedVersions`. The regenerated tables for Ranvier.Css 0.1.1 to 0.3.1
+  change in these rows only (`Unmodelled` becomes `Now` or `AtBuild`), and every release's table still equals 0.1.1's.
+
 ## 3. H: the hot-reload host (`Ranvier.View.WebCore.Hmr` 0.1.3)
 
 Source: the Ranvier.View repository, `src/Ranvier.View.WebCore.Hmr`, version `0.1.3` at 2ecd89e (`Ranvier.View.WebCore.Hmr.fsproj`,

@@ -102,6 +102,29 @@ let tests =
           testCase "a binding is many"
           <| fun () -> Expect.isTrue (infoOf (bindingAt "bText")).Many "one binding per mounted instance"
 
+          testCase "props given to a component the graph did not build escape"
+          <| fun () ->
+              // mountWith is public: outside code chooses c, whose setup then receives lone.
+              Expect.isTrue (infoOf (nodeAt "lone")).Escapes "lone goes to a component outside code may supply"
+
+          testCase "an instance given to a template the graph did not build escapes"
+          <| fun () ->
+              // makeWith is public: outside code chooses t, whose bindings and handlers then receive setupLent's Lent.
+              Expect.isTrue (infoOf (nodeAt "lent")).Escapes "the Lent setupLent builds goes to an outside template"
+
+          testCase "a project-built component keeps its props"
+          <| fun () ->
+              Expect.isFalse (writeAt "startWrite").TargetUnknown "viewApp, which mountIt renders, is the project's"
+              Expect.isFalse (writeAt "vbump").TargetUnknown "bar, which viewApp mounts, is the project's"
+              Expect.isFalse (infoOf (nodeAt "vcount")).Escapes "State reaches only the project's templates"
+
+          testCase "a public part exposes its instance"
+          <| fun () ->
+              // Outside code may put publicPart into a template of its own, over a PartState of its own.
+              let write = writeAt "partWrite"
+              Expect.isTrue write.TargetUnknown "s may be an outside PartState"
+              Expect.contains write.Targets (nodeAt "partSignal") "and the one setupPart builds"
+
           testCase "a property writer is not a handler"
           <| fun () ->
               // propertyWith's writer runs in the render effect's commit: unmodelled, as a lambda given to opaque code is.

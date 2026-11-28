@@ -86,3 +86,18 @@ let private propView: TemplateView<State> =
     span (span.props.propertyWith ((fun _ (v: int) -> mirror.Value <- v), (fun (s: State) -> s.Count.Value), Ranvier.View.Template.primitiveSame)) { "p" } // @mirrorWrite
 
 let internal readMirror () = createEffect (fun () -> ignore mirror.Value) // @mirrorEffect
+
+let private lone = createSignal 0 // @lone
+let mountWith (c: Component<Signal<int>>) = Component.render c lone
+let internal poke () = lone.Value <- 3 // @poke
+
+type Lent = { L2: Signal<int> }
+
+let private setupLent (_: Setup) () : Lent = { L2 = createSignal 0 } // @lent
+let makeWith (t: TemplateView<Lent>) : Component<unit> = Component.template setupLent t
+
+type PartState = { PS: Signal<int> }
+
+let publicPart = button.onClick (fun (s: PartState) _ -> s.PS.Value <- 5) // @partWrite
+let private setupPart (_: Setup) () : PartState = { PS = createSignal 0 } // @partSignal
+let private partApp: Component<unit> = Component.template setupPart (button publicPart { "p" })

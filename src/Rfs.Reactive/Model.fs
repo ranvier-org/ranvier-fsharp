@@ -53,6 +53,10 @@ type NodeRef =
     /// x.F, with x of holder type T: the field set of (T, F), plus unknown when x may be a value from unseen code, or
     /// when the field can be set from outside the assembly and T escapes.
     | FieldRead of from: NodeRef * holder: string * field: string * settable: bool
+    /// A template, part or component over key built by the project with a checked Ranvier.View release: key is
+    /// InstanceOf T for a template or part over T, PropsOf P for a Component<P>. It proves the value built; it names no
+    /// node.
+    | ViewOf of key: SymbolKey
 
 /// The code an event runs inside, innermost first.
 type Frame =
@@ -106,6 +110,9 @@ type Event =
     /// Outside code reaches the values of key (InstanceOf T or PropsOf P) when by is Public: by's value or result type
     /// mentions TemplateView<T> or Component<P>.
     | Exposes of by: SymbolKey * key: SymbolKey
+    /// value is handed to the template, part or component view (props to a component, an instance to a template): it
+    /// escapes when view may be one the project did not build.
+    | Hands of view: NodeRef * value: NodeRef * at: Site * frames: Frame list
 
 type Definition =
     { Key: SymbolKey
@@ -161,6 +168,7 @@ module Fragment =
                 | Bound k -> Bound(key k)
                 | Param(fn, i) -> Param(key fn, i)
                 | FieldRead(from, t, f, settable) -> FieldRead(nodeRef from, t, f, settable)
+                | ViewOf k -> ViewOf(key k)
                 | Unknown _
                 | Holder _ -> r
 
@@ -195,6 +203,7 @@ module Fragment =
                 | Escape(t, at, fs) -> Escape(nodeRef t, site at, frames fs)
                 | Store(into, t, f, v, at) -> Store(nodeRef into, t, f, nodeRef v, site at)
                 | Exposes(by, k) -> Exposes(key by, key k)
+                | Hands(view, value, at, fs) -> Hands(nodeRef view, nodeRef value, site at, frames fs)
 
             let definition (d: Definition) =
                 { d with
