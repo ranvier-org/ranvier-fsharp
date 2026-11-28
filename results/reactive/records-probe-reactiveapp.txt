@@ -1,0 +1,90 @@
+recprobe: ReactiveApp.fsproj, loaded with ProjectSpec.loadFor <fsproj> "" (the server's Workspace.visit), then ProjectGraph.Create(host, spec)
+
+== F8 configuration
+   process environment Configuration=<null> Platform=<null>
+   target framework: net10.0
+   option -o:<scratchpad>\astro-rb\reactiveapp\obj\Debug\net10.0\ReactiveApp.dll
+   option --debug:portable
+   option --define:TRACE
+   option --define:DEBUG
+   option --define:NET
+   option --define:NET10_0
+   option --define:NETCOREAPP
+   option --define:NET5_0_OR_GREATER
+   option --define:NET6_0_OR_GREATER
+   option --define:NET7_0_OR_GREATER
+   option --define:NET8_0_OR_GREATER
+   option --define:NET9_0_OR_GREATER
+   option --define:NET10_0_OR_GREATER
+   option --define:NETCOREAPP1_0_OR_GREATER
+   option --define:NETCOREAPP1_1_OR_GREATER
+   option --define:NETCOREAPP2_0_OR_GREATER
+   option --define:NETCOREAPP2_1_OR_GREATER
+   option --define:NETCOREAPP2_2_OR_GREATER
+   option --define:NETCOREAPP3_0_OR_GREATER
+   option --define:NETCOREAPP3_1_OR_GREATER
+   option --optimize-
+   -r: options naming Ranvier.View.WebCore.Hmr: 0
+   view-assembly references:
+   files: 7, implementation files: 7, check errors: 0
+
+== F1 holder types (a project record, anonymous record or class with a field whose type canBeNode, or is a holder, transitively)
+   candidates: 0 project records/classes/structs; holders: 0; anonymous record types seen: 0, holders among them: 0
+
+   not holders:
+
+== F2 stores into holder fields: 0
+
+   copy-and-update forms ({ x with ... }) on any record, holder or not: 0
+
+   how this arrives in the members of holder classes (the declaration's curried parameters):
+
+   this/base value forms seen in bodies, by declaration kind (count, then up to 4 sites):
+
+== F3 reads of holder fields: 0
+
+   box, unbox, :?>, :> and :? around a holder: 0
+
+== F4 holder-typed expressions by position: 0 occurrences
+   escape categories (today's walk; the number is the category of the brief's list, 6/7 are the walk's other escapes):
+   positions that are not escapes under today's rules (flows: lets, tuples, options, passThrough, stores and reads of holder fields...):
+
+   by holder type:
+
+   every occurrence in an escape position (site, holder, form, position, declaration):
+
+   project calls with a holder-typed parameter (not an escape under section 5.1 by type; listed for Task 3):
+
+   lambdas returning a holder, by the lambda's own position:
+
+   declarations whose declaring entity is a holder (compiler-generated equality and hashing among them):
+
+== F4b reads of a node-typed holder field (x.F with F's type canBeNode), by what the read value is given to: 0
+   by position kind (escape kinds as in F4), split by whether the declaration is compiler-generated:
+   every read in an escape position:
+
+== F5 calls to view-assembly members with a function-typed argument: 0
+   assemblies (QualifiedName, FileName):
+
+   by classification:
+
+   by argument form:
+
+   by member, index, declared type, classification:
+
+   every call (site, member, assembly, index, declared, instantiated, form, classification, declaration):
+
+   project functions that hand a parameter to a view member's function-typed argument, and what their callers pass there:
+
+== F6 Component.template calls and their arguments
+
+== F7 view type names
+   the same names in the referenced view assemblies' metadata (entity, abbreviation target):
+
+   view-assembly members called, with counts (builder-method names marked *):
+
+   the condition of Styles.btnWhen, and every view call that receives a parameter of the enclosing function:
+
+== F8 calls named RunWith in the analysed tree: 0
+
+== F9 interface-slot calls whose receiver has a project type: 0
