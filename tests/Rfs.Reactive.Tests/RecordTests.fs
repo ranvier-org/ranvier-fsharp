@@ -160,6 +160,11 @@ let tests =
           testCase "equality on a holder with its own Equals escapes it"
           <| fun () -> Expect.isTrue (infoAt "ceq").Escapes "(=) runs Custom.Equals, which may keep its argument"
 
+          testCase "equality on a holder of a Ranvier interface escapes it"
+          <| fun () ->
+              // a = b runs FakeReactive.Equals on a.VR, which gives b.VR, a FakeReactive, to sink.
+              Expect.isTrue (infoAt "fakeNode").Escapes "b's FakeReactive reaches sink"
+
           testCase "equality on an unsealed holder class escapes it"
           <| fun () -> Expect.isTrue (infoAt "ceqBase").Escapes "(=) on a CBase may run a subclass's Equals"
 

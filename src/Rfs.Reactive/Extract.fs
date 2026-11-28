@@ -336,13 +336,16 @@ let rec private plainEqualityWith (seen: HashSet<string>) (t: FSharpType) : bool
                 args ()
             elif e.IsEnum || e.IsMeasure then
                 true
+            // A value of an interface may be any class's that implements it, whose own Equals runs: Ranvier's interfaces
+            // (INode, IReactive, ITryReactive) too, which a project class may implement.
+            elif e.IsInterface then
+                false
             elif e.Assembly.SimpleName = "Ranvier" then
                 // A node compares by reference; any other Ranvier type may compare its arguments.
                 isNodeEntity e || args ()
             elif e.Assembly.FileName.IsNone then
                 // Equals is virtual: only a type no subclass can override is checked by its own members.
-                not e.IsInterface
-                && exactlyTyped e
+                exactlyTyped e
                 // Met again inside itself: its members are already being checked.
                 && (not (seen.Add(t.Format(FSharpDisplayContext.Empty)))
                     || ownEqualityGenerated e

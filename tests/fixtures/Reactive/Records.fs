@@ -70,6 +70,15 @@ type private PlainLetBase() as self =
 type private PlainLetSub() =
     inherit PlainLetBase()
     member val PLS = createSignal 0 // @plainLetSub
+// A project class behind a Ranvier interface: equality on a record that holds one runs the class's own Equals.
+type private FakeReactive(sink: obj -> unit) =
+    member val FR = createSignal 0 // @fakeNode
+    interface IReactive<int> with
+        member _.Graph = Unchecked.defaultof<Graph>
+        member _.ReadTracked() = 0
+    override _.Equals(other: obj) = (sink other; false)
+    override _.GetHashCode() = 0
+type private ViaReactive = { VR: IReactive<int> }
 
 let private build () =
     let count = createSignal 0 // @rcount
@@ -127,6 +136,10 @@ let private leakThis (sink: obj -> unit) = ThisSub(sink) |> ignore
 let private leakLet (sink: obj -> unit) = LetSub().Publish sink
 let private leakPlain (sink: obj -> unit) = PlainSub(sink) |> ignore
 let private leakPlainLet (sink: obj -> unit) = PlainLetSub().Publish sink
+let private sameReactive (sink: obj -> unit) =
+    let a = { VR = FakeReactive(sink) :> IReactive<int> }
+    let b = { VR = FakeReactive(sink) :> IReactive<int> }
+    a = b
 
 do
     bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()
