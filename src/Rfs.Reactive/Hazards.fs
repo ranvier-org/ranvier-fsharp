@@ -24,7 +24,7 @@ type Hazard =
         At: Site
         Message: string
         Verdict: Verdict
-        /// H1: the computation the write feeds back into. H2: the first write, then the effect that runs twice.
+        /// H1: the computation the write feeds back into. H2: the first write, then the effect or binding that runs twice.
         Related: Site list
     }
 
@@ -52,6 +52,12 @@ let private kindWord (kind: NodeKind) =
     | Editable -> "editable"
     | Signal -> "signal"
     | Binding -> "binding"
+
+/// The kind of a node as a word, "computation" when the graph has no info for it.
+let private wordFor (graph: ReactiveGraph) (n: Site) =
+    match infoOf graph n with
+    | Some i -> kindWord i.Kind
+    | None -> "computation"
 
 /// A node the graph has no info for cannot be vouched for, so it counts as unclean.
 let private unclean (graph: ReactiveGraph) (n: Site) =
@@ -263,7 +269,10 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
             | _, Some e, _ when known -> Some(Verdict.Unknown "the effect may not exist yet when the first write runs"), Some e
             | _, Some e, _ -> Some(Verdict.Unknown "the caller context of the writes is unknown"), Some e
             | _, None, Some e ->
-                Some(Verdict.Unknown "a path to the effect is conditional, passes an async value or crosses many instances"),
+                Some(
+                    Verdict.Unknown
+                        $"a path to the {wordFor graph e} is conditional, passes an async value or crosses many instances"
+                ),
                 Some e
             | _, None, None -> None, None
 
@@ -273,7 +282,7 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
                 { Code = "RVR002"
                   At = w2.At
                   Message =
-                    $"Unbatched writes: if `{nameOf graph n1}` and `{nameOf graph n2}` both change, the effect at line {e.Line} runs twice and sees the state in between. Wrap the writes in `batch`."
+                    $"Unbatched writes: if `{nameOf graph n1}` and `{nameOf graph n2}` both change, the {wordFor graph e} at line {e.Line} runs twice and sees the state in between. Wrap the writes in `batch`."
                   Verdict = v
                   Related = [ w1.At; e ] }
         | _ -> None

@@ -33,6 +33,56 @@ let private isNotProven (h: Hazard) = h.Verdict <> Verdict.Proven
 /// The hazards of every unit of the Ranvier.View fixture, joined once per run.
 let private viewHazards = lazy (Hazards.all (Join.build (Fixture.viewFragments ())))
 
+let private onViewLine (marker: string) (s: Site) =
+    Path.GetFileName s.File = "Views.fs" && s.Line = Fixture.viewLine "Views.fs" marker
+
+/// A site on a line of a made-up file.
+let private at (n: int) : Site =
+    { File = "Synthetic.fs"
+      Line = n
+      Column = 0
+      EndLine = n
+      EndColumn = 1 }
+
+/// Two signals read by one binding (line 3), written one after the other at top level in one block.
+let private doubleRunGraph () : ReactiveGraph =
+    let node kind many =
+        { Kind = kind
+          Name = $"{kind}"
+          Many = many
+          Escapes = false
+          UnknownReaders = false
+          ReadsUnknown = false
+          CustomComparer = false
+          CreatedAtInit = false }
+
+    let a, b, binding = at 1, at 2, at 3
+
+    let write (line: int) (target: Site) =
+        { At = at line
+          Targets = [ target ]
+          TargetUnknown = false
+          Contexts = [ TopLevel ]
+          Certainty = Must
+          Value = AlwaysDiffers
+          Writer = None
+          Block =
+            { File = "Synthetic.fs"
+              Line = 9
+              Column = 0
+              EndLine = 20
+              EndColumn = 1 }
+          MayRepeat = false
+          MayRunUnseen = false
+          ReadBefore = [] }
+
+    { Nodes =
+        readOnlyDict [ a, node Signal false; b, node Signal false; binding, node Binding true ]
+      Readers =
+        readOnlyDict [ a, [ binding, Must ]; b, [ binding, Must ] ]
+      Writes = [ write 10 a; write 11 b ]
+      Complete = true }
+
 [<Tests>]
 let tests =
     testList
@@ -184,15 +234,23 @@ let tests =
               for marker in [ "vlabelw"; "vbump" ] do
                   Expect.isEmpty
                       (viewHazards.Force()
-                       |> List.filter (fun h -> h.Code = "RVR003" && h.At.Line = Fixture.viewLine "Views.fs" marker))
+                       |> List.filter (fun h -> h.Code = "RVR003" && onViewLine marker h.At))
                       $"no RVR003 at @{marker}"
 
           testCase "a dead write in a handler is still dead"
           <| fun () ->
               match
                   viewHazards.Force()
-                  |> List.filter (fun h -> h.Code = "RVR003" && h.At.Line = Fixture.viewLine "Views.fs" "vhookedWrite")
+                  |> List.filter (fun h -> h.Code = "RVR003" && onViewLine "vhookedWrite" h.At)
               with
               | [ h ] -> Expect.equal h.Verdict Verdict.Violated "read only by the untracked hook"
               | found -> failtestf "expected one RVR003 at @vhookedWrite, found %A" found
+
+          testCase "a double run names a binding as a binding"
+          <| fun () ->
+              match Hazards.all (doubleRunGraph ()) |> List.filter (fun h -> h.Code = "RVR002") with
+              | [ h ] ->
+                  Expect.isTrue (isUnknownBecause "a path to the binding" h) $"the reason names a binding (%A{h.Verdict})"
+                  Expect.isTrue (h.Message.Contains "the binding at line 3 runs twice") h.Message
+              | found -> failtestf "expected one RVR002, found %A" found
         ]

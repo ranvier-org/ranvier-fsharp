@@ -75,7 +75,8 @@ let private bindingCases : (WriteLens * string) list =
       { blank with Bindings = [ b1 ]; Timing = TimingUnknown; Unknown = true }, "updates 1 binding + unknown"
       { blank with Timing = TimingUnknown; Unknown = true }, "may run 0 effects + unknown"
       { blank with Effects = [ e ]; Bindings = [ b1 ]; Memos = [ m ]; Timing = EndOfBatch },
-      "may run 1 effect · updates 1 binding · via 1 memo · at end of batch" ]
+      "may run 1 effect · updates 1 binding · via 1 memo · at end of batch"
+      { blank with WakesNothing = true; Timing = TimingUnknown }, "wakes nothing" ]
 
 [<Tests>]
 let tests =
@@ -233,8 +234,13 @@ let tests =
               for lens, _ in bindingCases do
                   Expect.equal (String.concat "" (List.map fst (LensText.writeParts lens))) (LensText.write lens) "joined"
 
-                  let linked = LensText.writeParts lens |> List.collect snd
-                  Expect.equal linked (lens.Effects @ lens.Bindings) "the linked segments carry the effects and bindings"
+                  for text, links in LensText.writeParts lens do
+                      let expected =
+                          if text.StartsWith "may run" then lens.Effects
+                          elif text.StartsWith "updates" then lens.Bindings
+                          else []
+
+                      Expect.equal links expected $"the links of `{text}`"
 
           testCase "a write a binding reads updates it"
           <| fun () ->

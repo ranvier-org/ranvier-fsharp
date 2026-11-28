@@ -80,8 +80,7 @@ let private flagged (graph: ReactiveGraph) (f: NodeInfo -> bool) (n: Site) =
 /// Every node reached from starts through at least one reader edge. Effects and bindings end a path; every other
 /// computation passes on. With strict, only Must edges are followed and only nodes with Many = false are entered,
 /// the starts included: the paths one run has. Without allowAsync a path does not pass an async value. A node
-/// with no NodeInfo is passed
-/// on unless strict, where it cannot be vouched for.
+/// with no NodeInfo is passed on unless strict, where it cannot be vouched for.
 let reach (graph: ReactiveGraph) (strict: bool) (allowAsync: bool) (starts: seq<Site>) : HashSet<Site> =
     let reached = HashSet<Site>()
     let queue = Queue<Site>()
