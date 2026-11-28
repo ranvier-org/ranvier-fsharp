@@ -17,11 +17,13 @@ type WriteLens =
     { At: Site
       /// The effects the write may wake, directly or through computations.
       Effects: Site list
-      /// The computations that lie on a path from the write's targets to one of Effects: memos, async values,
-      /// boundaries and editables.
+      /// The bindings the write may run, directly or through computations.
+      Bindings: Site list
+      /// The computations that lie on a path from the write's targets to one of Effects or Bindings: memos, async
+      /// values, boundaries and editables.
       Memos: Site list
-      /// TimingUnknown when there are no effects, when a path passes an async value, or when the contexts disagree
-      /// or include one the graph cannot see.
+      /// TimingUnknown when there are no effects and no bindings, when a path passes an async value, or when the
+      /// contexts disagree or include one the graph cannot see.
       Timing: Timing
       /// Something the graph cannot see is reachable from the write, so the counts may be short.
       Unknown: bool
@@ -58,7 +60,16 @@ let private kindOf (graph: ReactiveGraph) (n: Site) : NodeKind option =
     | true, info -> Some info.Kind
     | _ -> None
 
+/// A node that ends a path: an effect or a binding.
+let private isEnd (graph: ReactiveGraph) (n: Site) =
+    match kindOf graph n with
+    | Some Effect
+    | Some Binding -> true
+    | _ -> false
+
 let private isEffect (graph: ReactiveGraph) (n: Site) = kindOf graph n = Some Effect
+
+let private isBinding (graph: ReactiveGraph) (n: Site) = kindOf graph n = Some Binding
 
 /// A node the graph has no info for counts as flagged: it cannot be vouched for.
 let private flagged (graph: ReactiveGraph) (f: NodeInfo -> bool) (n: Site) =
@@ -66,9 +77,10 @@ let private flagged (graph: ReactiveGraph) (f: NodeInfo -> bool) (n: Site) =
     | true, info -> f info
     | _ -> true
 
-/// Every node reached from starts through at least one reader edge. Effects end a path; every other computation passes
-/// on. With strict, only Must edges are followed and only nodes with Many = false are entered, the starts included:
-/// the paths one run has. Without allowAsync a path does not pass an async value. A node with no NodeInfo is passed
+/// Every node reached from starts through at least one reader edge. Effects and bindings end a path; every other
+/// computation passes on. With strict, only Must edges are followed and only nodes with Many = false are entered,
+/// the starts included: the paths one run has. Without allowAsync a path does not pass an async value. A node
+/// with no NodeInfo is passed
 /// on unless strict, where it cannot be vouched for.
 let reach (graph: ReactiveGraph) (strict: bool) (allowAsync: bool) (starts: seq<Site>) : HashSet<Site> =
     let reached = HashSet<Site>()
@@ -89,7 +101,7 @@ let reach (graph: ReactiveGraph) (strict: bool) (allowAsync: bool) (starts: seq<
         for r, certainty in (match graph.Readers.TryGetValue n with
                              | true, rs -> rs
                              | _ -> []) do
-            if (certainty = Must || not strict) && usable r && reached.Add r && not (isEffect graph r) then
+            if (certainty = Must || not strict) && usable r && reached.Add r && not (isEnd graph r) then
                 queue.Enqueue r
 
     reached
@@ -106,24 +118,26 @@ let private timingOf (contexts: Context list) : Timing =
     else TimingUnknown
 
 let private writeLens (graph: ReactiveGraph) (w: WriteInfo) : WriteLens =
-    // Every node a target reaches through at least one edge. Effects end a path; every other computation passes on.
+    // Every node a target reaches through at least one edge. Effects and bindings end a path; every other computation
+    // passes on.
     let reached = reach graph false true w.Targets
 
     let effects = reached |> Seq.filter (isEffect graph) |> List.ofSeq
+    let bindings = reached |> Seq.filter (isBinding graph) |> List.ofSeq
 
-    // The computations among the reached nodes that lead to an effect.
+    // The computations among the reached nodes that lead to an effect or a binding.
     let leads = HashSet<Site>()
     let mutable changed = true
 
     let leadsOn n =
         readersOf graph n
-        |> List.exists (fun r -> reached.Contains r && (isEffect graph r || leads.Contains r))
+        |> List.exists (fun r -> reached.Contains r && (isEnd graph r || leads.Contains r))
 
     while changed do
         changed <- false
 
         for n in reached do
-            if not (isEffect graph n) && not (leads.Contains n) && leadsOn n then
+            if not (isEnd graph n) && not (leads.Contains n) && leadsOn n then
                 leads.Add n |> ignore
                 changed <- true
 
@@ -137,14 +151,15 @@ let private writeLens (graph: ReactiveGraph) (w: WriteInfo) : WriteLens =
 
     { At = w.At
       Effects = sorted effects
+      Bindings = sorted bindings
       Memos = sorted leads
       Timing =
-        if effects.IsEmpty || throughAsync then
+        if (effects.IsEmpty && bindings.IsEmpty) || throughAsync then
             TimingUnknown
         else
             timingOf w.Contexts
       Unknown = unknown
-      WakesNothing = effects.IsEmpty && not unknown }
+      WakesNothing = effects.IsEmpty && bindings.IsEmpty && not unknown }
 
 /// The write lenses of the writes in file, in source order.
 let writeLenses (graph: ReactiveGraph) (file: string) : WriteLens list =
@@ -225,23 +240,38 @@ module LensText =
     let private withUnknown (unknown: bool) (text: string) =
         if unknown then text + " + unknown" else text
 
+    /// The segments of the text of a write lens, each with the sites it links to (none for an unlinked segment).
+    let writeParts (lens: WriteLens) : (string * Site list) list =
+        if lens.WakesNothing then
+            [ "wakes nothing", [] ]
+        else
+            let parts =
+                [ if not lens.Effects.IsEmpty || lens.Bindings.IsEmpty then
+                      yield "may run " + count lens.Effects.Length "effect", lens.Effects
+
+                  if not lens.Bindings.IsEmpty then
+                      yield "updates " + count lens.Bindings.Length "binding", lens.Bindings
+
+                  if not lens.Memos.IsEmpty then
+                      yield "via " + count lens.Memos.Length "memo", []
+
+                  match lens.Timing with
+                  | Now -> yield "now", []
+                  | EndOfBatch -> yield "at end of batch", []
+                  | AfterUpdate -> yield "after the current update", []
+                  | TimingUnknown -> () ]
+
+            [ for i, part in List.indexed parts do
+                  if i > 0 then
+                      yield " · ", []
+
+                  yield part
+              if lens.Unknown then
+                  yield " + unknown", [] ]
+
     /// The text of a write lens.
     let write (lens: WriteLens) : string =
-        if lens.WakesNothing then
-            "wakes nothing"
-        else
-            [ yield "may run " + count lens.Effects.Length "effect"
-
-              if not lens.Memos.IsEmpty then
-                  yield "via " + count lens.Memos.Length "memo"
-
-              match lens.Timing with
-              | Now -> yield "now"
-              | EndOfBatch -> yield "at end of batch"
-              | AfterUpdate -> yield "after the current update"
-              | TimingUnknown -> () ]
-            |> String.concat " · "
-            |> withUnknown lens.Unknown
+        String.concat "" (List.map fst (writeParts lens))
 
     /// The text of a wake lens.
     let wake (lens: WakeLens) : string =

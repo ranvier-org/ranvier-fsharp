@@ -59,9 +59,10 @@ let private unclean (graph: ReactiveGraph) (n: Site) =
     | Some i -> i.Escapes || i.UnknownReaders || i.Many
     | None -> true
 
+/// The effects and bindings among the reached nodes: the computations a write wakes.
 let private effectsIn (graph: ReactiveGraph) (reached: HashSet<Site>) =
     reached
-    |> Seq.filter (fun r -> infoOf graph r |> Option.exists (fun i -> i.Kind = Effect))
+    |> Seq.filter (fun r -> infoOf graph r |> Option.exists (fun i -> i.Kind = Effect || i.Kind = Binding))
     |> Set.ofSeq
 
 // ---------- H1 ----------
@@ -116,9 +117,10 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                 else
                     None
             else
-                // A computation other than an effect computes only when something pulls it.
+                // A computation other than an effect or a binding computes only when something pulls it.
                 let pulled =
                     computation.Kind = Effect
+                    || computation.Kind = Binding
                     || not (effectsIn graph (reach graph true true [ c ])).IsEmpty
 
                 let violated =

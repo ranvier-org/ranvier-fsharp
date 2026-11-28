@@ -30,6 +30,9 @@ let private isUnknownBecause (text: string) (h: Hazard) =
 
 let private isNotProven (h: Hazard) = h.Verdict <> Verdict.Proven
 
+/// The hazards of every unit of the Ranvier.View fixture, joined once per run.
+let private viewHazards = lazy (Hazards.all (Join.build (Fixture.viewFragments ())))
+
 [<Tests>]
 let tests =
     testList
@@ -174,4 +177,22 @@ let tests =
               Expect.equal
                   (hazard "RVR003" "Hazards.fs" "deadWrite").Message
                   "Dead write: nothing reads `orphan` reactively, so this write wakes nothing."
-                  "H3 text" ]
+                  "H3 text"
+
+          testCase "no dead write on a write a binding reads"
+          <| fun () ->
+              for marker in [ "vlabelw"; "vbump" ] do
+                  Expect.isEmpty
+                      (viewHazards.Force()
+                       |> List.filter (fun h -> h.Code = "RVR003" && h.At.Line = Fixture.viewLine "Views.fs" marker))
+                      $"no RVR003 at @{marker}"
+
+          testCase "a dead write in a handler is still dead"
+          <| fun () ->
+              match
+                  viewHazards.Force()
+                  |> List.filter (fun h -> h.Code = "RVR003" && h.At.Line = Fixture.viewLine "Views.fs" "vhookedWrite")
+              with
+              | [ h ] -> Expect.equal h.Verdict Verdict.Violated "read only by the untracked hook"
+              | found -> failtestf "expected one RVR003 at @vhookedWrite, found %A" found
+        ]

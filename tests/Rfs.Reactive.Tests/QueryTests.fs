@@ -38,6 +38,45 @@ let private line (n: int) : Site =
       EndLine = n
       EndColumn = 1 }
 
+/// The project graph of every unit of the Ranvier.View fixture, joined once per run.
+let private viewGraph = lazy (Join.build (Fixture.viewFragments ()))
+
+let private viewWriteLens (marker: string) : WriteLens =
+    let line = Fixture.viewLine "Views.fs" marker
+
+    writeLenses (viewGraph.Force()) (Fixture.viewPath "Views.fs")
+    |> List.filter (fun l -> l.At.Line = line)
+    |> one "write lens" marker
+
+/// The binding node on the marked line of Views.fs.
+let private viewBinding (marker: string) : Site =
+    let line = Fixture.viewLine "Views.fs" marker
+
+    [ for KeyValue(s, info) in viewGraph.Force().Nodes do
+          if info.Kind = Binding && s.Line = line && Path.GetFileName s.File = "Views.fs" then
+              s ]
+    |> one "binding" marker
+
+/// Hand-built write lenses with the text each one reads.
+let private bindingCases : (WriteLens * string) list =
+    let blank =
+        { At = line 1
+          Effects = []
+          Bindings = []
+          Memos = []
+          Timing = Now
+          Unknown = false
+          WakesNothing = false }
+
+    let e, b1, b2, b3, m = line 2, line 3, line 4, line 5, line 6
+
+    [ { blank with Bindings = [ b1 ] }, "updates 1 binding · now"
+      { blank with Effects = [ e ]; Bindings = [ b1; b2; b3 ] }, "may run 1 effect · updates 3 bindings · now"
+      { blank with Bindings = [ b1 ]; Timing = TimingUnknown; Unknown = true }, "updates 1 binding + unknown"
+      { blank with Timing = TimingUnknown; Unknown = true }, "may run 0 effects + unknown"
+      { blank with Effects = [ e ]; Bindings = [ b1 ]; Memos = [ m ]; Timing = EndOfBatch },
+      "may run 1 effect · updates 1 binding · via 1 memo · at end of batch" ]
+
 [<Tests>]
 let tests =
     testList
@@ -82,6 +121,7 @@ let tests =
               let lens =
                   { At = line 1
                     Effects = [ line 2; line 3 ]
+                    Bindings = []
                     Memos = []
                     Timing = TimingUnknown
                     Unknown = false
@@ -181,4 +221,38 @@ let tests =
                         if w.TargetUnknown && not (text.EndsWith " + unknown") then
                             yield $"case %d{i}: the write's target may be unnamed, yet its lens is \"%s{text}\"" ]
 
-              Expect.isEmpty failures ("each shape keeps the invariant:\n" + String.concat "\n" failures) ]
+              Expect.isEmpty failures ("each shape keeps the invariant:\n" + String.concat "\n" failures)
+
+          testCase "text names the bindings a write updates"
+          <| fun () ->
+              for lens, text in bindingCases do
+                  Expect.equal (LensText.write lens) text "exact text"
+
+          testCase "the parts join to the text"
+          <| fun () ->
+              for lens, _ in bindingCases do
+                  Expect.equal (String.concat "" (List.map fst (LensText.writeParts lens))) (LensText.write lens) "joined"
+
+                  let linked = LensText.writeParts lens |> List.collect snd
+                  Expect.equal linked (lens.Effects @ lens.Bindings) "the linked segments carry the effects and bindings"
+
+          testCase "a write a binding reads updates it"
+          <| fun () ->
+              let lens = viewWriteLens "vlabelw"
+              Expect.equal lens.Bindings (List.sortBy order [ viewBinding "bLabel"; viewBinding "bFrom" ]) "both bindings, in site order"
+              Expect.isFalse lens.WakesNothing "it wakes the bindings"
+              Expect.equal (LensText.write lens) "updates 2 bindings · now" "text"
+
+          testCase "a write only a helper's binding reads is unknown, not dead"
+          <| fun () ->
+              let lens = viewWriteLens "vspareWrite"
+              Expect.isTrue lens.Unknown "the helper's binding is out of sight"
+              Expect.isFalse lens.WakesNothing "not dead"
+
+          testCase "no wake lens on a binding"
+          <| fun () ->
+              let g = viewGraph.Force()
+
+              for l in wakeLenses g (Fixture.viewPath "Views.fs") do
+                  Expect.notEqual (g.Nodes[l.At].Kind) Binding "a binding has no wake lens"
+        ]

@@ -523,7 +523,7 @@ let private ranvierResolved
         match service.GraphOf graph with
         | ValueSome g when kind = "ranvierWrite" ->
             match Queries.writeLenses g path |> List.tryFind (fun l -> at l.At) with
-            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) l.Effects
+            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) (l.Effects @ l.Bindings)
             | None -> none
         | ValueSome g ->
             match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
