@@ -62,5 +62,6 @@ let lines (assembly: FSharpAssembly) : string list =
                                   for i, d in List.indexed declared do
                                       if functionTyped d then
                                           yield $"%s{key} %d{i} %s{roleText call.Args[i]}"
-                              | None -> yield $"%s{key} ? unclassified" ]
+                              | None -> () ]
     |> List.sortWith (fun a b -> String.CompareOrdinal(a, b))
+    |> List.append [ for s in ViewModel.surface -> "# surface " + s ]

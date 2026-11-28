@@ -211,6 +211,24 @@ module ViewModel =
           yield "Ranvier.View.WebCore.Hmr.Dev.RunWith", [ 5, ViewArg.Props true, Some Nothing ] ]
         |> Map.ofList
 
+    /// The surface classify covers (ruling X7), as one explicit list, written into each member table's header. An entry
+    /// ending in a dot is an entity namespace prefix; the others are whole assemblies or one entity. Every other
+    /// Ranvier.View and Ranvier.View.Dom entity (Template.*, TemplateParts, Typed.*, the Operations and Backend
+    /// layers, the Dom runtime) is not classified, and its calls are walked as code outside the project.
+    let surface: string list =
+        [ "Ranvier.View: entities under Ranvier.View.Dsl. and Ranvier.View.Sugar."
+          "Ranvier.View.Dom: none"
+          "Ranvier.Css: the whole assembly"
+          "Ranvier.Css.View: the whole assembly"
+          "Ranvier.View.WebCore.Hmr: the entity Ranvier.View.WebCore.Hmr.Dev" ]
+
+    let private covers (m: FSharpMemberOrFunctionOrValue) : bool =
+        match m.Assembly.SimpleName, m.DeclaringEntity |> Option.bind (fun e -> e.TryFullName) with
+        | "Ranvier.View", Some name -> name.StartsWith "Ranvier.View.Dsl." || name.StartsWith "Ranvier.View.Sugar."
+        | ("Ranvier.Css" | "Ranvier.Css.View"), _ -> true
+        | "Ranvier.View.WebCore.Hmr", Some name -> name = "Ranvier.View.WebCore.Hmr.Dev"
+        | _ -> false
+
     /// The key of the member: its declaring entity's FullName and its compiled name.
     let private keyOf (m: FSharpMemberOrFunctionOrValue) : string =
         match m.DeclaringEntity with
@@ -255,8 +273,18 @@ module ViewModel =
 
     /// Rules 2 to 4, for an argument no name decides.
     let private byShape (m: FSharpMemberOrFunctionOrValue) (declaredReturn: FSharpType) (d: FSharpType) : ViewArg =
+        // Composed is for values Ranvier.View composes into the template. A function or delegate that no rule above
+        // classifies is user code that runs at a time the model does not know: Unmodelled.
         let fallback () =
-            if mentionsView d then ViewArg.Composed else ViewArg.Unmodelled
+            let t = strip d
+
+            let callable =
+                t.IsFunctionType || (t.HasTypeDefinition && t.TypeDefinition.IsDelegate)
+
+            if mentionsView d && not callable then
+                ViewArg.Composed
+            else
+                ViewArg.Unmodelled
 
         attempt ViewArg.Unmodelled (fun () ->
             let d = strip d
@@ -339,7 +367,7 @@ module ViewModel =
         attempt None (fun () ->
             let own = m.Assembly.SimpleName
 
-            if not (viewAssemblies.Contains own) then
+            if not (viewAssemblies.Contains own && covers m) then
                 None
             else
                 let declared = [ for g in m.CurriedParameterGroups do for p in g -> p.Type ]

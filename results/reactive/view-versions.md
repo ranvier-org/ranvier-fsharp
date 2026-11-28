@@ -187,6 +187,11 @@ with a function-typed (or delegate-typed) parameter, sorted: the role is what `V
 types. The test `every 0.2.0 view member classifies as the committed table says` re-derives the three baseline files from the
 fixture's references.
 
+- **The surface `classify` covers** (`ViewModel.surface`, ruling X7), and so what each table lists: Ranvier.View entities under
+  `Ranvier.View.Dsl.` and `Ranvier.View.Sugar.`; Ranvier.View.Dom none; Ranvier.Css and Ranvier.Css.View whole; Ranvier.View.WebCore.Hmr the
+  entity `Ranvier.View.WebCore.Hmr.Dev`. Every other member (`Template.*`, `TemplateParts`, `Typed.*`, the Operations and Backend layers)
+  is not classified, and the table's `# surface` header lines say so. A function- or delegate-typed argument that no rule classifies is
+  `Unmodelled`, never `Composed` (ruling X6).
 - **Role tables.** Every release's table is identical to its baseline's (0.2.0 for Ranvier.View and Ranvier.View.Dom: 1295 and
   1093 lines; 0.1.1 for Ranvier.Css and Ranvier.Css.View: 18 and 3 lines). A role that no table line shows cannot differ.
 - **The whole public surface.** The addendum counts a new member as a difference, and a table lists only members with a

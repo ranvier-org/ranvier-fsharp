@@ -194,3 +194,37 @@ let tests =
                       let actual = ViewMembers.lines asm
                       Expect.isNonEmpty actual name
                       Expect.equal actual committed $"{name} {version}" ]
+
+[<Tests>]
+let surfaceTests =
+    testList
+        "Reactive.ViewModel"
+        [ testCase "a Template-layer member is not classified"
+          <| fun () ->
+              let _, check = Fixture.viewCheckResults "Views.fs"
+              let view = check.ProjectContext.GetReferencedAssemblies() |> List.find (fun a -> a.SimpleName = "Ranvier.View")
+
+              let rec entitiesOf (e: FSharpEntity) : seq<FSharpEntity> =
+                  seq {
+                      yield e
+                      for n in e.NestedEntities do
+                          yield! entitiesOf n
+                  }
+
+              let find (entity: string) (name: string) =
+                  view.Contents.Entities
+                  |> Seq.collect entitiesOf
+                  |> Seq.filter (fun e -> e.TryFullName = Some entity)
+                  |> Seq.collect (fun e -> e.MembersFunctionsAndValues)
+                  |> Seq.find (fun m -> m.CompiledName = name)
+
+              for entity, name in [ "Ranvier.View.Template.HookBuilder`1", "ref"; "Ranvier.View.Template.TemplateBuilder`1", "view"; "Ranvier.View.Typed", "mounted" ] do
+                  let m = find entity name
+                  let declared = [ for g in m.CurriedParameterGroups do for p in g -> p.Type ]
+                  // Not even with the release gate open.
+                  Expect.isNone (ViewModel.classifyWith (fun _ -> true) m declared m.ReturnParameter.Type) $"{entity}.{name}"
+
+              // The Dsl counterpart is covered.
+              let dsl = find "Ranvier.View.Dsl.Builders" "view"
+              let declared = [ for g in dsl.CurriedParameterGroups do for p in g -> p.Type ]
+              Expect.isSome (ViewModel.classifyWith (fun _ -> true) dsl declared dsl.ReturnParameter.Type) "Dsl.view" ]

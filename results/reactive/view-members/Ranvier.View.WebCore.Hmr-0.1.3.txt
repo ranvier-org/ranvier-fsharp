@@ -1,8 +1,6 @@
-Ranvier.View.WebCore.Hmr.Delivery.CheckerGate.Dependents 1 Unmodelled
-Ranvier.View.WebCore.Hmr.Delivery.shadowModule 4 Composed
-Ranvier.View.WebCore.Hmr.Delivery.shadowModule 5 Composed
+# surface Ranvier.View: entities under Ranvier.View.Dsl. and Ranvier.View.Sugar.
+# surface Ranvier.View.Dom: none
+# surface Ranvier.Css: the whole assembly
+# surface Ranvier.Css.View: the whole assembly
+# surface Ranvier.View.WebCore.Hmr: the entity Ranvier.View.WebCore.Hmr.Dev
 Ranvier.View.WebCore.Hmr.Dev.RunWith 5 Props true
-Ranvier.View.WebCore.Hmr.Fine.Cells.set_Setup 0 Composed
-Ranvier.View.WebCore.Hmr.Fine.runScoped 0 Composed
-Ranvier.View.WebCore.Hmr.Fine.runScoped 3 Unmodelled
-Ranvier.View.WebCore.Hmr.Reflect.rebuild 1 Composed
