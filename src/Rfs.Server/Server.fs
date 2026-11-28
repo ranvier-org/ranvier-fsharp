@@ -118,9 +118,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable canDocumentChanges = false
     let mutable canHtmlHovers = false
     let mutable canRefreshLenses = false
+    let mutable canRefreshHints = false
     let mutable progress: Progress option = None
     // Graph thread: the (path, line, title) of every Ranvier lens the client was last told about
     let mutable lensTitles: Set<string * int * string> = Set.empty
+    // Graph thread: the (path, line, text) of every Ranvier hint the client was last told about
+    let mutable hintTexts: Set<string * int * string> = Set.empty
     // Graph thread: each project's hazard diagnostics, with the path they were found under; null until the analysis
     // publishes, and once it is off
     let mutable hazardsOf: System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list> = null
@@ -138,12 +141,30 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         }
         |> Async.Start
 
-    /// Graph thread: the analysis was switched off, so its lenses are gone: the next set is compared from empty
+    /// Graph thread: asks the client for its inlay hints again when the Ranvier hints of the open documents are not the
+    /// ones it last saw
+    let askForHints () =
+        async {
+            try
+                do! (client :> ILspClient).WorkspaceInlayHintRefresh() |> Async.Ignore
+            with ex ->
+                // A closing connection is the end of the session, not a fault
+                if not (ex.GetBaseException() :? StreamJsonRpc.ConnectionLostException) then
+                    eprintfn "[ranvierautocomplete] workspace/inlayHint/refresh failed: %O" ex
+        }
+        |> Async.Start
+
+    /// Graph thread: the analysis was switched off, so its lenses and hints are gone: the next sets are compared from
+    /// empty
     let withdrawLenses () =
         lensTitles <- Set.empty
+        hintTexts <- Set.empty
 
         if canRefreshLenses && Volatile.Read &disposed = 0 then
             askForLenses ()
+
+        if canRefreshHints && Volatile.Read &disposed = 0 then
+            askForHints ()
 
     /// The (path, line, title) of every Ranvier lens of the open documents, from each project's last graph. Any thread:
     /// the reactive worker computes them.
@@ -163,6 +184,25 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
             if canRefreshLenses then
                 askForLenses ()
+
+    /// The (path, line, text) of every Ranvier hint of the open documents, from each project's last graph. Any thread:
+    /// the reactive worker computes them.
+    let hintTextsOf (service: ReactiveService) : Set<string * int * string> =
+        set
+            [ for d in documents.All do
+                  match workspace.OwnersOf d.Path with
+                  | graph :: _ when not (d.Path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase)) ->
+                      for line, text in RanvierHints.hintTexts service graph d.Path -> d.Path.ToUpperInvariant(), line, text
+                  | _ -> () ]
+
+    /// Graph thread: asks the client for its hints again when the open documents' Ranvier hints are not the ones it last
+    /// saw
+    let refreshHints (texts: Set<string * int * string>) =
+        if texts <> hintTexts then
+            hintTexts <- texts
+
+            if canRefreshHints then
+                askForHints ()
 
     /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
     let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
@@ -191,6 +231,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let onGraph (owner: ReactiveService ref) (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
         let hazards = RanvierDiagnostics.ofGraph built
         let titles = lensTitlesOf owner.Value
+        let texts = hintTextsOf owner.Value
 
         try
             host.Post(fun () ->
@@ -200,6 +241,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 | Some current when obj.ReferenceEquals(current, owner.Value) ->
                     publishHazards graph hazards
                     refreshLenses titles
+                    refreshHints texts
                 | _ -> ())
         with :? ObjectDisposedException ->
             ()
@@ -751,6 +793,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                     |> Option.bind _.RefreshSupport
                     |> Option.defaultValue false
 
+                canRefreshHints <-
+                    p.Capabilities.Workspace
+                    |> Option.bind _.InlayHint
+                    |> Option.bind _.RefreshSupport
+                    |> Option.defaultValue false
+
                 canDocumentChanges <-
                     p.Capabilities.Workspace
                     |> Option.bind _.WorkspaceEdit
@@ -1171,8 +1219,25 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 | _ -> return answer |> Result.bind id
             }
         member _.TextDocumentInlayHint(p: InlayHintParams) =
-            readingAny "inlayHint" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
-                InlayHints.provide (Volatile.Read &config).InlayHints graph path p.Range ct)
+            match Volatile.Read &reactive with
+            | None ->
+                readingAny "inlayHint" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
+                    InlayHints.provide (Volatile.Read &config).InlayHints graph path p.Range ct)
+            | Some service ->
+                readingAny "inlayHint" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
+                    task {
+                        let! own = InlayHints.provide (Volatile.Read &config).InlayHints graph path p.Range ct
+
+                        if path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase) then
+                            return own
+                        else
+                            match own with
+                            | None -> return None
+                            | Some hints ->
+                                let! text = graph.LatestParse(path, ct)
+                                let lines = text.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
+                                return Some(Array.append hints (RanvierHints.hints service graph path lines p.Range))
+                    })
 
         member _.TextDocumentInlineValue(p: InlineValueParams) =
             readingAny "inlineValue" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->

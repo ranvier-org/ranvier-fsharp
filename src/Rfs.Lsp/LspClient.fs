@@ -375,14 +375,18 @@ type LspClient private (connection: JsonRpcConnection, server: Process option) =
         | None -> -1
 
     /// Completes with the time from sending `initialize` to its response, then sends `initialized`.
-    /// `watchers` declares what Ionide 8.1.0 declares for file watchers. The harness leaves it off.
-    member _.Initialize(rootUri: string, initOptions: JsonNode, ?watchers: bool) : Task<TimeSpan> =
+    /// `watchers` declares what Ionide 8.1.0 declares for file watchers. The harness leaves it off. `inlayHintRefresh`
+    /// (default true) declares `workspace.inlayHint.refreshSupport`.
+    member _.Initialize(rootUri: string, initOptions: JsonNode, ?watchers: bool, ?inlayHintRefresh: bool) : Task<TimeSpan> =
         task {
             let capabilities =
                 JsonNode.Parse
                     """{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{"versionSupport":true}},
-                        "workspace":{"applyEdit":true,"codeLens":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true,"didChangeConfiguration":{"dynamicRegistration":true}},
+                        "workspace":{"applyEdit":true,"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true,"didChangeConfiguration":{"dynamicRegistration":true}},
                         "window":{"workDoneProgress":true}}"""
+
+            if not (defaultArg inlayHintRefresh true) then
+                capabilities["workspace"].AsObject().Remove "inlayHint" |> ignore
 
             if defaultArg watchers false then
                 capabilities["workspace"].["didChangeWatchedFiles"] <-

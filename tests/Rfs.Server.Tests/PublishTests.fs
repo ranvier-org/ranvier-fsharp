@@ -49,7 +49,8 @@ type internal Session =
             s.Owner.Dispose()
             (s.Oracle :> IAsyncDisposable).DisposeAsync()
 
-let internal startSessionWith (root: string) (projects: string list) (loadNow: bool) (prepare: RanvierServer -> unit) : Task<Session> =
+/// As `startSessionWith`, for a client that declares workspace.inlayHint.refreshSupport only when `inlayRefresh`
+let internal startSessionDeclaring (inlayRefresh: bool) (root: string) (projects: string list) (loadNow: bool) (prepare: RanvierServer -> unit) : Task<Session> =
     task {
         let! lsp, owner, server = TestServer.startCapturing ()
         let published = ConcurrentQueue()
@@ -75,7 +76,7 @@ let internal startSessionWith (root: string) (projects: string list) (loadNow: b
                 member _.OnCompleted() = () }
         |> ignore
 
-        let! _ = lsp.Initialize(Paths.toUri root, JsonNode.Parse "{}") |> within
+        let! _ = lsp.Initialize(Paths.toUri root, JsonNode.Parse "{}", inlayHintRefresh = inlayRefresh) |> within
 
         let load () : Task =
             let documents = JsonArray()
@@ -111,6 +112,9 @@ let internal startSessionWith (root: string) (projects: string list) (loadNow: b
               Project = projects.Head
               Load = load }
     }
+
+let internal startSessionWith (root: string) (projects: string list) (loadNow: bool) (prepare: RanvierServer -> unit) : Task<Session> =
+    startSessionDeclaring true root projects loadNow prepare
 
 let internal startSession () = startSessionWith depsDir [ depsProject ] true ignore
 

@@ -26,3 +26,9 @@ let branches (flag: bool) =
     s.Value <- 1 // @writeS
 
 let plain (x: int) = x + 1 // @plain
+
+let twoWrites () =
+    let p = createSignal 0 // @twoP
+    let q = createSignal 0 // @twoQ
+    createEffect (fun () -> ignore q.Value) |> ignore // @twoEffect
+    p.Value <- 1; q.Value <- 2 // @twoWrites

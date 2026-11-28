@@ -24,6 +24,9 @@ type RanvierClient(sendServerNotification: ClientNotificationSender, sendServerR
     override _.WorkspaceCodeLensRefresh() =
         sendServerRequest.Send "workspace/codeLens/refresh" ()
 
+    override _.WorkspaceInlayHintRefresh() =
+        sendServerRequest.Send "workspace/inlayHint/refresh" ()
+
     override _.WorkspaceApplyEdit(p: ApplyWorkspaceEditParams) =
         sendServerRequest.Send "workspace/applyEdit" (box p)
 

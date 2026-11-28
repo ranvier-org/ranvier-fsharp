@@ -124,8 +124,7 @@ let private siteRange (s: Site) : LspRange =
 let private ranvierTitled (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
     match reactive.GraphOf graph with
     | ValueSome g ->
-        [ for l in Queries.writeLenses g path -> l.At, "ranvierWrite", Queries.LensText.write l
-          for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
+        [ for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
     | ValueNone -> []
 
 /// The (0-based line, title) of each Ranvier lens `path` has now: what a client shows, to tell whether it must ask again
@@ -490,7 +489,7 @@ let private siteJson (s: Site) : JToken =
     loc :> JToken
 
 /// As the references lens does: with sites, the command shows them; with none, the title stands alone and has no command
-let private ranvierCommand (uri: string) (line: int) (char: int) (title: string) (sites: Site list) : Command =
+let internal ranvierCommand (uri: string) (line: int) (char: int) (title: string) (sites: Site list) : Command =
     if sites.IsEmpty then
         { Title = title; Command = ""; Arguments = None }
     else
@@ -501,7 +500,7 @@ let private ranvierCommand (uri: string) (line: int) (char: int) (title: string)
           Command = "fsharp.showReferences"
           Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
 
-/// The command of the Ranvier lens of `kind` at (line, char), from the project's last graph: an empty one when the
+/// The command of the Ranvier wake lens at (line, char), from the project's last graph: an empty one when the
 /// analysis is off, the project has no graph, or the graph has no such lens. A method of its own, so the state machine
 /// of `resolve` names no Rfs.Reactive type.
 [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
@@ -510,7 +509,6 @@ let private ranvierResolved
     (graph: ProjectGraph)
     (path: string)
     (uri: string)
-    (kind: string)
     (line: int)
     (char: int)
     : Command =
@@ -521,10 +519,6 @@ let private ranvierResolved
     | None -> none
     | Some service ->
         match service.GraphOf graph with
-        | ValueSome g when kind = "ranvierWrite" ->
-            match Queries.writeLenses g path |> List.tryFind (fun l -> at l.At) with
-            | Some l -> ranvierCommand uri line char (Queries.LensText.write l) (l.Effects @ l.Bindings)
-            | None -> none
         | ValueSome g ->
             match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
             | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
@@ -577,10 +571,10 @@ let internal resolve
                               Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
 
                     return { lens with Command = Some cmd }
-                elif kind = "ranvierWrite" || kind = "ranvierWake" then
+                elif kind = "ranvierWake" then
                     return
                         { lens with
-                            Command = Some(ranvierResolved reactive graph path uri kind line char) }
+                            Command = Some(ranvierResolved reactive graph path uri line char) }
                 else
                     return
                         { lens with

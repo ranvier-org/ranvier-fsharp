@@ -191,6 +191,85 @@ let private resolveLens (s: Session) (lens: JsonNode) : Task<JsonNode> =
         return result
     }
 
+/// The textDocument/inlayHint answer for the whole of `path`, under whatever settings the server has
+let private hintsOf (s: Session) (path: string) : Task<JsonNode list> =
+    task {
+        let lines = (s.Lsp.Text path).Split '\n'
+        let parameters = textDocument [ "uri", JsonValue.Create(Paths.toUri path) ]
+
+        parameters["range"] <-
+            JsonNode.Parse $"""{{"start":{{"line":0,"character":0}},"end":{{"line":%d{lines.Length + 1},"character":0}}}}"""
+
+        let! result, _ = s.Lsp.Request("textDocument/inlayHint", parameters)
+        return [ for h in result.AsArray() -> h ]
+    }
+
+/// The Ranvier hints (the ones whose label is a list of parts) on the line of `marker`, in the order they came
+let private hintsAt (s: Session) (path: string) (marker: string) : Task<JsonNode list> =
+    task {
+        let line = markerLine s path marker
+        let! all = hintsOf s path
+
+        return
+            all
+            |> List.filter (fun h -> num [ "position"; "line" ] h = line && (below [ "label" ] h :? JsonArray))
+    }
+
+/// The one Ranvier hint on the line of `marker`
+let private hintAt (s: Session) (path: string) (marker: string) : Task<JsonNode> =
+    task {
+        let! found = hintsAt s path marker
+
+        match found with
+        | [ one ] -> return one
+        | other -> return failtest $"expected one Ranvier hint at %s{marker}, found %d{other.Length}"
+    }
+
+let private partsOf (hint: JsonNode) : JsonNode list =
+    [ for p in (below [ "label" ] hint).AsArray() -> p ]
+
+/// The text of a hint: its label parts, joined
+let private hintText (hint: JsonNode) : string =
+    partsOf hint |> List.map (text [ "value" ]) |> String.concat ""
+
+/// The locations the part of `hint` that starts with `prefix` links to; none when it has no command
+let private locationsOf (hint: JsonNode) (prefix: string) : JsonNode list =
+    match partsOf hint |> List.filter (fun p -> (text [ "value" ] p).StartsWith prefix) with
+    | [ part ] ->
+        match below [ "command"; "arguments" ] part with
+        | null -> []
+        | arguments -> [ for l in arguments.AsArray().[2].AsArray() -> l ]
+    | other -> failtest $"expected one part starting with %s{prefix}, found %d{other.Length}"
+
+/// How many workspace/inlayHint/refresh requests the client has had
+let private hintRefreshes (s: Session) : int =
+    s.Lsp.ServerRequests
+    |> Array.filter (fun r -> text [ "method" ] r = "workspace/inlayHint/refresh")
+    |> Array.length
+
+/// The hint refresh count once at least one has come and none for 300 ms since
+let private settledHintRefreshes (s: Session) : Task<int> =
+    task {
+        let mutable seen = -1
+        let mutable quietSince = DateTime.UtcNow
+
+        do!
+            eventually "the hint refreshes to stop" (fun () ->
+                let now = hintRefreshes s
+
+                if now <> seen then
+                    seen <- now
+                    quietSince <- DateTime.UtcNow
+
+                now >= 1 && DateTime.UtcNow - quietSince > TimeSpan.FromMilliseconds 300.)
+
+        return seen
+    }
+
+let private viewDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveView")
+let private viewProject = Path.Combine(viewDir, "ReactiveView.fsproj")
+let private views = Path.Combine(viewDir, "Views.fs")
+
 [<Tests>]
 let tests =
     testSequenced
@@ -368,9 +447,8 @@ let tests =
                   (ranvierOf s counter |> List.exists (fun d -> d.Code = "RVR003" && d.Range.Start.Line = bump))
                   "no dead write: count's reader is in the file the graph lacks"
 
-              let! lens = lensAt s counter "ranvierWrite" "@bump"
-              let! resolved = resolveLens s lens
-              Expect.stringEnds (text [ "command"; "title" ] resolved) " + unknown" "the write lens says the graph may miss readers"
+              let! hint = hintAt s counter "@bump"
+              Expect.stringEnds (hintText hint) " + unknown" "the write hint says the graph may miss readers"
 
               // Mended, Display.fs is extracted, and the write lens names its effect
               do! s.Lsp.DidChange(display, 2, replace s display "let broken : int = \"x\"" "let mended : int = 1")
@@ -382,11 +460,9 @@ let tests =
 
               do! s.Server.Publisher.Barrier()
               do! idle reactive
-              let! lens = lensAt s counter "ranvierWrite" "@bump"
-              let! resolved = resolveLens s lens
-              let title = text [ "command"; "title" ] resolved
-              Expect.equal title "may run 1 effect · now" "the write lens, from main"
-              let locations = (below [ "command"; "arguments" ] resolved).AsArray().[2].AsArray()
+              let! hint = hintAt s counter "@bump"
+              Expect.equal (hintText hint) "may run 1 effect · now" "the write hint, from main"
+              let locations = locationsOf hint "may run"
 
               Expect.equal
                   [ for l in locations -> num [ "range"; "start"; "line" ] l ]
@@ -765,19 +841,119 @@ let tests =
               Expect.isFalse (hasRanvierDiagnostic s) "no Ranvier-source diagnostic was published"
           }
 
-          testTask "a write lens shows what it may run" {
+          testTask "a write hint shows what it may run" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s
               do! openAndSettle s [ basics ]
-              let! lens = lensAt s basics "ranvierWrite" "@write2"
-              let! resolved = resolveLens s lens
-              Expect.equal (text [ "command"; "title" ] resolved) "may run 1 effect · via 1 memo · at end of batch" "the title"
-              Expect.equal (text [ "command"; "command" ] resolved) "fsharp.showReferences" "the command"
-              let arguments = (below [ "command"; "arguments" ] resolved).AsArray()
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (hintText hint) "may run 1 effect · via 1 memo · at end of batch" "the text"
+              let effects = partsOf hint |> List.find (fun p -> (text [ "value" ] p).StartsWith "may run")
+              Expect.equal (text [ "command"; "command" ] effects) "fsharp.showReferences" "the command"
+              let arguments = (below [ "command"; "arguments" ] effects).AsArray()
               Expect.equal (arguments.[0].GetValue<string>()) (Paths.toUri basics) "the uri"
-              let locations = arguments.[2].AsArray()
-              Expect.equal locations.Count 1 "one effect"
+              let locations = locationsOf hint "may run"
+              Expect.equal locations.Length 1 "one effect"
               Expect.equal (num [ "range"; "start"; "line" ] locations.[0]) (markerLine s basics "@logEffect") "at @logEffect"
+              Expect.equal (arguments.[1].["line"].GetValue<int>()) (markerLine s basics "@write2") "the write's line"
+              Expect.equal (partsOf hint |> List.filter (fun p -> not (isNull (below [ "command" ] p)))).Length 1 "only the effects part links"
+              Expect.isTrue ((below [ "paddingLeft" ] hint).GetValue<bool>()) "padded on the left"
+              Expect.isNull (below [ "kind" ] hint) "no kind"
+              Expect.isNull (below [ "textEdits" ] hint) "no text edits"
+              Expect.isNull (below [ "tooltip" ] hint) "no tooltip"
+          }
+
+          testTask "the hint sits at the end of its line" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! hint = hintAt s basics "@write2"
+              let line = (s.Lsp.Text basics).Split('\n').[markerLine s basics "@write2"].TrimEnd '\r'
+              Expect.equal (num [ "position"; "character" ] hint) line.Length "the character is the line's length"
+          }
+
+          testTask "several writes on one line get a hint each" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! hints = hintsAt s basics "@twoWrites"
+              Expect.equal (hints |> List.map hintText) [ "wakes nothing"; "may run 1 effect" ] "p's write, then q's, in column order"
+              let positions = hints |> List.map (fun h -> num [ "position"; "line" ] h, num [ "position"; "character" ] h)
+              Expect.equal (List.distinct positions).Length 1 "at one position"
+          }
+
+          testTask "no write lens is sent while on" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! lenses = lensesOf s basics
+              Expect.isTrue (lenses |> List.exists (fun l -> text [ "data"; "kind" ] l = "ranvierWake")) "the wake lenses are there"
+
+              for l in lenses do
+                  Expect.notEqual (text [ "data"; "kind" ] l) "ranvierWrite" "no write lens"
+          }
+
+          testTask "a write a binding reads links its binding" {
+              let! s = startSessionWith viewDir [ viewProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! hint = hintAt s views "@vlabelw"
+              Expect.equal (hintText hint) "updates 2 bindings · now" "the text"
+              let locations = locationsOf hint "updates"
+              Expect.equal [ for l in locations -> num [ "range"; "start"; "line" ] l ] [ markerLine s views "@bLabel"; markerLine s views "@bFrom" ] "the two bindings, in site order"
+          }
+
+          testTask "the analysis's hints come whatever the type and parameter hint settings" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let hintsOff = JObject(JProperty("TypeAnnotations", false), JProperty("ParameterNames", false))
+              let settings = JObject(JProperty("RanvierAnalysis", true), JProperty("InlayHints", hintsOff))
+              s.Server.UpdateConfig settings
+              Expect.isFalse (s.Server.Config.InlayHints.TypeAnnotations) "the type hints are off"
+              do! openAndSettle s [ basics ]
+              let! all = hintsOf s basics
+              Expect.isNonEmpty all "the Ranvier hints are there"
+              Expect.isTrue (all |> List.forall (fun h -> below [ "label" ] h :? JsonArray)) "and no others"
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (hintText hint) "may run 1 effect · via 1 memo · at end of batch" "the write's"
+          }
+
+          testTask "with the option off the hints are today's" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! served = hintsOf s basics
+              Expect.isNonEmpty served "today's hints are there"
+              let lines = (s.Lsp.Text basics).Split '\n'
+              let range: Ionide.LanguageServerProtocol.Types.Range =
+                  { Start = { Line = 0u; Character = 0u }
+                    End = { Line = uint32 (lines.Length + 1); Character = 0u } }
+              let graph = graphOf s
+
+              let! (direct: Ionide.LanguageServerProtocol.Types.InlayHint[] option) = InlayHints.provide (s.Server.Config).InlayHints graph basics range Threading.CancellationToken.None |> within
+              let today = Expect.wantSome direct "the provider answers"
+              let today = today |> Array.toList
+
+              let todayParts (h: Ionide.LanguageServerProtocol.Types.InlayHint) =
+                  match h.Label with
+                  | Ionide.LanguageServerProtocol.Types.U2.C1 text -> [ text ]
+                  | Ionide.LanguageServerProtocol.Types.U2.C2 parts -> [ for (p: Ionide.LanguageServerProtocol.Types.InlayHintLabelPart) in parts -> p.Value ]
+
+              let servedParts (h: JsonNode) =
+                  match below [ "label" ] h with
+                  | :? JsonArray as parts -> [ for p in parts -> text [ "value" ] p ]
+                  | label -> [ label.GetValue<string>() ]
+
+              Expect.equal (List.length served) (List.length today) "as many hints"
+
+              for served, (today: Ionide.LanguageServerProtocol.Types.InlayHint) in List.zip served today do
+                  Expect.equal
+                      (num [ "position"; "line" ] served, num [ "position"; "character" ] served)
+                      (int today.Position.Line, int today.Position.Character)
+                      "the position"
+
+                  Expect.equal (servedParts served) (todayParts today) "the label, part for part"
           }
 
           testTask "a wake lens lists its write sites" {
@@ -794,16 +970,23 @@ let tests =
               Expect.equal lines writes "the write sites"
           }
 
+          testTask "a hint with an empty list has no command" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! write = hintAt s calls "@writeD"
+              Expect.equal (hintText write) "wakes nothing" "the write hint"
+
+              for part in partsOf write do
+                  Expect.isNull (below [ "command" ] part) "no part has a command"
+          }
+
           testTask "a lens with an empty list has a title and no command, as the references lens does" {
               let! s = startSessionWith appDir [ appProject ] true enable |> within
               use _ = disposing s
               let calls = Path.Combine(appDir, "Calls.fs")
               do! openAndSettle s [ calls ]
-              let! write = lensAt s calls "ranvierWrite" "@writeD"
-              let! resolvedWrite = resolveLens s write
-              Expect.equal (text [ "command"; "title" ] resolvedWrite) "wakes nothing" "the write lens"
-              Expect.equal (text [ "command"; "command" ] resolvedWrite) "" "it has no command"
-              Expect.isNull (below [ "command"; "arguments" ] resolvedWrite) "and no arguments"
 
               let! wake = lensAt s calls "ranvierWake" "@iterReader"
               let! resolvedWake = resolveLens s wake
@@ -830,9 +1013,9 @@ let tests =
               use _ = disposing s
               let reactive = serviceOf s
               do! openAndSettle s [ basics ]
-              let before = markerLine s basics "@write2"
-              let! lens = lensAt s basics "ranvierWrite" "@write2"
-              Expect.equal (num [ "data"; "line" ] lens) before "the lens is on the write"
+              let before = markerLine s basics "@logEffect"
+              let! lens = lensAt s basics "ranvierWake" "@logEffect"
+              Expect.equal (num [ "data"; "line" ] lens) before "the lens is on the effect"
               // The refreshes after the first graphs, counted once they have all landed
               let! sent = settledRefreshes s
               let one = { Line = 1; Character = 0 }
@@ -842,9 +1025,83 @@ let tests =
               do! idle reactive
               do! eventually "the client was asked to refresh" (fun () -> refreshes s > sent)
 
-              Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
-              let! moved = lensAt s basics "ranvierWrite" "@write2"
+              Expect.equal (markerLine s basics "@logEffect") (before + 1) "the effect moved down"
+              let! moved = lensAt s basics "ranvierWake" "@logEffect"
               Expect.equal (num [ "data"; "line" ] moved) (before + 1) "the lens moved with it"
+          }
+
+          testTask "a hint moves with its write after an edit above it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let before = markerLine s basics "@write2"
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (num [ "position"; "line" ] hint) before "the hint is on the write"
+              let! sent = settledHintRefreshes s
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s > sent)
+
+              Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
+              let! moved = hintAt s basics "@write2"
+              Expect.equal (num [ "position"; "line" ] moved) (before + 1) "the hint moved with it"
+              Expect.equal (hintText moved) "may run 1 effect · via 1 memo · at end of batch" "and says the same"
+          }
+
+          testTask "the client is asked to refresh hints when a hint changes" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let! sent = settledHintRefreshes s
+              // The write's effect goes: its hint says it wakes nothing more than the memo
+              do! s.Lsp.DidChange(basics, 1, replace s basics "createEffect (fun () -> log.Add doubled.Value) |> ignore" "ignore log")
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s = sent + 1)
+              let! changed = hintAt s basics "@write2"
+              Expect.notEqual (hintText changed) "may run 1 effect · via 1 memo · at end of batch" "the hint changed"
+              // A refresh the text does not call for is not sent
+              do! Task.Delay 500
+              Expect.equal (hintRefreshes s) (sent + 1) "one more, and no more"
+          }
+
+          testTask "a client that declares no hint refresh support is sent none" {
+              let! s = startSessionDeclaring false appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let! sent = settledRefreshes s
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              // The lens refresh, sent in the same step as a hint refresh would be, has come
+              do! eventually "the lens refresh" (fun () -> refreshes s > sent)
+              do! s.Server.Host.Read ignore
+              off s.Server
+              do! eventually "the lens refresh after the off" (fun () -> refreshes s > sent + 1)
+              Expect.equal (hintRefreshes s) 0 "no hint refresh"
+          }
+
+          testTask "turning it off asks the client to refresh hints, and the hints are gone" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! before = hintsOf s basics
+              Expect.isTrue (before |> List.exists (fun h -> below [ "label" ] h :? JsonArray)) "Ranvier hints exist while on"
+              let! sent = settledHintRefreshes s
+              off s.Server
+              do! eventually "the client was asked to refresh hints after the off" (fun () -> hintRefreshes s > sent)
+              let! after = hintsOf s basics
+              Expect.isFalse (after |> List.exists (fun h -> below [ "label" ] h :? JsonArray)) "no Ranvier hint"
+              Expect.isNonEmpty after "the ordinary hints stay"
           }
 
           testTask "turning it off asks the client to refresh, and the lenses are gone" {
