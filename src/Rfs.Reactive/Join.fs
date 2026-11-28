@@ -134,6 +134,9 @@ let private kindName (kind: NodeKind) =
 /// assembly gives its internals to friend assemblies, whose code the graph cannot see.
 type private Project(fragments: Fragment list, friends: bool) =
     let events = fragments |> List.collect (fun f -> f.Events)
+    /// The events from the last back. A function's body comes before the calls to it, so a pass this way meets a call
+    /// before the calls in the body it enters.
+    let backwards = List.rev events
     let defs = Dictionary<SymbolKey, Definition>()
     let binds = Dictionary<SymbolKey, ResizeArray<NodeRef>>()
     /// The contexts each function's body runs in: one Env per way its callers run it.
@@ -154,7 +157,9 @@ type private Project(fragments: Fragment list, friends: bool) =
     /// see (ruling T5-1): that code may mount or render it with values of its own, so each key's values include
     /// unknown. It grows during the fixpoint.
     let exposed = HashSet<SymbolKey>()
-    /// The fixpoint has settled once: a function value with no values then has none from any call the graph sees.
+    /// The fixpoint has converged once: every value the project's code gives has reached the state. A function value
+    /// with no lambda, a holder with no value of its type, and a name with no value then have none from code the graph
+    /// sees, so each may be unseen code's. Before, such an absence is a value the fixpoint has not reached yet.
     let mutable settled = false
     /// The (holder type, field) of each field read the FieldRead rule found unseen, in the latest Step and every
     /// resolution after it. A read may look unseen before its holder's values arrive, so each Step starts it afresh:
@@ -242,7 +247,7 @@ type private Project(fragments: Fragment list, friends: bool) =
     /// no Bind is unknown, and so is a parameter of a function without a Definition (a lambda the walk did not see run),
     /// plus the instances Ranvier.View lends it. A field read denotes its field set, plus unknown when its holder may
     /// come from unseen code, or when unseen code may set the field. An exposed instance or props key denotes its values
-    /// plus unknown.
+    /// plus unknown. Once settled, a holder with no value of the read's type and a name with no value are unknown.
     member p.ResolveIn(scope: (SymbolKey * Values list) option, r: NodeRef) : Values =
         // The field reads whose holder is being resolved, and in which scope.
         let reading = HashSet<NodeRef * bool>()
@@ -295,7 +300,7 @@ type private Project(fragments: Fragment list, friends: bool) =
 
                     let unseen =
                         holder.Unknown
-                        || not (holder.Holders.Contains t)
+                        || (settled && not (holder.Holders.Contains t))
                         || (settable && escapedTypes.Contains t)
 
                     if unseen then
@@ -307,8 +312,8 @@ type private Project(fragments: Fragment list, friends: bool) =
                     set
 
         match r, go (HashSet()) scope r with
-        // A name bound only through a cycle.
-        | Bound _, v when v = noValues -> unknownValues
+        // A name bound only through a cycle, or only to values no code the graph sees gives.
+        | Bound _, v when settled && v = noValues -> unknownValues
         | _, v -> v
 
     /// What a reference may denote in any Env.
@@ -368,8 +373,10 @@ type private Project(fragments: Fragment list, friends: bool) =
 
         go undecided frames |> List.distinct
 
-    /// One pass over the events with the current state. True when any context, parameter, run or escaped type grew.
-    member p.Step() : bool =
+    /// One pass over the events with the current state. True when any context, parameter, run or escaped type grew. With
+    /// onlyCalls, only the calls into project functions and the opened functions, the Envs and parameters they derive,
+    /// from the last event back.
+    member p.Step(onlyCalls: bool) : bool =
         let mutable changed = false
         unseenReads.Clear()
 
@@ -405,8 +412,9 @@ type private Project(fragments: Fragment list, friends: bool) =
                         if add runs l env then
                             changed <- true
 
-        for e in events do
+        for e in (if onlyCalls then backwards else events) do
             match e with
+            | _ when onlyCalls -> ()
             | Call(g, args, _, _, _) when not (defs.ContainsKey g) ->
                 // A callee with no Definition is opaque.
                 for r in List.choose id args do
@@ -436,6 +444,7 @@ type private Project(fragments: Fragment list, friends: bool) =
                         changed <- true
 
                     passed |> List.iteri (fun i v -> addParameter (g, i) v)
+            | _ when onlyCalls -> ()
             | LambdaArg(l, g, i, _) when defs.ContainsKey g ->
                 addParameter (g, i) { noValues with Lambdas = Set.singleton l }
             | Escape(r, _, frames) -> escapeAt r frames
@@ -457,7 +466,7 @@ type private Project(fragments: Fragment list, friends: bool) =
 
         // An escaped type's field sets escape with it, and so do the holders stored in them and the keys of the views. Its
         // value may be a subclass instance (`this` in its constructor): its project subclasses escape too.
-        let mutable grew = true
+        let mutable grew = not onlyCalls
 
         while grew do
             grew <- false
@@ -494,15 +503,23 @@ type private Project(fragments: Fragment list, friends: bool) =
         changed
 
     member p.Fixpoint() =
-        while p.Step() do
+        while p.Step false do
             ()
 
     /// A function value Ranvier.View runs may be one the graph cannot see: it may be unknown, or, once the fixpoint has
     /// settled, no lambda reaches it (it was not one at any call the graph sees).
     member _.Unseen(f: Values) : bool = f.Unknown || (settled && f.Lambdas.IsEmpty)
 
-    /// Runs the fixpoint again with every function value settled: one with no lambda by now has none.
+    /// Runs the fixpoint again with every value settled: what has none by now has none from code the graph sees. First
+    /// the Envs are derived again from the converged state: one a pass derived before then may carry, in its scope, a
+    /// value the fixpoint had not reached yet, which settled reads as unknown. Only calls and opened functions derive
+    /// Envs, and the rest of the state has converged.
     member p.Settle() =
+        envs.Clear()
+
+        while p.Step true do
+            ()
+
         settled <- true
         p.Fixpoint()
 

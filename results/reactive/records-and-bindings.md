@@ -182,6 +182,32 @@ top-level rule that a `Bound` name with no values is unknown (Join.fs:299-300 at
 (Join.fs:431 and :680). The follow-up that tells "no values yet" from "unseen" is not fixed here (ruling T10-2). The `Lends`
 rule the fix wave adds avoids it: it counts a function value with no lambda as unseen only once the fixpoint has settled.
 
+**Fixed afterwards** (2026-11-29, the commit after 9846ced on its own branch, whose message argues the soundness): the field
+read's rule and the top-level `Bound` rule now read absence only once the fixpoint has settled, as `Lends` does, and
+`Settle` first derives the Envs again from the converged state. Measured here with the probe above (a Debug build of it),
+before at 9846ced and after on that branch, on `asis` and on the lab copy `internal-norender` (step 3 above):
+
+| | `asis` before | `asis` after | `internal-norender` before | `internal-norender` after |
+|---|---|---|---|---|
+| escaped holder types | 7: `Engine`, `ErrorWatch`, `Flow`, `Props`, `Run`, `Session`, `State` | the same 7 | 6: `Engine`, `ErrorWatch`, `Flow`, `Props`, `Session`, `State` | 3: `Engine`, `ErrorWatch`, `Flow` |
+| nodes that escape | 24 | 24 | 24 | 0 |
+| writes whose hint ends in `+ unknown` | 61 of 61 | 61 of 61 | 61 of 61 | 31 of 61 |
+| writes with `TargetUnknown` | 39 | 39 | 25 | 23 |
+| RVR003 verdicts | `Unknown` 8 | `Unknown` 8 | `Unknown` 8 | `Unknown` 2, `Violated` 6 |
+
+- On `asis`, `State` now enters the escaped types through `Hands` at App.fs:1380 (cause 1, `render d5View`), and no
+  longer through the store at App.fs:963 (cause 2). As expected, every write keeps `+ unknown`.
+- On `internal-norender`, cause 2 was the last cause of `State`'s escape, and `Props` and `Session` escaped only through
+  `State`'s field sets. The 6 verdicts published as `Violated` are dead writes, and each is true on that copy: `goal`
+  (App.fs:711, 1028) and `stageElement` (App.fs:1006, 1010) are read only with `Peek`; `overlay` (App.fs:835) and
+  `cursor` (App.fs:842) lost their only readers, the closures given to `render d5View`, when the lab edit replaced those
+  calls with `()`. On AstroShowcase itself the `overlay` and `cursor` writes have a reader, and there they stay `Unknown`.
+- Time, `asis`, the probe's `Join.build` (first build, then again in the same process; two runs each, Debug build of the
+  probe): before 601 and 509 ms, 598 and 499 ms; after 758 and 601 ms, 728 and 626 ms. The rebuild of the Envs is the
+  difference: it walks only the calls, from the last event back, in 3 passes and about 85 ms, where the first fixpoint
+  takes 8 passes and about 240 ms (the probe's phase timing, a fresh `Project` by reflection). The settled fixpoint is
+  one pass on `asis`, before and after.
+
 ### 2.6 Item 5: the H1 to H3 warnings
 
 Measured here, in both copies: 8 hazards of any verdict, all RVR003 (H3), all verdict `Unknown`. There are 0 H1, 0 H2
