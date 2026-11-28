@@ -12,12 +12,15 @@ type private Values =
     { Nodes: Set<Site>
       /// Lambdas given to a function parameter (LambdaArg), when the parameter is a function.
       Lambdas: Set<Site>
+      /// Holder values built in the project, by type key.
+      Holders: Set<string>
       /// Something the graph cannot name.
       Unknown: bool }
 
 let private noValues =
     { Nodes = Set.empty
       Lambdas = Set.empty
+      Holders = Set.empty
       Unknown = false }
 
 let private unknownValues = { noValues with Unknown = true }
@@ -25,6 +28,7 @@ let private unknownValues = { noValues with Unknown = true }
 let private union (a: Values) (b: Values) =
     { Nodes = a.Nodes + b.Nodes
       Lambdas = a.Lambdas + b.Lambdas
+      Holders = a.Holders + b.Holders
       Unknown = a.Unknown || b.Unknown }
 
 /// The computation whose run some code is part of.
@@ -134,8 +138,22 @@ type private Project(fragments: Fragment list, friends: bool) =
     let runs = Dictionary<Site, HashSet<Env>>()
     /// Functions whose callers the graph cannot see.
     let opened = HashSet<SymbolKey>()
+    /// Holder types a value of which may reach code the graph cannot see: every node and holder in their field sets
+    /// may too. It grows during the fixpoint.
+    let escapedTypes = HashSet<string>()
+    /// Each holder type's fields that have a field set.
+    let fieldsOf = Dictionary<string, HashSet<string>>()
 
     do
+        let bind (k: SymbolKey) (r: NodeRef) =
+            match binds.TryGetValue k with
+            | true, rs -> rs.Add r
+            | _ -> binds[k] <- ResizeArray [ r ]
+
+            match k with
+            | Field(t, f) -> add fieldsOf t f |> ignore
+            | _ -> ()
+
         for fragment in fragments do
             for d in fragment.Defines do
                 // A friend assembly calls what is internal as code outside the assembly calls what is public
@@ -147,10 +165,9 @@ type private Project(fragments: Fragment list, friends: bool) =
 
             for e in fragment.Events do
                 match e with
-                | Bind(k, r) ->
-                    match binds.TryGetValue k with
-                    | true, rs -> rs.Add r
-                    | _ -> binds[k] <- ResizeArray [ r ]
+                | Bind(k, r) -> bind k r
+                // A store adds its value to the field set, whatever holder it goes through.
+                | Store(_, t, f, value, _) -> bind (Field(t, f)) value
                 | _ -> ()
 
         for d in defs.Values do
@@ -160,7 +177,26 @@ type private Project(fragments: Fragment list, friends: bool) =
     member _.Events = events
     member _.Definitions = defs
     member _.Opened = opened
+    member _.EscapedTypes = escapedTypes
     member _.HasEnvs(key: SymbolKey) = envs.ContainsKey key
+
+    /// The fields of holder type t that have a field set.
+    member _.FieldsOf(t: string) : string list =
+        match fieldsOf.TryGetValue t with
+        | true, fs -> List.ofSeq fs
+        | _ -> []
+
+    /// A key code outside the graph may read: a public value, or what a public function returns (after the friends
+    /// rule).
+    member p.IsOpen(k: SymbolKey) : bool =
+        match k with
+        | Returns f -> p.IsOpen f
+        | Field _ -> false
+        | Global _
+        | Local _ ->
+            match defs.TryGetValue k with
+            | true, d -> d.Public
+            | _ -> false
 
     member _.Parameter(f: SymbolKey, i: int) : Values =
         match parameters.TryGetValue((f, i)) with
@@ -168,15 +204,19 @@ type private Project(fragments: Fragment list, friends: bool) =
         | _ -> noValues
 
     /// What a reference may denote, through Bind chains and parameters, in code whose Env has this scope. A name with
-    /// no Bind is unknown, and so is a parameter of a function without a Definition.
+    /// no Bind is unknown, and so is a parameter of a function without a Definition. A field read denotes its field
+    /// set, plus unknown when its holder may come from unseen code, or when unseen code may set the field.
     member p.ResolveIn(scope: (SymbolKey * Values list) option, r: NodeRef) : Values =
-        // A name reached both in the call's scope and through a module value is followed in each.
-        let visited = HashSet<SymbolKey * bool>()
+        // The field reads whose holder is being resolved, and in which scope.
+        let reading = HashSet<NodeRef * bool>()
 
-        let rec go (scope: (SymbolKey * Values list) option) (r: NodeRef) =
+        // A name reached both in the call's scope and through a module value is followed in each. visited holds the
+        // names whose values this resolution already counts.
+        let rec go (visited: HashSet<SymbolKey * bool>) (scope: (SymbolKey * Values list) option) (r: NodeRef) =
             match r with
             | Node s -> { noValues with Nodes = Set.singleton s }
             | Unknown _ -> unknownValues
+            | Holder t -> { noValues with Holders = Set.singleton t }
             | Param(f, _) when not (defs.ContainsKey f) -> unknownValues
             | Param(f, i) ->
                 match scope with
@@ -186,17 +226,40 @@ type private Project(fragments: Fragment list, friends: bool) =
                 | _ -> p.Parameter(f, i)
             | Bound k when not (visited.Add((k, scope.IsSome))) -> noValues
             | Bound k ->
-                // A module value outlives the call: what any call stored in it.
+                // A module value outlives the call: what any call stored in it. So does a field set, and what a
+                // function returns.
                 let scope =
                     match k with
-                    | Global _ -> None
+                    | Global _
+                    | Field _
+                    | Returns _ -> None
                     | Local _ -> scope
 
                 match binds.TryGetValue k with
-                | true, rs -> rs |> Seq.map (go scope) |> Seq.fold union noValues
+                | true, rs -> rs |> Seq.map (go visited scope) |> Seq.fold union noValues
                 | _ -> unknownValues
+            | FieldRead(from, t, f, settable) ->
+                let set = go visited None (Bound(Field(t, f)))
 
-        match r, go scope r with
+                // The holder's values are not this read's: they are resolved on their own. A read met again while
+                // its holder is resolved stands for its field set; the outer read adds its own unknown.
+                if reading.Add((r, scope.IsSome)) then
+                    let holder =
+                        try
+                            go (HashSet()) scope from
+                        finally
+                            reading.Remove((r, scope.IsSome)) |> ignore
+
+                    let unseen =
+                        holder.Unknown
+                        || not (holder.Holders.Contains t)
+                        || (settable && escapedTypes.Contains t)
+
+                    if unseen then { set with Unknown = true } else set
+                else
+                    set
+
+        match r, go (HashSet()) scope r with
         // A name bound only through a cycle.
         | Bound _, v when v = noValues -> unknownValues
         | _, v -> v
@@ -255,7 +318,7 @@ type private Project(fragments: Fragment list, friends: bool) =
 
         go undecided frames |> List.distinct
 
-    /// One pass over the events with the current state. True when any context, parameter or run grew.
+    /// One pass over the events with the current state. True when any context, parameter, run or escaped type grew.
     member p.Step() : bool =
         let mutable changed = false
 
@@ -267,7 +330,23 @@ type private Project(fragments: Fragment list, friends: bool) =
                 parameters[key] <- after
                 changed <- true
 
+        // A holder value that reaches code the graph cannot see escapes its type.
+        let escape (v: Values) =
+            for t in v.Holders do
+                if escapedTypes.Add t then
+                    changed <- true
+
         for e in events do
+            match e with
+            | Call(g, args, _, _, _) when not (defs.ContainsKey g) ->
+                // A callee with no Definition is opaque.
+                for r in List.choose id args do
+                    escape (p.Resolve r)
+            | Bind(k, r) when p.IsOpen k -> escape (p.Resolve r)
+            // A store through a holder that may be unseen code's: that code may read the value back.
+            | Store(into, _, _, value, _) when (p.Resolve into).Unknown -> escape (p.Resolve value)
+            | _ -> ()
+
             match e with
             | Call(g, args, _, certainty, frames) when defs.ContainsKey g ->
                 for env in p.EnvsOf frames do
@@ -291,8 +370,10 @@ type private Project(fragments: Fragment list, friends: bool) =
             | LambdaArg(l, g, i, _) when defs.ContainsKey g ->
                 addParameter (g, i) { noValues with Lambdas = Set.singleton l }
             | Escape(r, _, frames) ->
+                let v = p.Resolve r
+                escape v
                 // A function parameter that escapes is applied or kept here: the lambdas given to it may run here.
-                let lambdas = (p.Resolve r).Lambdas
+                let lambdas = v.Lambdas
 
                 if not lambdas.IsEmpty then
                     for env in p.EnvsOf frames do
@@ -300,6 +381,19 @@ type private Project(fragments: Fragment list, friends: bool) =
                             if add runs l env then
                                 changed <- true
             | _ -> ()
+
+        // An escaped type's field sets escape with it, and so do the holders stored in them.
+        let mutable grew = true
+
+        while grew do
+            grew <- false
+
+            for t in List.ofSeq escapedTypes do
+                for f in p.FieldsOf t do
+                    for h in (p.Resolve(Bound(Field(t, f)))).Holders do
+                        if escapedTypes.Add h then
+                            changed <- true
+                            grew <- true
 
         for key in opened do
             let passed = List.replicate defs[key].Params unknownValues
@@ -323,7 +417,8 @@ let private framesOf (e: Event) =
     | Call(_, _, _, _, fs)
     | LambdaArg(_, _, _, fs)
     | Escape(_, _, fs) -> fs
-    | Bind _ -> []
+    | Bind _
+    | Store _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda or a tracked body (which re-runs), or in a
 /// function whose body runs more than once. Such a function is opened (public, reached through dispatch, or without a
@@ -460,10 +555,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
         | true, Must -> ()
         | _ -> readers[c] <- certainty
 
-    let isPublic (k: SymbolKey) =
-        match p.Definitions.TryGetValue k with
-        | true, d -> d.Public
-        | _ -> false
+    let isPublic (k: SymbolKey) = p.IsOpen k
 
     let writes = Dictionary<Site, WriteInfo>()
     let order = ResizeArray<Site>()
@@ -488,10 +580,15 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
                 names[s] <- p.Definitions[k].Name
             | _ -> ()
 
-            // A node bound to a public value is reachable from outside the assembly.
+            // A node bound to a public value, or returned from a public function, is reachable from outside the
+            // assembly.
             if isPublic k then
                 escapes.UnionWith (p.Resolve r).Nodes
         | Escape(r, _, _) -> escapes.UnionWith (p.Resolve r).Nodes
+        | Store(into, _, _, value, _) ->
+            // Stored through a holder that may be unseen code's.
+            if (p.Resolve into).Unknown then
+                escapes.UnionWith (p.Resolve value).Nodes
         | Call(g, args, _, _, _) when not (p.Definitions.ContainsKey g) ->
             // A callee with no Definition (a skipped unit, or outside the fragments) is opaque.
             for r in List.choose id args do
@@ -613,6 +710,11 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
                 writes[at] <- info
                 order.Add at
         | _ -> ()
+
+    // Every node in a field set of an escaped type may be read or written by code the graph cannot see.
+    for t in p.EscapedTypes do
+        for f in p.FieldsOf t do
+            escapes.UnionWith (p.Resolve(Bound(Field(t, f)))).Nodes
 
     let nodes = Dictionary<Site, NodeInfo>()
     let readers = Dictionary<Site, (Site * Certainty) list>()

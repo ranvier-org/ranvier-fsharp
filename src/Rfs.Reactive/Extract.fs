@@ -134,8 +134,9 @@ let private isReactiveEntity (e: FSharpEntity) =
                | Some("Ranvier.IReactive`1" | "Ranvier.ITryReactive`1") -> true
                | _ -> false))
 
-/// A value of this type can be a node, or a tuple or option holding one. A collection or record of nodes is not one:
-/// storing a node in it is an Escape, and taking one out is Unknown. Nor is a Ranvier data type, one that implements
+/// A value of this type can be a node, or a tuple or option holding one. A collection, or a record that is not a
+/// holder (isHolder), is not one: storing a node in it is an Escape, and taking one out is Unknown. A holder's fields
+/// are followed by type instead. Nor is a Ranvier data type, one that implements
 /// neither IReactive nor ITryReactive: a parameter of one is then unbound, and using it in a written value is opaque.
 let rec private canBeNode (t: FSharpType) : bool =
     attempt true (fun () ->
@@ -161,12 +162,158 @@ let rec private canBeNode (t: FSharpType) : bool =
         else
             false)
 
+/// A record, class or struct defined in the project, with a field whose type can be a node or is a holder,
+/// transitively (spec §5.1). A class's fields are its FSharpFields: let fields, val fields and the backing fields of
+/// member val. seen holds the types already visited. False when the entity cannot be read: its values are then not
+/// followed, as before.
+let rec private holderEntityWith (seen: HashSet<string>) (e: FSharpEntity) : bool =
+    attempt false (fun () ->
+        e.Assembly.FileName.IsNone
+        && (e.IsFSharpRecord || e.IsClass || e.IsValueType)
+        && not (
+            e.IsFSharpUnion
+            || e.IsEnum
+            || e.IsInterface
+            || e.IsDelegate
+            || e.IsFSharpExceptionDeclaration
+            || e.IsFSharpModule
+            || e.IsMeasure
+            || e.IsFSharpAbbreviation
+        )
+        && seen.Add e.FullName
+        && e.FSharpFields |> Seq.exists (fun f -> not f.IsStatic && holdsWith seen f.FieldType))
+
+/// A holder entity, or an anonymous record with a field that can hold a node or a holder.
+and private holderWith (seen: HashSet<string>) (t: FSharpType) : bool =
+    attempt false (fun () ->
+        let t = stripAbbrev t
+
+        if t.IsAnonRecordType then
+            seen.Add("{|" + String.concat ";" t.AnonRecordTypeDetails.SortedFieldNames + "|}")
+            && Seq.exists (holdsWith seen) t.GenericArguments
+        elif t.HasTypeDefinition then
+            holderEntityWith seen t.TypeDefinition
+        else
+            false)
+
+and private holdsWith (seen: HashSet<string>) (t: FSharpType) : bool = canBeNode t || holderWith seen t
+
+/// A holder type, after abbreviations: its values are followed by type, and a read of a field that can hold a node
+/// names every node the project stores into that field of any value of the type.
+let private isHolder (t: FSharpType) : bool = holderWith (HashSet()) t
+
+let private isHolderEntity (e: FSharpEntity) : bool = holderEntityWith (HashSet()) e
+
+/// A value of this type can be a node or a holder: the type rule's test.
+let private mayHold (t: FSharpType) : bool = canBeNode t || isHolder t
+
+/// The key of a holder type's field sets: the generic definition's FullName, so one field set serves every
+/// instantiation; for an anonymous record, its sorted field names, which two anonymous types with the same names share.
+let private typeKey (t: FSharpType) : string =
+    attempt "" (fun () ->
+        let t = stripAbbrev t
+
+        if t.IsAnonRecordType then
+            "{|" + String.concat ";" t.AnonRecordTypeDetails.SortedFieldNames + "|}"
+        else
+            t.TypeDefinition.FullName)
+
+/// Accessible to the whole assembly, so outside it to a friend assembly (InternalsVisibleTo) too: public or internal,
+/// inside entities that are public or internal.
+let private wideIn (a: FSharpAccessibility) (declaring: FSharpEntity option) =
+    let wide (a: FSharpAccessibility) = a.IsPublic || a.IsInternal
+
+    let rec entityWide (e: FSharpEntity) =
+        wide e.Accessibility
+        && (match e.DeclaringEntity with
+            | Some p -> entityWide p
+            | None -> true)
+
+    wide a
+    && (match declaring with
+        | Some e -> entityWide e
+        | None -> true)
+
+/// Code outside the assembly may store into this field: it is mutable and accessible outside the assembly, to a friend
+/// assembly included. Unreadable counts as settable.
+let private fieldSettable (f: FSharpField) =
+    attempt true (fun () -> f.IsMutable && wideIn f.Accessibility f.DeclaringEntity)
+
+/// For the getter or setter of an instance auto-property (member val) of a holder class whose backing field can hold a
+/// node or a holder: the class and the backing field, X@ for X.
+let private autoProperty (m: FSharpMemberOrFunctionOrValue) : (FSharpEntity * FSharpField) option =
+    attempt None (fun () ->
+        if
+            m.Assembly.FileName.IsNone
+            && m.IsInstanceMember
+            && (m.IsPropertyGetterMethod || m.IsPropertySetterMethod)
+        then
+            let name = m.CompiledName.Substring 4 + "@"
+
+            match m.DeclaringEntity with
+            | Some e when isHolderEntity e ->
+                e.FSharpFields
+                |> Seq.tryFind (fun f -> f.IsCompilerGenerated && not f.IsStatic && f.Name = name)
+                |> Option.filter (fun f -> mayHold f.FieldType)
+                |> Option.map (fun f -> e, f)
+            | _ -> None
+        else
+            None)
+
+/// Code outside the assembly may set the auto-property whose getter is m: it has a setter accessible outside the
+/// assembly, to a friend assembly included. Unreadable counts as settable.
+let private propertySettable (m: FSharpMemberOrFunctionOrValue) =
+    attempt true (fun () ->
+        let setter = "set_" + m.CompiledName.Substring 4
+
+        match m.DeclaringEntity with
+        | Some e ->
+            e.MembersFunctionsAndValues
+            |> Seq.exists (fun s -> s.IsPropertySetterMethod && s.CompiledName = setter && wideIn s.Accessibility s.DeclaringEntity)
+        | None -> true)
+
+/// The compiler-generated Equals, GetHashCode and CompareTo of a project type. They read every field and keep nothing:
+/// the walk does not visit them (their Definition is kept).
+let private generatedEquality (v: FSharpMemberOrFunctionOrValue) =
+    attempt false (fun () ->
+        v.IsCompilerGenerated
+        && v.IsMember
+        && (match v.CompiledName with
+            | "Equals"
+            | "GetHashCode"
+            | "CompareTo" -> true
+            | _ -> false)
+        && (match v.DeclaringEntity with
+            | Some e -> e.Assembly.FileName.IsNone
+            | None -> false))
+
+/// A project record, union or struct, or a sealed project class: a value of it is of exactly that type, so an interface
+/// slot called on it runs that type's own implementation.
+let private exactlyTyped (e: FSharpEntity) =
+    attempt false (fun () ->
+        e.Assembly.FileName.IsNone
+        && (e.IsFSharpRecord
+            || e.IsFSharpUnion
+            || e.IsValueType
+            || (e.IsClass
+                && e.Attributes
+                   |> Seq.exists (fun a ->
+                       a.AttributeType.TryFullName = Some "Microsoft.FSharp.Core.SealedAttribute"
+                       && (a.ConstructorArguments.Count = 0
+                           || (match snd a.ConstructorArguments[0] with
+                               | :? bool as b -> b
+                               | _ -> false))))))
+
 let private touchesRanvier (model: ApiModel) (symbol: FSharpSymbol) : bool =
     attempt true (fun () ->
         match symbol with
         | :? FSharpGenericParameter -> false
         | :? FSharpMemberOrFunctionOrValue as m -> (ApiModel.roleOf model m).IsSome || mentionsRanvier m.FullType
-        | :? FSharpField as f -> (f.DeclaringEntity |> Option.exists isRanvierEntity) || mentionsRanvier f.FieldType
+        | :? FSharpField as f ->
+            (f.DeclaringEntity |> Option.exists isRanvierEntity)
+            || mentionsRanvier f.FieldType
+            // A holder's field that can hold a node or a holder: other units read the values stored into it.
+            || (mayHold f.FieldType && (f.IsAnonRecordField || f.DeclaringEntity |> Option.exists isHolderEntity))
         | :? FSharpUnionCase as u ->
             mentionsRanvier u.ReturnType
             || u.Fields |> Seq.exists (fun f -> mentionsRanvier f.FieldType)
@@ -175,8 +322,9 @@ let private touchesRanvier (model: ApiModel) (symbol: FSharpSymbol) : bool =
         | :? FSharpEntity as e -> isRanvierEntity e || (e.IsFSharpAbbreviation && mentionsRanvier e.AbbreviatedType)
         | _ -> symbol.Assembly.SimpleName = "Ranvier")
 
-/// True only when no use is of a Ranvier symbol and no use's symbol has a type that mentions a Ranvier entity
-/// (through generic arguments, function types, tuples and abbreviations). Pass the uses whose range starts in the span.
+/// True only when no use is of a Ranvier symbol, of a holder's field that can hold a node or a holder, or of a symbol
+/// whose type mentions a Ranvier entity (through generic arguments, function types, tuples and abbreviations). Pass the
+/// uses whose range starts in the span.
 /// It is also false when the span uses a project member or module value defined outside it: a skipped unit would hide
 /// that call, and with it the context the callee runs in.
 let canSkip (model: ApiModel) (uses: FSharpSymbolUse[]) : bool =
@@ -368,6 +516,28 @@ let private passThrough =
           "Microsoft.FSharp.Core.LanguagePrimitives.IntrinsicFunctions.UnboxGeneric"
           "Microsoft.FSharp.Core.LanguagePrimitives.IntrinsicFunctions.UnboxFast" ]
 
+let private primitives = "Microsoft.FSharp.Core.LanguagePrimitives."
+
+/// FSharp.Core's structural equality, hashing and comparison: they keep nothing, and run only their arguments' own
+/// Equals, GetHashCode and CompareTo. The typed tree names the Generic* functions under LanguagePrimitives, and
+/// inlined code their HashCompare intrinsics.
+let private structural (key: string) =
+    key.StartsWith(primitives + "HashCompare.Generic", StringComparison.Ordinal)
+    || List.contains
+        key
+        [ core + "op_Equality"
+          core + "op_Inequality"
+          core + "Hash"
+          core + "Compare"
+          primitives + "GenericEquality"
+          primitives + "GenericEqualityER"
+          primitives + "GenericEqualityWithComparer"
+          primitives + "GenericHash"
+          primitives + "GenericHashWithComparer"
+          primitives + "GenericLimitedHash"
+          primitives + "GenericComparison"
+          primitives + "GenericComparisonWithComparer" ]
+
 let private isOption (t: FSharpType) =
     match fullNameOf t with
     | Some("Microsoft.FSharp.Core.FSharpOption`1" | "Microsoft.FSharp.Core.FSharpValueOption`1") -> true
@@ -399,6 +569,44 @@ let private isNonzeroInt (e: FSharpExpr) =
         | :? unativeint as i -> i <> 0un
         | _ -> false
     | _ -> false
+
+/// For a call to interface slot m on receiver: the receiver with UnboxGeneric and Coerce stripped, when its static type
+/// is exactly typed (exactlyTyped), and that type's own implementation of the slot, found through its
+/// ImplementedAbstractSignatures. None when m is not an interface's slot, or the implementation is not one member.
+let private slotImplementation
+    (m: FSharpMemberOrFunctionOrValue)
+    (receiver: FSharpExpr)
+    : (FSharpExpr * FSharpMemberOrFunctionOrValue) option =
+    let rec inner (x: FSharpExpr) =
+        match x with
+        | DebugPoint(_, y)
+        | Coerce(_, y) -> inner y
+        | Call(None, u, _, _, [ y ]) when isFSharpCore u && coreKey u = primitives + "IntrinsicFunctions.UnboxGeneric" ->
+            inner y
+        | _ -> x
+
+    attempt None (fun () ->
+        match m.DeclaringEntity with
+        | Some slotOwner when m.IsDispatchSlot && slotOwner.IsInterface ->
+            let x = inner receiver
+            let t = stripAbbrev x.Type
+
+            if t.HasTypeDefinition && exactlyTyped t.TypeDefinition then
+                let owner = Some slotOwner.FullName
+
+                let implementations =
+                    t.TypeDefinition.MembersFunctionsAndValues
+                    |> Seq.filter (fun impl ->
+                        impl.ImplementedAbstractSignatures
+                        |> Seq.exists (fun s -> s.Name = m.CompiledName && fullNameOf s.DeclaringType = owner))
+                    |> List.ofSeq
+
+                match implementations with
+                | [ impl ] -> Some(x, impl)
+                | _ -> None
+            else
+                None
+        | _ -> None)
 
 /// A range as a Site, with the caller's spelling of the path when the range is in that file.
 let private siteIn (file: string) (r: range) : Site =
@@ -619,10 +827,10 @@ type private Walker(model: ApiModel, file: string) =
           Fresh = fresh ctx [] e
           Run = runOf ctx }
 
-    /// The flow of e. Type rule: a value the walk cannot resolve whose type can hold a node is Unknown.
+    /// The flow of e. Type rule: a value the walk cannot resolve whose type can hold a node or is a holder is Unknown.
     member w.Walk(ctx: Ctx, e: FSharpExpr) : Flow =
         match w.WalkCore(ctx, e) with
-        | Refs [] when not (isEnvValue ctx e) && attempt true (fun () -> canBeNode e.Type) -> Refs [ Unknown(describe e) ]
+        | Refs [] when not (isEnvValue ctx e) && attempt true (fun () -> mayHold e.Type) -> Refs [ Unknown(describe e) ]
         | f -> f
 
     member w.WalkCore(ctx: Ctx, e: FSharpExpr) : Flow =
@@ -634,6 +842,9 @@ type private Walker(model: ApiModel, file: string) =
         | TypeLambda(_, x)
         | Coerce(_, x) -> w.Walk(ctx, x)
         | Value v -> w.ValueOf(ctx, v)
+        // Every instance of a holder class is built by the project's constructor: `this` in its constructor and in
+        // its let functions is a holder built in the project.
+        | ThisValue t when isHolder t -> Refs [ Holder(typeKey t) ]
         | Const _
         | DefaultValue _
         | ThisValue _
@@ -666,7 +877,11 @@ type private Walker(model: ApiModel, file: string) =
         | Call(obj, m, typeArgs, methodArgs, args) -> w.Call(ctx, e, obj, m, typeArgs @ methodArgs, args)
         | NewObject(ctor, _, args) ->
             match ApiModel.roleOf model ctor with
-            | None when inProject ctor -> w.ProjectCall(ctx, at (), None, ctor, args, true)
+            | None when inProject ctor && isHolder e.Type ->
+                // The constructor body's stores and the call's parameters carry the arguments.
+                w.ProjectCall(ctx, at (), None, ctor, args, false, false) |> ignore
+                Refs [ Holder(typeKey e.Type) ]
+            | None when inProject ctor -> w.ProjectCall(ctx, at (), None, ctor, args, true, false)
             | _ -> w.OpaqueCall(ctx, at (), None, args)
         | Application(f, _, args) ->
             let ff = w.Walk(ctx, f)
@@ -678,6 +893,35 @@ type private Walker(model: ApiModel, file: string) =
             | f -> Refs(w.RefsOf(ctx, f))
         | NewUnionCase(t, _, [ x ]) when isOption t -> w.Walk(ctx, x)
         | UnionCaseGet(x, t, _, _) when isOption t -> w.Walk(ctx, x)
+        | NewRecord(t, args) when isHolder t ->
+            let fields =
+                attempt [] (fun () -> [ for f in (stripAbbrev t).TypeDefinition.FSharpFields do if not f.IsStatic then f.Name, f.FieldType ])
+
+            w.Construct(ctx, at (), t, fields, args)
+        | NewAnonRecord(t, args) when isHolder t ->
+            let fields =
+                attempt [] (fun () ->
+                    let t = stripAbbrev t
+                    List.zip (List.ofArray t.AnonRecordTypeDetails.SortedFieldNames) (List.ofSeq t.GenericArguments))
+
+            w.Construct(ctx, at (), t, fields, args)
+        | AnonRecordGet(x, t, i) when isHolder t ->
+            match attempt None (fun () -> Some((stripAbbrev t).AnonRecordTypeDetails.SortedFieldNames[i], (stripAbbrev t).GenericArguments[i])) with
+            | Some(name, fieldType) when mayHold fieldType -> w.ReadField(ctx, x, typeKey t, name, false)
+            | _ ->
+                discard x
+                Refs []
+        | FSharpFieldGet(Some x, t, field) when isHolder t && attempt false (fun () -> mayHold field.FieldType) ->
+            // A mutable field holds what code earlier in the run stored, which the walk does not follow.
+            if attempt true (fun () -> field.IsMutable) then
+                callsOpaque ()
+
+            w.ReadField(ctx, x, typeKey t, field.Name, fieldSettable field)
+        | FSharpFieldSet(Some x, t, field, value) when isHolder t && attempt false (fun () -> mayHold field.FieldType) ->
+            callsOpaque ()
+            let into = w.RefsOf(ctx, w.Walk(ctx, x)) |> List.distinct
+            w.StoreInto(ctx, at (), into, typeKey t, field.Name, value)
+            Refs []
         | NewUnionCase(_, _, args)
         | NewRecord(_, args)
         | NewAnonRecord(_, args)
@@ -829,7 +1073,7 @@ type private Walker(model: ApiModel, file: string) =
             if attempt true (fun () -> v.IsMutable) then
                 callsOpaque ()
 
-            if attempt true (fun () -> canBeNode v.FullType) then
+            if attempt true (fun () -> mayHold v.FullType) then
                 Refs [ Bound(keyOf file v) ]
             else
                 Refs []
@@ -846,7 +1090,7 @@ type private Walker(model: ApiModel, file: string) =
         // The type rule, for a name: one that may hold a node but has no flow is Unknown.
         let flow =
             match flow with
-            | Refs [] when not followed && attempt true (fun () -> canBeNode v.FullType) ->
+            | Refs [] when not followed && attempt true (fun () -> mayHold v.FullType) ->
                 Refs [ Unknown("the value " + attempt "" (fun () -> v.DisplayName)) ]
             | f -> f
 
@@ -1005,7 +1249,7 @@ type private Walker(model: ApiModel, file: string) =
 
                 let a =
                     match a with
-                    | Refs [] when attempt true (fun () -> canBeNode p.FullType) ->
+                    | Refs [] when attempt true (fun () -> mayHold p.FullType) ->
                         Refs [ Unknown("the value " + attempt "" (fun () -> p.DisplayName)) ]
                     | a -> a
 
@@ -1034,14 +1278,48 @@ type private Walker(model: ApiModel, file: string) =
             args: FSharpExpr list
         ) : Flow =
         let at = site e.Range
+        let holderResult = attempt true (fun () -> isHolder e.Type)
 
         match ApiModel.roleOf model m with
         | Some role -> w.Ranvier(ctx, e, at, obj, args, role)
         | None when isFSharpCore m -> w.Core(ctx, e, at, obj, m, typeArgs, args)
         | None when obj.IsNone && args.IsEmpty && moduleValue m -> w.ValueOf(ctx, m)
+        | None when obj.IsSome && (autoProperty m).IsSome -> w.AutoProperty(ctx, at, obj.Value, m, args)
         | None when inProject m && not (attempt true (fun () -> m.IsDispatchSlot)) ->
-            w.ProjectCall(ctx, at, obj, m, args, false)
-        | None -> w.OpaqueCall(ctx, at, obj, args)
+            w.ProjectCall(ctx, at, obj, m, args, false, holderResult)
+        | None ->
+            match obj |> Option.bind (slotImplementation m) with
+            // A slot called on an exactly typed project value runs that type's own member.
+            | Some(receiver, implementation) -> w.ProjectCall(ctx, at, Some receiver, implementation, args, false, holderResult)
+            | None -> w.OpaqueCall(ctx, at, obj, args)
+
+    /// A call to the getter or setter of an instance auto-property whose backing field can hold a node or a holder: a
+    /// read of the backing field, or a store into it.
+    member w.AutoProperty(ctx: Ctx, at: Site, receiver: FSharpExpr, m: FSharpMemberOrFunctionOrValue, args: FSharpExpr list) : Flow =
+        let owner, field = (autoProperty m).Value
+        let key = attempt "" (fun () -> owner.FullName)
+
+        if attempt false (fun () -> m.IsPropertyGetterMethod) then
+            for a in args do
+                w.Walk(ctx, a) |> ignore
+
+            if attempt true (fun () -> field.IsMutable) then
+                callsOpaque ()
+
+            w.ReadField(ctx, receiver, key, field.Name, propertySettable m)
+        else
+            callsOpaque ()
+            let into = w.RefsOf(ctx, w.Walk(ctx, receiver)) |> List.distinct
+
+            match List.rev args with
+            | value :: rest ->
+                for a in List.rev rest do
+                    w.Escape(ctx, at, w.Walk(ctx, a))
+
+                w.StoreInto(ctx, at, into, key, field.Name, value)
+            | [] -> ()
+
+            Refs []
 
     /// Code outside the project and FSharp.Core: node arguments escape, lambda arguments become Lambda frames.
     member w.OpaqueCall(ctx: Ctx, at: Site, obj: FSharpExpr option, args: FSharpExpr list) : Flow =
@@ -1094,8 +1372,14 @@ type private Walker(model: ApiModel, file: string) =
             if not plain then
                 callsOpaque ()
 
+            // Structural equality, hashing and comparison keep nothing: a holder given to them does not escape. They
+            // run its own Equals, GetHashCode or CompareTo, and those of its fields; a node's are by reference.
+            let kept (a: FSharpExpr) =
+                not (structural key && attempt false (fun () -> isHolder a.Type))
+
             for a in Option.toList obj @ args do
                 match w.Walk(ctx, a) with
+                | _ when not (kept a) -> ()
                 | Fn _ as f -> w.Escape(ctx, at, f)
                 | f ->
                     // A function value the walk has not seen into, such as a parameter or a call's result.
@@ -1112,25 +1396,89 @@ type private Walker(model: ApiModel, file: string) =
 
         Refs []
 
+    /// A record or anonymous-record construction of holder type t, whose fields are (name, type) in argument order:
+    /// for each field that can hold a node or a holder, a Store of its argument into the new holder. Any other argument
+    /// escapes, as before. Its value is a holder of t. When fields and arguments cannot be paired, nothing is followed.
+    member w.Construct(ctx: Ctx, at: Site, t: FSharpType, fields: (string * FSharpType) list, args: FSharpExpr list) : Flow =
+        if fields.Length <> args.Length then
+            w.EscapeArgs(ctx, at, args)
+        else
+            let key = typeKey t
+
+            for (name, fieldType), a in List.zip fields args do
+                if attempt true (fun () -> mayHold fieldType) then
+                    w.StoreInto(ctx, at, [ Holder key ], key, name, a)
+                else
+                    w.Escape(ctx, at, w.Walk(ctx, a))
+
+            Refs [ Holder key ]
+
+    /// x.field with x of holder type key: a FieldRead from each ref of x's flow, or from an Unknown when it has none.
+    member w.ReadField(ctx: Ctx, x: FSharpExpr, key: string, field: string, settable: bool) : Flow =
+        match w.RefsOf(ctx, w.Walk(ctx, x)) |> List.distinct with
+        | [] -> Refs [ FieldRead(Unknown(describe x), key, field, settable) ]
+        | refs -> Refs [ for r in refs -> FieldRead(r, key, field, settable) ]
+
+    /// A store of value into field of holder type key, through each ref of into: a Store of each ref of the value's
+    /// flow, which does not escape. A constant or default value (null) stores no node.
+    member w.StoreInto(ctx: Ctx, at: Site, into: NodeRef list, key: string, field: string, value: FSharpExpr) : unit =
+        let flow = w.Walk(ctx, value)
+
+        let rec constant (x: FSharpExpr) =
+            match x with
+            | DebugPoint(_, y)
+            | Coerce(_, y) -> constant y
+            | Const _
+            | DefaultValue _ -> true
+            | _ -> false
+
+        let stored = if constant value then [] else w.RefsOf(ctx, flow) |> List.distinct
+
+        let into =
+            if into.IsEmpty then
+                [ Unknown "a holder the walk does not resolve" ]
+            else
+                into
+
+        for i in into do
+            for r in stored do
+                emit (Store(i, key, field, r, at))
+
     /// A call to a project function: a Call event that Join follows. A node passed to a parameter whose declared type
-    /// does not mention Ranvier (generic, obj, SRTP) also escapes: such a callee may be skipped or opaque to the walk.
+    /// does not mention Ranvier (generic, obj, SRTP) also escapes: such a callee may be skipped or opaque to the walk. A
+    /// holder passed to a holder-typed parameter does not, nor does the receiver of a holder's member, which is the
+    /// callee's parameter 0 (its `this`), typed as the declaring entity. Its value, when the call's type is a holder
+    /// (holderResult), is what the callee returns.
     member w.ProjectCall
-        (ctx: Ctx, at: Site, obj: FSharpExpr option, m: FSharpMemberOrFunctionOrValue, args: FSharpExpr list, stores: bool)
-        : Flow =
+        (
+            ctx: Ctx,
+            at: Site,
+            obj: FSharpExpr option,
+            m: FSharpMemberOrFunctionOrValue,
+            args: FSharpExpr list,
+            stores: bool,
+            holderResult: bool
+        ) : Flow =
         callsOpaque ()
         let key = keyOf file m
         let all = Option.toList obj @ args
 
+        let typedAs (t: FSharpType) =
+            mentionsOr false (isRanvierObjectOr false) false t || attempt false (fun () -> isHolder t)
+
         let declared =
             let ps =
-                attempt [] (fun () -> [ for g in m.CurriedParameterGroups do for p in g -> Some p.Type ])
+                attempt [] (fun () -> [ for g in m.CurriedParameterGroups do for p in g -> typedAs p.Type ])
 
-            let ps = if obj.IsSome then None :: ps else ps
-            if ps.Length = all.Length then ps else List.replicate all.Length None
+            let ps = if ps.Length = args.Length then ps else List.replicate args.Length false
+
+            match obj with
+            | Some _ -> attempt false (fun () -> m.DeclaringEntity |> Option.exists isHolderEntity) :: ps
+            | None -> ps
 
         let argRefs =
             List.zip all declared
-            |> List.mapi (fun i (a, declaredType) ->
+            |> List.mapi (fun i (a, declaredTyped) ->
                 match w.Walk(ctx, a) with
                 | Fn(lambda, _, _) as f ->
                     emit (LambdaArg(site lambda.Range, key, i, ctx.Frames))
@@ -1141,10 +1489,7 @@ type private Walker(model: ApiModel, file: string) =
                     // A function value passed on (a Param of the caller): the callee may run it anywhere. When the
                     // declared type cannot be read, the node escapes.
                     let isFunction = attempt true (fun () -> (stripAbbrev a.Type).IsFunctionType)
-
-                    let typed =
-                        declaredType |> Option.exists (mentionsOr false (isRanvierObjectOr false) false)
-                        && not isFunction
+                    let typed = declaredTyped && not isFunction
 
                     match refs with
                     | [] -> None
@@ -1159,7 +1504,7 @@ type private Walker(model: ApiModel, file: string) =
                         Some(Unknown "an argument that may be one of several nodes"))
 
         emit (Call(key, argRefs, at, ctx.Certainty, ctx.Frames))
-        Refs []
+        if holderResult then Refs [ Bound(Returns key) ] else Refs []
 
     member w.Ranvier(ctx: Ctx, e: FSharpExpr, at: Site, obj: FSharpExpr option, args: FSharpExpr list, role: Role) : Flow =
         let receiver () =
@@ -1218,7 +1563,7 @@ type private Walker(model: ApiModel, file: string) =
                     let p, body = (lambdaParts lambda).Value
                     // The type rule, as BindLocal applies it: in a signal that holds a node, p is an unknown node.
                     let current =
-                        if attempt true (fun () -> canBeNode p.FullType) then
+                        if attempt true (fun () -> mayHold p.FullType) then
                             Refs [ Unknown("the value " + attempt "" (fun () -> p.DisplayName)) ]
                         else
                             Refs []
@@ -1720,7 +2065,7 @@ type private Walker(model: ApiModel, file: string) =
             | _ -> false)
 
     /// A top-level member, function or value: its body under Body, ModuleInit (a module value) or EntryPoint (the
-    /// [<EntryPoint>] function), and its Definition.
+    /// [<EntryPoint>] function), and its Definition. A member's `this` is its parameter 0.
     member w.Declaration
         (v: FSharpMemberOrFunctionOrValue, curried: FSharpMemberOrFunctionOrValue list list, body: FSharpExpr)
         : Definition =
@@ -1728,16 +2073,17 @@ type private Walker(model: ApiModel, file: string) =
         let ps = List.concat curried
         let isFunction = not ps.IsEmpty || attempt false (fun () -> v.IsMember)
 
-        // A function-typed parameter flows too: applying, storing or passing it on is an Escape of it. Only a parameter
-        // of a node type (ApiModel.nodeTypeNames) carries nothing but a node. Any other (a tuple, an option, obj, a
-        // function, a type parameter, another interface or class, a Ranvier journal or exception among them) may carry
-        // data from the caller, so its taint is opaque: a value computed from it is not proven settled.
+        // A parameter that can hold a node or a holder is a Param. A function-typed parameter flows too: applying,
+        // storing or passing it on is an Escape of it. Only a parameter of a node type (ApiModel.nodeTypeNames) carries
+        // nothing but a node. Any other (a tuple, an option, obj, a holder, a function, a type parameter, another
+        // interface or class, a Ranvier journal or exception among them) may carry data from the caller, so its taint
+        // is opaque: a value computed from it is not proven settled.
         let env =
             ps
             |> List.indexed
             |> List.fold
                 (fun (env: Env) (i, p) ->
-                    if attempt true (fun () -> canBeNode p.FullType || (stripAbbrev p.FullType).IsFunctionType) then
+                    if attempt true (fun () -> mayHold p.FullType || (stripAbbrev p.FullType).IsFunctionType) then
                         // Unreadable counts as not a node type: the answer that gives the opaque taint.
                         let isNodeType =
                             attempt false (fun () ->
@@ -1769,13 +2115,27 @@ type private Walker(model: ApiModel, file: string) =
 
         let result = w.Walk(ctx, body)
 
-        if isFunction then
+        if isFunction && attempt false (fun () -> isHolder v.ReturnParameter.Type) then
+            // What a function returns, when its declared return type is a holder, is followed through Returns key.
+            for r in w.RefsOf(ctx, result) |> List.distinct do
+                match r with
+                | Node _ -> emit (Escape(r, site body.Range, ctx.Frames))
+                | _ -> emit (Bind(Returns key, r))
+        elif isFunction then
             // A call's result has no NodeRef: a node returned from a function escapes.
             w.Escape(ctx, site body.Range, result)
         else
             for r in w.RefsOf(ctx, result) |> List.distinct do
                 emit (Bind(key, r))
 
+        w.Define(v, curried, body)
+
+    /// The Definition of a top-level member, function or value.
+    member _.Define
+        (v: FSharpMemberOrFunctionOrValue, curried: FSharpMemberOrFunctionOrValue list list, body: FSharpExpr)
+        : Definition =
+        let key = keyOf file v
+        let ps = List.concat curried
         let outside = isPublic v || isDispatched v
 
         { Key = key
@@ -1800,9 +2160,16 @@ let extract (model: ApiModel) (file: string) (startLine: int) (leaves: FSharpImp
     let w = Walker(model, file)
     let defines = ResizeArray<Definition>()
 
+    // Not walked, Definition kept: the generated equality of a project type keeps nothing, and an auto-property's own
+    // getter and setter only read and store its backing field, whose callers in the project are followed and whose
+    // callers outside it are what FieldRead's settable stands for.
+    let notWalked (v: FSharpMemberOrFunctionOrValue) = generatedEquality v || (autoProperty v).IsSome
+
     let rec leaf (d: FSharpImplementationFileDeclaration) =
         try
             match d with
+            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) when notWalked v ->
+                defines.Add(w.Define(v, curried, body))
             | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) ->
                 defines.Add(w.Declaration(v, curried, body))
             | FSharpImplementationFileDeclaration.InitAction action -> w.Init action

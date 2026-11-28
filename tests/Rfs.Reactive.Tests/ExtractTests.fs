@@ -412,6 +412,14 @@ let tests =
               let _, opaque = computedOn "Values.fs" "viaFloat"
               Expect.isTrue opaque "a NaN written over NaN wakes the readers again, under the IEEE cutoff"
 
+          testCase "a unit that stores into a holder's field is not skippable"
+          <| fun () ->
+              // A field set is read by units other than the one that stores into it: skipping the store would leave a
+              // read of the field naming fewer values than it may hold.
+              let uses = usesIn "Records.fs" "hold"
+              Expect.isNonEmpty uses "the span of hold has symbol uses"
+              Expect.isFalse (Extract.canSkip ApiModel.core uses) "hold stores into Slot.Held"
+
           testCase "a project active pattern use is not skippable"
           <| fun () ->
               let uses = usesIn "Values.fs" "classify"

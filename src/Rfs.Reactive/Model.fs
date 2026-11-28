@@ -28,6 +28,10 @@ type Certainty =
 type SymbolKey =
     | Global of string
     | Local of Site
+    /// The field set of (holder type key, field name): every value the project stores into that field of any value of the type.
+    | Field of holder: string * field: string
+    /// What a project function returns, when its declared return type is a holder type.
+    | Returns of SymbolKey
 
 /// What an expression that names a node resolves to, before the project join.
 type NodeRef =
@@ -38,6 +42,11 @@ type NodeRef =
     /// A parameter, flattened index over curried and tupled groups.
     | Param of fn: SymbolKey * index: int
     | Unknown of why: string
+    /// A holder value of this type built in the project: a record or anonymous-record construction, a project class's constructor.
+    | Holder of typeKey: string
+    /// x.F, with x of holder type T: the field set of (T, F), plus unknown when x may be a value from unseen code, or
+    /// when the field can be set from outside the assembly and T escapes.
+    | FieldRead of from: NodeRef * holder: string * field: string * settable: bool
 
 /// The code an event runs inside, innermost first.
 type Frame =
@@ -84,6 +93,8 @@ type Event =
     | LambdaArg of lambda: Site * callee: SymbolKey * index: int * frames: Frame list
     /// Given to opaque code, stored, returned from public.
     | Escape of target: NodeRef * at: Site * frames: Frame list
+    /// A store of value into field of holder type, through the holder reference into (Holder T for a construction).
+    | Store of into: NodeRef * holder: string * field: string * value: NodeRef * at: Site
 
 type Definition =
     { Key: SymbolKey
@@ -124,17 +135,21 @@ module Fragment =
                 else
                     s
 
-            let key k =
+            let rec key k =
                 match k with
-                | Global _ -> k
+                | Global _
+                | Field _ -> k
                 | Local s -> Local(site s)
+                | Returns f -> Returns(key f)
 
-            let nodeRef r =
+            let rec nodeRef r =
                 match r with
                 | Node s -> Node(site s)
                 | Bound k -> Bound(key k)
                 | Param(fn, i) -> Param(key fn, i)
-                | Unknown _ -> r
+                | FieldRead(from, t, f, settable) -> FieldRead(nodeRef from, t, f, settable)
+                | Unknown _
+                | Holder _ -> r
 
             let frame f =
                 match f with
@@ -164,6 +179,7 @@ module Fragment =
                     Call(key callee, List.map (Option.map nodeRef) args, site at, c, frames fs)
                 | LambdaArg(l, callee, i, fs) -> LambdaArg(site l, key callee, i, frames fs)
                 | Escape(t, at, fs) -> Escape(nodeRef t, site at, frames fs)
+                | Store(into, t, f, v, at) -> Store(nodeRef into, t, f, nodeRef v, site at)
 
             let definition (d: Definition) =
                 { d with

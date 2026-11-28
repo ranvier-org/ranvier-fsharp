@@ -1,0 +1,72 @@
+module Records
+
+open System
+open Ranvier
+open Ranvier.Api
+
+type private Model = { Count: Signal<int>; Label: Signal<string>; Size: int }
+type private Boxed = { Inner: Model }
+type private Session() =
+    member val State: obj = null with get, set
+type private Pair<'a> = { Item: 'a }
+type private Cell = { mutable Cell: Signal<int> }
+type private Res =
+    { R: Signal<int> }
+    interface IDisposable with
+        member _.Dispose() = ()
+type private Leaky = { L: Signal<int> }
+type private Outer = { In: Leaky }
+type Shared = { S: Signal<int> }
+type Open = { mutable O: Signal<int> }
+type private Counter() =
+    let c = createSignal 0 // @ctr
+    member _.Bump() = c.Value <- c.Value + 1 // @ctrBump
+type private Slot = { mutable Held: Leaky }
+
+let private build () =
+    let count = createSignal 0 // @rcount
+    let label = createSignal "" // @rlabel
+    { Count = count; Label = label; Size = 1 }
+
+let private model = build ()
+let private watcher = createEffect (fun () -> ignore model.Count.Value) // @rwatch
+let private bump () = model.Count.Value <- model.Count.Value + 1 // @rbump
+let private relabelled = { model with Label = createSignal "x" } // @rlabel2
+let private writeCopy () = relabelled.Count.Value <- 2 // @rcopy
+let private writeLabel () = relabelled.Label.Value <- "y" // @rlabelw
+let private boxed = { Inner = model }
+let private nested () = boxed.Inner.Count.Value <- 3 // @rnested
+let private session = Session()
+let private viaSession () =
+    session.State <- box model
+    (session.State :?> Model).Label.Value <- "z" // @rsession
+let private anon = {| Flag = createSignal false |} // @rflag
+let private anonWrite () = anon.Flag.Value <- true // @ranon
+let private pairs () =
+    let a = { Item = createSignal 0 } // @pa
+    let b = { Item = createSignal "s" } // @pb
+    a.Item.Value <- 5 // @pairWrite
+    b.Item.Value <- "t"
+let private cell = { Cell = createSignal 0 } // @cell
+let private reassign () =
+    cell.Cell <- createSignal 9 // @cell2
+    cell.Cell.Value <- 1 // @cellWrite
+let private disposed () =
+    use r = { R = createSignal 0 } // @res
+    r.R.Value <- 1
+let private leak (sink: obj -> unit) =
+    let o = { In = { L = createSignal 0 } } // @leak
+    sink (box o)
+let shared = { S = createSignal 0 } // @shs
+let writeShared (x: Shared) = x.S.Value <- 1 // @pubwrite
+let opened = { O = createSignal 0 } // @opn
+let private writeOpen () = opened.O.Value <- 2 // @openWrite
+let private counter = Counter()
+let private sameModel () = model = relabelled // @req
+// No Ranvier symbol and no project member: only the store into a holder's field keeps the unit from being skipped.
+let private hold (s: Slot) (l: Leaky) = s.Held <- l // @hold
+
+do
+    bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()
+    pairs (); reassign (); disposed (); leak ignore; writeOpen ()
+    counter.Bump (); ignore (sameModel ())
