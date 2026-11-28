@@ -1,0 +1,141 @@
+module Rfs.Reactive.Tests.ViewTests
+
+open System.IO
+open Expecto
+open Rfs.Reactive
+
+/// The project graph of every unit of the Ranvier.View fixture, joined once per run.
+let private graph = lazy (Join.build (Fixture.viewFragments ()))
+
+let private file = "Views.fs"
+
+let private onLine (marker: string) (s: Site) =
+    Path.GetFileName s.File = file && s.Line = Fixture.viewLine file marker
+
+/// The one node on the marked line of Views.fs that the filter keeps.
+let private nodeWhere (keep: NodeInfo -> bool) (marker: string) : Site =
+    let found =
+        [ for KeyValue(s, info) in graph.Force().Nodes do
+              if onLine marker s && keep info then
+                  s ]
+
+    match found with
+    | [ s ] -> s
+    | found -> failtestf "expected one node on @%s, found %A" marker found
+
+/// The node created on the marked line.
+let private nodeAt (marker: string) : Site = nodeWhere (fun _ -> true) marker
+
+/// The binding node of the lambda on the marked line.
+let private bindingAt (marker: string) : Site =
+    nodeWhere (fun info -> info.Kind = Binding) marker
+
+let private infoOf (s: Site) : NodeInfo = graph.Force().Nodes[s]
+
+let private readersOf (marker: string) : (Site * Certainty) list =
+    match graph.Force().Readers.TryGetValue(nodeAt marker) with
+    | true, readers -> readers
+    | _ -> []
+
+/// The write on the marked line.
+let private writeAt (marker: string) : WriteInfo =
+    match graph.Force().Writes |> List.filter (fun w -> onLine marker w.At) with
+    | [ w ] -> w
+    | found -> failtestf "expected one write on @%s, found %A" marker found
+
+[<Tests>]
+let tests =
+    testList
+        "Reactive.View"
+        [ testCase "a yielded lambda is a binding that reads the instance's field"
+          <| fun () ->
+              let binding = bindingAt "bLabel"
+              Expect.equal (infoOf binding).Kind Binding "the lambda yielded into the button"
+              Expect.contains (readersOf "vlabel") (binding, Must) "s.Label is the label setup stored"
+
+          testCase "attribute, show, style and from bindings read their signals"
+          <| fun () ->
+              for node, binding in [ "vhidden", "bAttr"; "vshown", "bShow"; "vstyled", "bStyle"; "vlabel", "bFrom" ] do
+                  Expect.contains (readersOf node |> List.map fst) (bindingAt binding) $"@{binding} reads @{node}"
+
+          testCase "each's items are a binding"
+          <| fun () -> Expect.contains (readersOf "vitems" |> List.map fst) (bindingAt "bEach") "the items lambda reads s.Items"
+
+          testCase "a handler's writes run at top level"
+          <| fun () ->
+              let write = writeAt "vbump"
+              Expect.equal write.Contexts [ TopLevel ] "the click handler runs outside any batch and tracked body"
+              Expect.equal write.Writer None "no computation's run"
+              Expect.equal write.Targets [ nodeAt "vcount" ] "s.Count of the handler's instance"
+
+          testCase "the instance is what setup returns"
+          <| fun () ->
+              Expect.isFalse (writeAt "vbump").TargetUnknown "bar's instance is the State setup builds"
+              Expect.isFalse (writeAt "vlabelw").TargetUnknown "bar's instance is the State setup builds"
+
+          testCase "a placed hook reads nothing reactively"
+          <| fun () ->
+              Expect.isEmpty (readersOf "vhooked") "mounted runs once, untracked"
+              Expect.isFalse (infoOf (nodeAt "vhooked")).UnknownReaders "the hook's body is walked, not opaque"
+
+          testCase "props come from what the project renders"
+          <| fun () ->
+              let write = writeAt "startWrite"
+              Expect.equal write.Targets [ nodeAt "vrender" ] "props.Start is the signal mountIt renders with"
+              Expect.isFalse write.TargetUnknown "viewApp is private, and mountIt renders it"
+
+          testCase "a public component's props are unknown"
+          <| fun () -> Expect.isTrue (writeAt "seedWrite").TargetUnknown "outside code may render publicApp with its own props"
+
+          testCase "a public template's instance is unknown"
+          <| fun () ->
+              Expect.isTrue (infoOf (bindingAt "pubBind")).ReadsUnknown "outside code may mount publicBar over its own Other"
+              Expect.isFalse (infoOf (bindingAt "bLabel")).ReadsUnknown "bar is private"
+
+          testCase "a binding given through a project function is unknown, not missed"
+          <| fun () ->
+              Expect.isTrue (infoOf (nodeAt "vspare")).UnknownReaders "helper hands its parameter to disabled as a function value"
+
+          testCase "a binding is many"
+          <| fun () -> Expect.isTrue (infoOf (bindingAt "bText")).Many "one binding per mounted instance"
+
+          testCase "a unit that uses only Ranvier.View is not skipped"
+          <| fun () ->
+              // row touches no Ranvier symbol and no holder, but its template has a binding.
+              let graph, _ = Fixture.loadView ()
+              let path, results = Fixture.viewCheckResults file
+              let uses = results.GetAllUsesOfAllSymbolsInFile() |> Array.ofSeq
+
+              let line =
+                  uses |> Array.pick (fun su -> if su.IsFromDefinition && su.Symbol.DisplayName = "row" then Some su.Range.StartLine else None)
+
+              let first, last =
+                  graph.DeclarationLines(path, File.ReadAllText path) |> Array.find (fun (s, e) -> s <= line && line <= e)
+
+              let inRow = uses |> Array.filter (fun su -> su.Range.StartLine >= first && su.Range.StartLine <= last)
+              Expect.isNonEmpty inRow "row's span has symbol uses"
+              Expect.isFalse (Extract.canSkip ApiModel.core inRow) "Component.template and the element CE are Ranvier.View's"
+
+          testCase "rebase moves a handler's site and keeps instance and props keys"
+          <| fun () ->
+              let at (n: int) : Site =
+                  { File = "Synthetic.fs"
+                    Line = n
+                    Column = 0
+                    EndLine = n
+                    EndColumn = 1 }
+
+              let fragment =
+                  { File = "Synthetic.fs"
+                    StartLine = 1
+                    Events =
+                      [ Write(Bound(InstanceOf "T"), at 2, Must, AlwaysDiffers, at 2, [ Handler(at 3); ModuleInit ])
+                        Exposes(Local(at 4), PropsOf "P") ]
+                    Defines = []
+                    Opaque = false }
+
+              Expect.equal
+                  (Fragment.rebase 3 fragment).Events
+                  [ Write(Bound(InstanceOf "T"), at 4, Must, AlwaysDiffers, at 4, [ Handler(at 5); ModuleInit ])
+                    Exposes(Local(at 6), PropsOf "P") ]
+                  "every site moved by 2" ]

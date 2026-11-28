@@ -142,9 +142,12 @@ module ViewModel =
     let private viewEntity (e: FSharpEntity) =
         attempt true (fun () -> viewAssemblies.Contains e.Assembly.SimpleName)
 
-    /// The type mentions a type defined in a view assembly.
-    let private mentionsView (t: FSharpType) : bool =
+    /// The type mentions a type defined in a view assembly, or one whose assembly cannot be read.
+    let mentionsView (t: FSharpType) : bool =
         entitiesIn t |> List.exists viewEntity
+
+    /// One of the view assemblies, by Assembly.SimpleName.
+    let isViewAssembly (simpleName: string) : bool = viewAssemblies.Contains simpleName
 
     /// The (assembly, version) of every view assembly with an entity in the types.
     let private assembliesIn (types: FSharpType list) : (string * string option) list =
@@ -157,7 +160,7 @@ module ViewModel =
 
     /// The key of a type: its definition's FullName, so one key serves every instantiation; for an anonymous record, its
     /// sorted field names. None for a generic parameter, a function or a tuple.
-    let private typeKey (t: FSharpType) : string option =
+    let typeKey (t: FSharpType) : string option =
         attempt None (fun () ->
             let t = strip t
 
@@ -337,6 +340,33 @@ module ViewModel =
         | _ -> Nothing
 
     let private componentType = "Ranvier.View.Template.Component`1"
+
+    let private templateType = "Ranvier.View.Template.TemplateView`1"
+
+    /// The type is defined in a view assembly. False when the type cannot be read.
+    let isViewType (t: FSharpType) : bool =
+        attempt false (fun () ->
+            let t = strip t
+            t.HasTypeDefinition && isViewAssembly t.TypeDefinition.Assembly.SimpleName)
+
+    /// The keys outside code reaches through a value of type t (§5.2): InstanceOf T for each TemplateView<T> the type
+    /// mentions, PropsOf P for each Component<P>, through abbreviations, generic arguments, functions and tuples. A
+    /// component hides its instance, and outside code mounts a template or renders a component with values of its own,
+    /// so neither one's type argument is looked into. A type argument without a key (a generic parameter) gives none.
+    let rec templateKeys (t: FSharpType) : SymbolKey list =
+        attempt [] (fun () ->
+            let t = strip t
+
+            let name =
+                if t.HasTypeDefinition && t.GenericArguments.Count = 1 then
+                    t.TypeDefinition.TryFullName
+                else
+                    None
+
+            match name with
+            | Some n when n = templateType -> typeKey t.GenericArguments[0] |> Option.map InstanceOf |> Option.toList
+            | Some n when n = componentType -> typeKey t.GenericArguments[0] |> Option.map PropsOf |> Option.toList
+            | _ -> t.GenericArguments |> Seq.collect templateKeys |> Seq.distinct |> List.ofSeq)
 
     /// The 'props of the first Component<_> among the types.
     let private propsTypeIn (types: FSharpType list) : string option =

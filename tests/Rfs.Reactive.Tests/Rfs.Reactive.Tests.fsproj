@@ -10,6 +10,7 @@
     <Compile Include="ExtractTests.fs" />
     <Compile Include="JoinTests.fs" />
     <Compile Include="RecordTests.fs" />
+    <Compile Include="ViewTests.fs" />
     <Compile Include="CeTests.fs" />
     <Compile Include="QueryTests.fs" />
     <Compile Include="HazardTests.fs" />

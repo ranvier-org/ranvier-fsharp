@@ -18,6 +18,8 @@ type NodeKind =
     | AsyncValue
     | Boundary
     | Editable
+    /// A Ranvier.View binding lambda: Ranvier.View runs it in a tracked computation of each mounted instance.
+    | Binding
 
 /// Whether an event happens on every run of its code (Must) or only on some paths (May).
 type Certainty =
@@ -32,6 +34,10 @@ type SymbolKey =
     | Field of holder: string * field: string
     /// What a project function returns, when its declared return type is a holder type.
     | Returns of SymbolKey
+    /// The instances of type T that Ranvier.View hands to the bindings, handlers and hooks of templates over T.
+    | InstanceOf of typeKey: string
+    /// The props values given to components over 'props = P.
+    | PropsOf of typeKey: string
 
 /// What an expression that names a node resolves to, before the project join.
 type NodeRef =
@@ -68,6 +74,8 @@ type Frame =
     | Loop
     /// The body of the [<EntryPoint>] function: the program starts there, outside any computation (TopLevel).
     | EntryPoint
+    /// A Ranvier.View event handler's body: it runs later, untracked, outside any batch and tracked body, any number of times.
+    | Handler of Site
 
 type WrittenValue =
     /// The target's own value (.Value, .Peek or Signal.update's argument) plus or minus a nonzero integer literal,
@@ -95,6 +103,9 @@ type Event =
     | Escape of target: NodeRef * at: Site * frames: Frame list
     /// A store of value into field of holder type, through the holder reference into (Holder T for a construction).
     | Store of into: NodeRef * holder: string * field: string * value: NodeRef * at: Site
+    /// Outside code reaches the values of key (InstanceOf T or PropsOf P) when by is Public: by's value or result type
+    /// mentions TemplateView<T> or Component<P>.
+    | Exposes of by: SymbolKey * key: SymbolKey
 
 type Definition =
     { Key: SymbolKey
@@ -138,7 +149,9 @@ module Fragment =
             let rec key k =
                 match k with
                 | Global _
-                | Field _ -> k
+                | Field _
+                | InstanceOf _
+                | PropsOf _ -> k
                 | Local s -> Local(site s)
                 | Returns f -> Returns(key f)
 
@@ -156,6 +169,7 @@ module Fragment =
                 | Tracked(s, every) -> Tracked(site s, every)
                 | Lambda s -> Lambda(site s)
                 | Body k -> Body(key k)
+                | Handler s -> Handler(site s)
                 | Untracked
                 | Batched
                 | ModuleInit
@@ -180,6 +194,7 @@ module Fragment =
                 | LambdaArg(l, callee, i, fs) -> LambdaArg(site l, key callee, i, frames fs)
                 | Escape(t, at, fs) -> Escape(nodeRef t, site at, frames fs)
                 | Store(into, t, f, v, at) -> Store(nodeRef into, t, f, nodeRef v, site at)
+                | Exposes(by, k) -> Exposes(key by, key k)
 
             let definition (d: Definition) =
                 { d with

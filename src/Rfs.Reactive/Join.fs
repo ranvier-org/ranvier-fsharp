@@ -124,6 +124,7 @@ let private kindName (kind: NodeKind) =
     | AsyncValue -> "async value"
     | Boundary -> "boundary"
     | Editable -> "editable"
+    | Binding -> "binding"
 
 /// The state of the fixpoint over the project's call graph, and the queries the graph is read with. With friends, the
 /// assembly gives its internals to friend assemblies, whose code the graph cannot see.
@@ -170,6 +171,16 @@ type private Project(fragments: Fragment list, friends: bool) =
                 | Store(_, t, f, value, _) -> bind (Field(t, f)) value
                 | _ -> ()
 
+        // A public template or component (after the friends rule): outside code may mount it with instances or props
+        // of its own.
+        for e in events do
+            match e with
+            | Exposes(by, key) ->
+                match defs.TryGetValue by with
+                | true, d when d.Public -> bind key (Unknown "a template or component code outside the graph can reach")
+                | _ -> ()
+            | _ -> ()
+
         for d in defs.Values do
             if d.Public then
                 opened.Add d.Key |> ignore
@@ -192,6 +203,10 @@ type private Project(fragments: Fragment list, friends: bool) =
         match k with
         | Returns f -> p.IsOpen f
         | Field _ -> false
+        // Outside code reaches these only through a public template or component (Exposes), and then it brings values of
+        // its own: Ranvier.View hands the project's only to the project's functions.
+        | InstanceOf _
+        | PropsOf _ -> false
         | Global _
         | Local _ ->
             match defs.TryGetValue k with
@@ -226,13 +241,15 @@ type private Project(fragments: Fragment list, friends: bool) =
                 | _ -> p.Parameter(f, i)
             | Bound k when not (visited.Add((k, scope.IsSome))) -> noValues
             | Bound k ->
-                // A module value outlives the call: what any call stored in it. So does a field set, and what a
-                // function returns.
+                // A module value outlives the call: what any call stored in it. So does a field set, what a function
+                // returns, and the instances and props Ranvier.View hands out.
                 let scope =
                     match k with
                     | Global _
                     | Field _
-                    | Returns _ -> None
+                    | Returns _
+                    | InstanceOf _
+                    | PropsOf _ -> None
                     | Local _ -> scope
 
                 match binds.TryGetValue k with
@@ -315,6 +332,9 @@ type private Project(fragments: Fragment list, friends: bool) =
             // (another file's effect, a batch, outside code) that the graph cannot name.
             | ModuleInit :: _ -> [ finish p topLevel; finish p outside ]
             | EntryPoint :: _ -> [ finish p topLevel ]
+            // Ranvier.View runs a handler on an event, untracked and outside any batch, whoever built the template: a
+            // batch inside the handler decides its flush.
+            | Handler _ :: _ -> [ finish p topLevel ]
 
         go undecided frames |> List.distinct
 
@@ -418,11 +438,12 @@ let private framesOf (e: Event) =
     | LambdaArg(_, _, _, fs)
     | Escape(_, _, fs) -> fs
     | Bind _
-    | Store _ -> []
+    | Store _
+    | Exposes _ -> []
 
-/// Whether code in these frames may run more than once: in a loop, a lambda or a tracked body (which re-runs), or in a
-/// function whose body runs more than once. Such a function is opened (public, reached through dispatch, or without a
-/// call the graph sees), called more than once, or called from such code.
+/// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
+/// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or
+/// without a call the graph sees), called more than once, or called from such code.
 let private runsMany (p: Project) : Frame list -> bool =
     let calls =
         p.Events
@@ -441,6 +462,7 @@ let private runsMany (p: Project) : Frame list -> bool =
             match f with
             | Loop
             | Lambda _
+            | Handler _
             | Tracked _ -> true
             | _ -> false)
         || (match List.tryLast frames with
@@ -461,8 +483,8 @@ let private runsMany (p: Project) : Frame list -> bool =
     inMany
 
 /// Whether code in these frames may run more than once within one run of its enclosing tracked body (or program): under
-/// a loop or lambda, or in a function called more than once or from such code. A tracked body's own re-runs do not
-/// count.
+/// a loop, lambda or handler, or in a function called more than once or from such code. A tracked body's own re-runs do
+/// not count.
 let private repeatsWithin (p: Project) : Frame list -> bool =
     let calls =
         p.Events
@@ -480,7 +502,7 @@ let private repeatsWithin (p: Project) : Frame list -> bool =
             match frames with
             | []
             | Tracked _ :: _ -> false
-            | (Loop | Lambda _) :: _ -> true
+            | (Loop | Lambda _ | Handler _) :: _ -> true
             | [ Body h ] -> repeated.Contains h || not (p.Definitions.ContainsKey h)
             | _ :: rest -> go rest
 

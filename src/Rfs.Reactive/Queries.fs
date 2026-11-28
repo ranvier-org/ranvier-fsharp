@@ -193,7 +193,8 @@ let private wakeLens (graph: ReactiveGraph) (upstream: Dictionary<Site, Site lis
       WriteSites = sorted writeSites
       Unknown = unknown }
 
-/// One wake lens per memo, effect, async value, boundary and editable node created in file, in source order.
+/// One wake lens per memo, effect, async value, boundary and editable node created in file, in source order. A binding
+/// has none.
 let wakeLenses (graph: ReactiveGraph) (file: string) : WakeLens list =
     // Node -> the nodes it is read from, inverted from Readers.
     let upstream = Dictionary<Site, Site list>()
@@ -212,7 +213,8 @@ let wakeLenses (graph: ReactiveGraph) (file: string) : WakeLens list =
               | AsyncValue
               | Boundary
               | Editable -> yield site
-              | Signal -> () ]
+              | Signal
+              | Binding -> () ]
     |> List.sortBy order
     |> List.map (wakeLens graph upstream)
 

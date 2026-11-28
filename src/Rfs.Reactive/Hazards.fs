@@ -51,6 +51,7 @@ let private kindWord (kind: NodeKind) =
     | Boundary -> "boundary"
     | Editable -> "editable"
     | Signal -> "signal"
+    | Binding -> "binding"
 
 /// A node the graph has no info for cannot be vouched for, so it counts as unclean.
 let private unclean (graph: ReactiveGraph) (n: Site) =
