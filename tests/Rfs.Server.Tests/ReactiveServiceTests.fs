@@ -159,6 +159,14 @@ let private lensAt (s: Session) (path: string) (kind: string) (marker: string) :
                 | found -> failtest $"expected one %s{kind} lens at %s{marker}, found %d{found.Length}"
     }
 
+/// The kinds of the lenses on the line of `marker`
+let private lensKindsAt (s: Session) (path: string) (marker: string) : Task<string list> =
+    task {
+        let line = markerLine s path marker
+        let! lenses = lensesOf s path
+        return [ for l in lenses do if num [ "data"; "line" ] l = line then text [ "data"; "kind" ] l ]
+    }
+
 /// How many workspace/codeLens/refresh requests the client has had
 let private refreshes (s: Session) : int =
     s.Lsp.ServerRequests
@@ -1019,6 +1027,73 @@ let tests =
               Expect.stringContains (text [ "command"; "title" ] resolvedWake) "0 write sites" "the wake lens"
               Expect.equal (text [ "command"; "command" ] resolvedWake) "" "it has no command"
               Expect.isNull (below [ "command"; "arguments" ] resolvedWake) "and no arguments"
+          }
+
+          testTask "a line with a wake lens has no signature or references lens" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! kinds = lensKindsAt s calls "@iterReader"
+              Expect.equal kinds [ "ranvierWake" ] "the wake lens, and no other"
+          }
+
+          testTask "a named effect's line has only its wake lens" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! kinds = lensKindsAt s calls "@watcher"
+              Expect.equal kinds [ "ranvierWake" ] "the wake lens, and no other"
+          }
+
+          testTask "other declarations keep their lenses" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! kinds = lensKindsAt s basics "@plain"
+              Expect.equal (List.sort kinds) [ "references"; "signature" ] "the function has both"
+          }
+
+          testTask "replaceCodeLens keeps the Ranvier lenses" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              s.Server.UpdateConfig(JObject(JProperty("LineLens", JObject(JProperty("Enabled", "replaceCodeLens")))))
+              let! lenses = lensesOf s basics
+              Expect.isNonEmpty lenses "there is at least one"
+
+              for l in lenses do
+                  Expect.equal (text [ "data"; "kind" ] l) "ranvierWake" "only Ranvier lenses"
+          }
+
+          testTask "with the option off replaceCodeLens sends no lens" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              s.Server.UpdateConfig(JObject(JProperty("LineLens", JObject(JProperty("Enabled", "replaceCodeLens")))))
+              let! lenses = lensesOf s basics
+              Expect.isEmpty lenses "no lens"
+          }
+
+          testTask "with the option off the lenses are today's" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! lenses = lensesOf s basics
+              // Taken with the analysis off, before this change: kind and 0-based line, in the order sent
+              let today =
+                  [ "signature", 22; "references", 22
+                    "signature", 5; "references", 5
+                    "signature", 27; "references", 27
+                    "signature", 29; "references", 29
+                    "signature", 14; "references", 14 ]
+
+              Expect.equal [ for l in lenses -> text [ "data"; "kind" ] l, num [ "data"; "line" ] l ] today "the lenses"
           }
 
           testTask "no Ranvier lens kinds while off" {

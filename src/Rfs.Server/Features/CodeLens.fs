@@ -150,13 +150,27 @@ let internal lenses
     (ct: CancellationToken)
     : Task<CodeLens[] option> =
     if String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase) then
-        Task.FromResult(Some [||])
+        match reactive with
+        | None -> Task.FromResult(Some [||])
+        | Some service -> Task.FromResult(Some(ranvierLenses service graph path (Paths.toUri path)))
     elif not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled && reactive.IsNone then
         Task.FromResult(Some [||])
     else
         task {
             let! textView = graph.LatestParse(path, ct)
             let uri = Paths.toUri path
+
+            // The Ranvier lenses come first: a declaration on a line that holds one gets no signature or references lens.
+            // Only LSP types and ints are held here, so no Rfs.Reactive type enters this state machine.
+            let ranvier =
+                match reactive with
+                | None -> [||]
+                | Some service -> ranvierLenses service graph path uri
+
+            let ranvierLines = System.Collections.Generic.HashSet<int>()
+
+            for l in ranvier do
+                ranvierLines.Add(int l.Range.Start.Line) |> ignore
 
             let lines = textView.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
 
@@ -178,6 +192,7 @@ let internal lenses
                     let emitFor (decl: NavigationItem) =
                         if
                             shouldEmitCodeLens decl
+                            && not (ranvierLines.Contains(decl.Range.StartLine - 1))
                             && seenStarts.Add(decl.Range.StartLine, decl.Range.StartColumn)
                         then
                             let lspRange = toLspRange decl.Range
@@ -204,11 +219,7 @@ let internal lenses
 
                     out.ToArray())
 
-            match reactive with
-            | None -> return Some items
-            | Some service ->
-                let ranvier = ranvierLenses service graph path uri
-                return Some(if ranvier.Length = 0 then items else Array.append items ranvier)
+            return Some(if ranvier.Length = 0 then items else Array.append items ranvier)
         }
 
 let private setterSuffix = "|setter"
