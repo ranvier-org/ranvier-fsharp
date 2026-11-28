@@ -348,14 +348,14 @@ Ranvier.View.Dsl.Props.ElementProps`2.ariaValueText(fun) 0 Binding false
 Ranvier.View.Dsl.Props.ElementProps`2.className(fun) 0 Binding false
 Ranvier.View.Dsl.Props.ElementProps`2.id(fun) 0 Binding false
 Ranvier.View.Dsl.Props.ElementProps`2.nodeValue(fun) 0 Binding false
-Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 0 Handler
-Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 0 Handler
+Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 0 Unmodelled
+Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 0 Unmodelled
 Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 2 Unmodelled
 Ranvier.View.Dsl.Props.ElementProps`2.propertyFrom(fun) 2 Unmodelled
-Ranvier.View.Dsl.Props.ElementProps`2.propertyStatic(fun) 0 Handler
-Ranvier.View.Dsl.Props.ElementProps`2.propertyStatic(fun) 0 Handler
-Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 0 Handler
-Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 0 Handler
+Ranvier.View.Dsl.Props.ElementProps`2.propertyStatic(fun) 0 Unmodelled
+Ranvier.View.Dsl.Props.ElementProps`2.propertyStatic(fun) 0 Unmodelled
+Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 0 Unmodelled
+Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 0 Unmodelled
 Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 1 Binding false
 Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 1 Binding false
 Ranvier.View.Dsl.Props.ElementProps`2.propertyWith(fun) 2 Unmodelled

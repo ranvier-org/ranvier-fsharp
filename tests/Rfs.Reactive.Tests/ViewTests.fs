@@ -85,7 +85,10 @@ let tests =
               Expect.isFalse write.TargetUnknown "viewApp is private, and mountIt renders it"
 
           testCase "a public component's props are unknown"
-          <| fun () -> Expect.isTrue (writeAt "seedWrite").TargetUnknown "outside code may render publicApp with its own props"
+          <| fun () ->
+              let write = writeAt "seedWrite"
+              Expect.isTrue write.TargetUnknown "outside code may render publicApp with its own props"
+              Expect.contains write.Targets (nodeAt "mountPublic") "and the project renders it with its own Seed"
 
           testCase "a public template's instance is unknown"
           <| fun () ->
@@ -98,6 +101,14 @@ let tests =
 
           testCase "a binding is many"
           <| fun () -> Expect.isTrue (infoOf (bindingAt "bText")).Many "one binding per mounted instance"
+
+          testCase "a property writer is not a handler"
+          <| fun () ->
+              // propertyWith's writer runs in the render effect's commit: unmodelled, as a lambda given to opaque code is.
+              let write = writeAt "mirrorWrite"
+              Expect.notEqual write.Contexts [ TopLevel ] "not an event handler's context"
+              Expect.contains write.Contexts UnknownContext "Ranvier.View runs it where the graph cannot see"
+              Expect.isTrue write.MayRunUnseen "the writer may run in code the graph cannot see"
 
           testCase "a unit that uses only Ranvier.View is not skipped"
           <| fun () ->

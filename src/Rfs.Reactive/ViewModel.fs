@@ -10,7 +10,8 @@ type ViewArg =
     /// 'inst -> T, T not a function: a binding, run many times, tracked. readsResult: Dsl.from's accessor, whose
     /// result's Value Ranvier.View reads.
     | Binding of readsResult: bool
-    /// 'inst -> 'event -> unit: runs later, untracked, outside any batch and tracked body.
+    /// 'inst -> 'event -> unit, given to an event member (on, onClick): runs later, untracked, outside any batch and
+    /// tracked body.
     | Handler
     /// Runs once per mount, untracked: the placed hooks, Dsl.view, Component.ofMembers/ofClass setup.
     | RunsOnce
@@ -274,6 +275,14 @@ module ViewModel =
                 let all, entity = typars m
                 all.Contains name && (entity.Contains name || mentionsParameter name declaredReturn))
 
+    /// An event member: compiled name on, or on followed by an upper-case letter (onClick). Only its 'inst -> 'event ->
+    /// unit argument is a handler; any other function of that shape (a property writer, which Ranvier.View runs in the
+    /// render effect's commit) is not (ruling T5-3).
+    let private isEventMember (m: FSharpMemberOrFunctionOrValue) : bool =
+        attempt false (fun () ->
+            let n = m.CompiledName
+            n = "on" || (n.Length > 2 && n.StartsWith("on", StringComparison.Ordinal) && Char.IsUpper n[2]))
+
     /// Rules 2 to 4, for an argument no name decides.
     let private byShape (m: FSharpMemberOrFunctionOrValue) (declaredReturn: FSharpType) (d: FSharpType) : ViewArg =
         // Composed is for values Ranvier.View composes into the template. A function or delegate that no rule above
@@ -298,7 +307,10 @@ module ViewModel =
 
                 if isInstanceParameter m declaredReturn g then
                     if r.IsFunctionType then
-                        if isUnit r.GenericArguments[1] then ViewArg.Handler else fallback ()
+                        if isUnit r.GenericArguments[1] && isEventMember m then
+                            ViewArg.Handler
+                        else
+                            fallback ()
                     else
                         ViewArg.Binding false
                 else

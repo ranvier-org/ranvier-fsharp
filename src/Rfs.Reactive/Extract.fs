@@ -821,6 +821,19 @@ let private isEntryPoint (m: FSharpMemberOrFunctionOrValue) =
 let private noLocals: Env =
     ImmutableDictionary.Create<FSharpMemberOrFunctionOrValue, Named>(HashIdentity.Structural)
 
+/// A function argument of a Ranvier.View call, walked (Walker.ViewLambda).
+type private Walked =
+    { /// The lambda's site.
+      At: Site
+      /// The flow of its innermost body.
+      Result: Flow
+      /// The type of its innermost body.
+      ResultType: FSharpType
+      /// Where the body was walked.
+      Inner: Ctx
+      /// Every parameter Ranvier.View gives at once was found: the body's result is what Ranvier.View gets.
+      Complete: bool }
+
 /// The type rule for a parameter whose value the walk does not follow: unknown when its type can hold a node or is a
 /// holder.
 let private ruled (p: FSharpMemberOrFunctionOrValue) : Flow =
@@ -1534,11 +1547,11 @@ type private Walker(model: ApiModel, file: string) =
             | Some ViewArg.Handler ->
                 // Its instance, then its event.
                 match w.ViewLambda(ctx, at, a, applied i 2, (fun l -> Handler l :: ctx.Frames), Must, instanceFirst, ignore) with
-                | Some(l, result, inner, _) -> w.Escape(inner, l, result)
+                | Some walked -> w.Escape(walked.Inner, walked.At, walked.Result)
                 | None -> ()
             | Some ViewArg.RunsOnce ->
                 match w.ViewOnce(ctx, at, a, applied i 1, instanceFirst) with
-                | Some(l, result, inner, _) -> w.Escape(inner, l, result)
+                | Some walked -> w.Escape(walked.Inner, walked.At, walked.Result)
                 | None -> ()
             | Some ViewArg.Setup ->
                 // Its Setup context, then its props. What it returns is the instance, which Ranvier.View hands only to
@@ -1596,37 +1609,35 @@ type private Walker(model: ApiModel, file: string) =
         let frames (l: Site) = Tracked(l, true) :: Lambda l :: ctx.Frames
 
         match w.ViewLambda(ctx, at, a, 1, frames, Must, (fun _ p -> w.InstanceParam(call, p)), start) with
-        | Some(l, result, inner, _) ->
+        | Some walked ->
             if readsResult then
-                w.Reads(inner, l, inner.Frames, w.RefsOf(inner, result) |> List.distinct)
+                w.Reads(walked.Inner, walked.At, walked.Inner.Frames, w.RefsOf(walked.Inner, walked.Result) |> List.distinct)
             else
-                w.Escape(inner, l, result)
+                w.Escape(walked.Inner, walked.At, walked.Result)
         | None -> ()
 
     /// A function Ranvier.View runs once, untracked, at a time the walk does not know: a placed hook, Dsl.view, a setup, a
     /// props factory. As ViewLambda.
     member w.ViewOnce
         (ctx: Ctx, at: Site, a: FSharpExpr, count: int, param: int -> FSharpMemberOrFunctionOrValue -> Flow)
-        : (Site * Flow * Ctx * bool) option =
+        : Walked option =
         w.ViewLambda(ctx, at, a, count, (fun l -> Untracked :: Lambda l :: ctx.Frames), May, param, ignore)
 
     /// What a setup or a props factory returns becomes the values of key of the type named (InstanceOf T, PropsOf P),
-    /// which Ranvier.View hands only to the project's functions: Binds, no escape. When the walk does not see the result
-    /// (no lambda, or fewer parameters than Ranvier.View gives), the key gets an unknown value and the result escapes;
-    /// with no type named, the result escapes.
-    member w.Gives
-        (
-            key: string -> SymbolKey,
-            named: string option,
-            walked: (Site * Flow * Ctx * bool) option,
-            why: string
-        ) : unit =
+    /// which Ranvier.View hands only to the project's functions: Binds, no escape. A result with no ref, of a type that
+    /// may hold a node, gives an unknown value (ruling T5-4). When the walk does not see the result (no lambda, or fewer
+    /// parameters than Ranvier.View gives), the key gets an unknown value and the result escapes; with no type named, the
+    /// result escapes.
+    member w.Gives(key: string -> SymbolKey, named: string option, walked: Walked option, why: string) : unit =
         match walked, named with
-        | Some(_, result, inner, true), Some t ->
-            for r in w.RefsOf(inner, result) |> List.distinct do
-                emit (Bind(key t, r))
-        | Some(l, result, inner, _), _ ->
-            w.Escape(inner, l, result)
+        | Some walked, Some t when walked.Complete ->
+            match w.RefsOf(walked.Inner, walked.Result) |> List.distinct with
+            | [] when attempt true (fun () -> mayHold walked.ResultType) -> emit (Bind(key t, Unknown why))
+            | refs ->
+                for r in refs do
+                    emit (Bind(key t, r))
+        | Some walked, _ ->
+            w.Escape(walked.Inner, walked.At, walked.Result)
 
             for t in Option.toList named do
                 emit (Bind(key t, Unknown why))
@@ -1636,8 +1647,7 @@ type private Walker(model: ApiModel, file: string) =
 
     /// A function argument Ranvier.View runs: the lambda's first count curried parameters bound by param (from their
     /// position), and its innermost body walked in frames (from the lambda's site) with certainty; start runs before the
-    /// body. Some(lambda site, the body's flow, its Ctx, whether count parameters were found). None when the argument is
-    /// not a lambda: it goes to code outside the project, as before.
+    /// body. None when the argument is not a lambda: it goes to code outside the project, as before.
     member w.ViewLambda
         (
             ctx: Ctx,
@@ -1648,7 +1658,7 @@ type private Walker(model: ApiModel, file: string) =
             certainty: Certainty,
             param: int -> FSharpMemberOrFunctionOrValue -> Flow,
             start: Site -> unit
-        ) : (Site * Flow * Ctx * bool) option =
+        ) : Walked option =
         match w.Walk(ctx, a) with
         | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
             let l = site lambda.Range
@@ -1674,8 +1684,12 @@ type private Walker(model: ApiModel, file: string) =
                   Block = site body.Range
                   Env = env }
 
-            let complete = peeled = count
-            Some(l, w.Walk(inner, body), inner, complete)
+            Some
+                { At = l
+                  Result = w.Walk(inner, body)
+                  ResultType = body.Type
+                  Inner = inner
+                  Complete = (peeled = count) }
         | other ->
             callsOpaque ()
             w.Expose a.Type

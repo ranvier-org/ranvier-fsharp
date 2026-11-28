@@ -77,3 +77,12 @@ let private setup2 (_: Setup) (p: Props2) : Other =
 let publicApp: Component<Props2> = Component.template setup2 publicBar
 
 let internal mountIt () = Component.render viewApp { Start = createSignal 1 } // @vrender
+
+let internal mountPublic () = Component.render publicApp { Seed = createSignal 7 } // @mountPublic
+
+let private mirror = createSignal 0 // @mirror
+
+let private propView: TemplateView<State> =
+    span (span.props.propertyWith ((fun _ (v: int) -> mirror.Value <- v), (fun (s: State) -> s.Count.Value), Ranvier.View.Template.primitiveSame)) { "p" } // @mirrorWrite
+
+let internal readMirror () = createEffect (fun () -> ignore mirror.Value) // @mirrorEffect
