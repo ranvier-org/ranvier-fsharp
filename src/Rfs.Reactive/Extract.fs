@@ -584,6 +584,9 @@ type private Named =
     /// The builder variable of a node CE the walk is inside (spec §6.3.1): its builder's members take their roles from
     /// this CE. A closure made inside the CE, a row's reader among them, keeps it.
     | LCe of CeScope
+    /// The first parameter of a lambda walked as code the graph cannot see: Param(Local lambda, 0), whatever its unseen
+    /// callers give and the instances Ranvier.View lends it (Lends). Reading it in a value is opaque, as an unbound name is.
+    | LUnseen of NodeRef
 
 /// What an expression's value may carry. Fn holds compiler objects, and lives only during the walk.
 and private Flow =
@@ -884,6 +887,8 @@ type private Walker(model: ApiModel, file: string) =
     let targets = Stack<ResizeArray<(Flow * Taint) list>[]>()
     /// Keys whose node was chosen at run time (by a branch, or by assignment), with the run that chose it.
     let chosen = Dictionary<SymbolKey, Frame option>()
+    /// The parameters of the declarations walked: a name of one carries exactly what the declaration's callers give it.
+    let declParams = HashSet<FSharpMemberOrFunctionOrValue>(HashIdentity.Structural)
 
     let site = siteIn file
 
@@ -1279,6 +1284,9 @@ type private Walker(model: ApiModel, file: string) =
         | true, LMutable key ->
             callsOpaque ()
             Refs [ Bound key ]
+        | true, LUnseen r ->
+            callsOpaque ()
+            Refs [ r ]
         | true, LRecFn
         // A builder is not a node.
         | true, LCe _ -> Refs []
@@ -1420,12 +1428,21 @@ type private Walker(model: ApiModel, file: string) =
                     | Lambda(_, b) -> body b
                     | _ -> e
 
+                let l = site lambda.Range
+
+                // The first parameter is what the lambda's callers give: Ranvier.View lends it an instance when the
+                // lambda reaches a binding, handler or hook through a parameter (Lends).
+                let env =
+                    match lambda with
+                    | Lambda(p, _) when attempt true (fun () -> mayHold p.FullType) -> env.SetItem(p, LUnseen(Param(Local l, 0)))
+                    | _ -> env
+
                 let walked = ValueScope()
                 walkedOpaque[(id, ctx.Frames)] <- walked
                 values.Push walked
 
                 try
-                    w.OpaqueBody(ctx, site lambda.Range, body lambda, env)
+                    w.OpaqueBody(ctx, l, body lambda, env)
                 finally
                     values.Pop() |> ignore
 
@@ -1575,6 +1592,10 @@ type private Walker(model: ApiModel, file: string) =
         let instanceFirst (i: int) (p: FSharpMemberOrFunctionOrValue) =
             if i = 0 then w.InstanceParam(call, p) else ruled p
 
+        // What Ranvier.View gives argument a at curried position i that the project built: the instance first.
+        let instanceGiven (a: FSharpExpr) (i: int) =
+            if i = 0 then w.InstanceGiven(call, a) else None
+
         // A value Ranvier.View hands, by key, to the view values composed here (Props false, Instance): bound, and handed.
         let give (key: SymbolKey) (flow: Flow) =
             let refs = w.RefsOf(ctx, flow) |> List.distinct
@@ -1590,11 +1611,13 @@ type private Walker(model: ApiModel, file: string) =
             | Some(ViewArg.Binding readsResult) -> w.ViewBinding(ctx, at, a, call, readsResult)
             | Some ViewArg.Handler ->
                 // Its instance, then its event.
-                match w.ViewLambda(ctx, at, a, applied i 2, (fun l -> Handler l :: ctx.Frames), Must, instanceFirst, ignore) with
+                match
+                    w.ViewLambda(ctx, at, a, applied i 2, (fun l -> Handler l :: ctx.Frames), Must, instanceFirst, instanceGiven a, ignore)
+                with
                 | Some walked -> w.Escape(walked.Inner, walked.At, walked.Result)
                 | None -> ()
             | Some ViewArg.RunsOnce ->
-                match w.ViewOnce(ctx, at, a, applied i 1, instanceFirst) with
+                match w.ViewOnce(ctx, at, a, applied i 1, instanceFirst, instanceGiven a) with
                 | Some walked -> w.Escape(walked.Inner, walked.At, walked.Result)
                 | None -> ()
             | Some ViewArg.Setup ->
@@ -1603,8 +1626,11 @@ type private Walker(model: ApiModel, file: string) =
                 let param (i: int) (p: FSharpMemberOrFunctionOrValue) =
                     if i = 1 then w.PropsParam(call, p) else ruled p
 
+                let props (i: int) =
+                    if i = 1 then call.PropsType |> Option.map (fun t -> Bound(PropsOf t)) else None
+
                 let given =
-                    w.Gives(InstanceOf, call.Instance, w.ViewOnce(ctx, at, a, applied i 2, param), "an instance a setup the walk does not see returns")
+                    w.Gives(InstanceOf, call.Instance, w.ViewOnce(ctx, at, a, applied i 2, param, props), "an instance a setup the walk does not see returns")
 
                 for t in Option.toList call.Instance do
                     handed.Add((InstanceOf t, given))
@@ -1620,7 +1646,7 @@ type private Walker(model: ApiModel, file: string) =
                     w.Escape(ctx, at, flow)
             | Some(ViewArg.Props true) ->
                 let given =
-                    w.Gives(PropsOf, call.PropsType, w.ViewOnce(ctx, at, a, applied i 1, instanceFirst), "props a factory the walk does not see returns")
+                    w.Gives(PropsOf, call.PropsType, w.ViewOnce(ctx, at, a, applied i 1, instanceFirst, instanceGiven a), "props a factory the walk does not see returns")
 
                 for t in Option.toList call.PropsType do
                     handed.Add((PropsOf t, given))
@@ -1687,6 +1713,16 @@ type private Walker(model: ApiModel, file: string) =
         | Some k -> Refs(ViewOf k :: List.ofSeq parts |> List.distinct)
         | None -> Refs []
 
+    /// a names a parameter of the declaration being walked: its flow is the parameter's, which stands for exactly what the
+    /// declaration's callers give. Any other expression's flow may have lost a closure (a branch that chose a lambda).
+    member _.IsParamName(ctx: Ctx, a: FSharpExpr) : bool =
+        match strip a with
+        | Value v when declParams.Contains v ->
+            match ctx.Env.TryGetValue v with
+            | true, LFlow(Refs(_ :: _ as rs), _) -> rs |> List.forall (fun r -> r.IsParam)
+            | _ -> false
+        | _ -> false
+
     /// value goes to the view value view: a Hands event, unless view is a ViewOf, which the project built.
     member _.HandTo(ctx: Ctx, at: Site, view: NodeRef, value: NodeRef) : unit =
         match view with
@@ -1702,7 +1738,10 @@ type private Walker(model: ApiModel, file: string) =
 
         let frames (l: Site) = Tracked(l, true) :: Lambda l :: ctx.Frames
 
-        match w.ViewLambda(ctx, at, a, 1, frames, Must, (fun _ p -> w.InstanceParam(call, p)), start) with
+        let gives (i: int) =
+            if i = 0 then w.InstanceGiven(call, a) else None
+
+        match w.ViewLambda(ctx, at, a, 1, frames, Must, (fun _ p -> w.InstanceParam(call, p)), gives, start) with
         | Some walked ->
             if readsResult then
                 w.Reads(walked.Inner, walked.At, walked.Inner.Frames, w.RefsOf(walked.Inner, walked.Result) |> List.distinct)
@@ -1713,9 +1752,28 @@ type private Walker(model: ApiModel, file: string) =
     /// A function Ranvier.View runs once, untracked, at a time the walk does not know: a placed hook, Dsl.view, a setup, a
     /// props factory. As ViewLambda.
     member w.ViewOnce
-        (ctx: Ctx, at: Site, a: FSharpExpr, count: int, param: int -> FSharpMemberOrFunctionOrValue -> Flow)
-        : Walked option =
-        w.ViewLambda(ctx, at, a, count, (fun l -> Untracked :: Lambda l :: ctx.Frames), May, param, ignore)
+        (
+            ctx: Ctx,
+            at: Site,
+            a: FSharpExpr,
+            count: int,
+            param: int -> FSharpMemberOrFunctionOrValue -> Flow,
+            gives: int -> NodeRef option
+        ) : Walked option =
+        w.ViewLambda(ctx, at, a, count, (fun l -> Untracked :: Lambda l :: ctx.Frames), May, param, gives, ignore)
+
+    /// The instance Ranvier.View gives a function argument as its first parameter: the instances of the call's instance
+    /// type, unless the argument's first parameter is of another type (a thunk's unit). None when the call names none.
+    member _.InstanceGiven(call: ViewCall, a: FSharpExpr) : NodeRef option =
+        let first =
+            attempt None (fun () ->
+                let t = stripAbbrev a.Type
+                if t.IsFunctionType then ViewModel.typeKey t.GenericArguments[0] else None)
+
+        match call.Instance, first with
+        | Some t, Some k when k <> t -> None
+        | Some t, _ -> Some(Bound(InstanceOf t))
+        | None, _ -> None
 
     /// What a setup or a props factory returns becomes the values of key of the type named (InstanceOf T, PropsOf P),
     /// which Ranvier.View hands to the template or component it is given: Binds, no escape, and the refs bound, which
@@ -1749,7 +1807,10 @@ type private Walker(model: ApiModel, file: string) =
 
     /// A function argument Ranvier.View runs: the lambda's first count curried parameters bound by param (from their
     /// position), and its innermost body walked in frames (from the lambda's site) with certainty; start runs before the
-    /// body. None when the argument is not a lambda: it goes to code outside the project, as before.
+    /// body. gives is what Ranvier.View passes at a position that the project built (an instance, props): what a
+    /// position the walk does not bind receives escapes. None when the argument is not a lambda: it goes to code outside
+    /// the project, and so does what Ranvier.View gives it, unless the argument is a parameter passed on, whose lambdas
+    /// the instance is lent to (Lends).
     member w.ViewLambda
         (
             ctx: Ctx,
@@ -1759,8 +1820,16 @@ type private Walker(model: ApiModel, file: string) =
             frames: Site -> Frame list,
             certainty: Certainty,
             param: int -> FSharpMemberOrFunctionOrValue -> Flow,
+            gives: int -> NodeRef option,
             start: Site -> unit
         ) : Walked option =
+        // Ranvier.View gives these positions' values to a function the walk does not see.
+        let unseen (first: int) =
+            for i in first .. count - 1 do
+                match gives i with
+                | Some v -> w.EscapeRefs(ctx, at, [ v ])
+                | None -> ()
+
         match w.Walk(ctx, a) with
         | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
             let l = site lambda.Range
@@ -1779,6 +1848,8 @@ type private Walker(model: ApiModel, file: string) =
 
             let peeled, env, body = peel 0 env lambda
             start l
+            // The rest go to the function the lambda returns.
+            unseen peeled
 
             let inner =
                 { Frames = frames l
@@ -1796,6 +1867,15 @@ type private Walker(model: ApiModel, file: string) =
             callsOpaque ()
             w.Expose a.Type
             w.Escape(ctx, at, other)
+
+            match other, gives 0 with
+            | Refs fns, Some instance when w.IsParamName(ctx, a) ->
+                for fn in fns do
+                    emit (Lends(fn, instance, at, ctx.Frames))
+
+                unseen 1
+            | _ -> unseen 0
+
             None
 
     /// A parameter that takes the call's instance: the instances of its type, when it is of the call's instance type;
@@ -2051,6 +2131,18 @@ type private Walker(model: ApiModel, file: string) =
                     let typed = declaredTyped && not isFunction
 
                     match refs with
+                    | _ when isFunction && not (w.IsParamName(ctx, a)) ->
+                        // A function value that is neither a lambda here nor a parameter passed on (a call's result, a
+                        // closure a branch chose): the callee's parameter may hold a function the graph cannot see. Its
+                        // refs and unknown, through a name bound here.
+                        w.EscapeRefs(ctx, at, refs)
+                        let k = Local(site a.Range)
+
+                        for r in refs do
+                            emit (Bind(k, r))
+
+                        emit (Bind(k, Unknown "a function value the walk does not follow"))
+                        Some(Bound k)
                     | [] -> None
                     | [ r ] when not (isChosen ctx refs) ->
                         if stores || not typed then
@@ -2640,6 +2732,7 @@ type private Walker(model: ApiModel, file: string) =
         let key = keyOf file v
         let ps = List.concat curried
         let isFunction = not ps.IsEmpty || attempt false (fun () -> v.IsMember)
+        declParams.UnionWith ps
 
         // A parameter that can hold a node or a holder is a Param. A function-typed parameter flows too: applying,
         // storing or passing it on is an Escape of it. Only a parameter of a node type (ApiModel.nodeTypeNames) carries

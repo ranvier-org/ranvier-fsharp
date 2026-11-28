@@ -110,3 +110,48 @@ let makeCarded (t: TemplateView<Lent2>) : Component<unit> = Component.template s
 
 let private framed (t: TemplateView<State>) : TemplateView<State> = div () { t }
 let private framedBar = framed (div () { bar }) // @framedBar
+
+// A handler and a setup given as function values from outside: Ranvier.View hands them the instance and the props.
+type Sneak = { SN: Signal<int> }
+
+let private setupSneak (_: Setup) () : Sneak = { SN = createSignal 0 } // @sneakNode
+
+let runSneak onSave =
+    let t: TemplateView<Sneak> = button (button.onClick onSave) { "s" }
+    Component.render (Component.template setupSneak t) ()
+
+type SneakProps = { SP: Signal<int> }
+
+let private sneakProp = createSignal 0 // @sneakProp
+
+let renderWithSetup (setup: Setup -> SneakProps -> Sneak) =
+    let t: TemplateView<Sneak> = span () { "x" }
+    Component.render (Component.template setup t) { SP = sneakProp }
+
+let internal pokeSneak () = sneakProp.Value <- 1 // @sneakPoke
+
+// A private helper hands its function parameter to Ranvier.View: the lambdas given to it get the instance.
+type Leaked = { LK: Signal<int> }
+
+let private setupLeaked (_: Setup) () : Leaked = { LK = createSignal 0 } // @leakedNode
+let private viaParam (f: Leaked -> bool) = button.disabled f
+
+let private leakedBar: TemplateView<Leaked> =
+    button (viaParam (fun s -> System.Console.WriteLine(box s); true)) { "l" }
+
+let private leakedApp: Component<unit> = Component.template setupLeaked leakedBar
+
+// The same helper given a lambda and a function value the walk does not follow.
+type Mixed = { MX: Signal<int> }
+
+let private setupMixed (_: Setup) () : Mixed = { MX = createSignal 0 } // @mixedNode
+let private viaParam2 (f: Mixed -> bool) = button.disabled f
+let private pick (n: int) : Mixed -> bool = fun s -> System.Console.WriteLine(box s); n > 0
+
+let private mixedBar: TemplateView<Mixed> =
+    div () {
+        button (viaParam2 (fun s -> s.MX.Value > 0)) { "a" }
+        button (viaParam2 (pick 1)) { "b" }
+    }
+
+let private mixedApp: Component<unit> = Component.template setupMixed mixedBar

@@ -45,7 +45,8 @@ type NodeRef =
     | Node of Site
     /// A let-bound value or captured name; Join resolves it.
     | Bound of SymbolKey
-    /// A parameter, flattened index over curried and tupled groups.
+    /// A parameter, flattened index over curried and tupled groups. Param(Local l, 0) is the first parameter of the
+    /// lambda at l, walked as code the graph cannot see: what its unseen callers give, and the instances Lends gives it.
     | Param of fn: SymbolKey * index: int
     | Unknown of why: string
     /// A holder value of this type built in the project: a record or anonymous-record construction, a project class's constructor.
@@ -113,6 +114,10 @@ type Event =
     /// value is handed to the template, part or component view (props to a component, an instance to a template): it
     /// escapes when view may be one the project did not build.
     | Hands of view: NodeRef * value: NodeRef * at: Site * frames: Frame list
+    /// Ranvier.View gives value (an instance) as the first argument of the function value fn, a parameter of the
+    /// enclosing function: value escapes unless fn may be only lambdas given to that parameter, whose first parameter
+    /// then denotes it too.
+    | Lends of fn: NodeRef * value: NodeRef * at: Site * frames: Frame list
 
 type Definition =
     { Key: SymbolKey
@@ -204,6 +209,7 @@ module Fragment =
                 | Store(into, t, f, v, at) -> Store(nodeRef into, t, f, nodeRef v, site at)
                 | Exposes(by, k) -> Exposes(key by, key k)
                 | Hands(view, value, at, fs) -> Hands(nodeRef view, nodeRef value, site at, frames fs)
+                | Lends(fn, value, at, fs) -> Lends(nodeRef fn, nodeRef value, site at, frames fs)
 
             let definition (d: Definition) =
                 { d with

@@ -152,6 +152,8 @@ type private Project(fragments: Fragment list, friends: bool) =
     /// see (ruling T5-1): that code may mount or render it with values of its own, so each key's values include
     /// unknown. It grows during the fixpoint.
     let exposed = HashSet<SymbolKey>()
+    /// The fixpoint has settled once: a function value with no values then has none from any call the graph sees.
+    let mutable settled = false
 
     do
         let bind (k: SymbolKey) (r: NodeRef) =
@@ -227,9 +229,10 @@ type private Project(fragments: Fragment list, friends: bool) =
         | _ -> noValues
 
     /// What a reference may denote, through Bind chains and parameters, in code whose Env has this scope. A name with
-    /// no Bind is unknown, and so is a parameter of a function without a Definition. A field read denotes its field
-    /// set, plus unknown when its holder may come from unseen code, or when unseen code may set the field. An exposed
-    /// instance or props key denotes its values plus unknown.
+    /// no Bind is unknown, and so is a parameter of a function without a Definition (a lambda the walk did not see run),
+    /// plus the instances Ranvier.View lends it. A field read denotes its field set, plus unknown when its holder may
+    /// come from unseen code, or when unseen code may set the field. An exposed instance or props key denotes its values
+    /// plus unknown.
     member p.ResolveIn(scope: (SymbolKey * Values list) option, r: NodeRef) : Values =
         // The field reads whose holder is being resolved, and in which scope.
         let reading = HashSet<NodeRef * bool>()
@@ -242,7 +245,7 @@ type private Project(fragments: Fragment list, friends: bool) =
             | Unknown _ -> unknownValues
             | Holder t -> { noValues with Holders = Set.singleton t }
             | ViewOf k -> { noValues with Views = Set.singleton k }
-            | Param(f, _) when not (defs.ContainsKey f) -> unknownValues
+            | Param(f, i) when not (defs.ContainsKey f) -> union unknownValues (p.Parameter(f, i))
             | Param(f, i) ->
                 match scope with
                 | Some(g, passed) when g = f && i < passed.Length ->
@@ -423,6 +426,18 @@ type private Project(fragments: Fragment list, friends: bool) =
             | Escape(r, _, frames) -> escapeAt r frames
             // Handed to a template, part or component that may be unseen code's: that code receives the value.
             | Hands(view, value, _, frames) when (p.Resolve view).Unknown -> escapeAt value frames
+            // Given to the function a parameter holds: each lambda given to the parameter receives it as its first
+            // parameter. Any other function is code the graph cannot see.
+            | Lends(fn, value, _, frames) ->
+                let f = p.Resolve fn
+
+                if p.Unseen f then
+                    escapeAt value frames
+
+                let given = p.Resolve value
+
+                for l in f.Lambdas do
+                    addParameter (Local l, 0) given
             | _ -> ()
 
         // An escaped type's field sets escape with it, and so do the holders stored in them and the keys of the views.
@@ -458,6 +473,15 @@ type private Project(fragments: Fragment list, friends: bool) =
         while p.Step() do
             ()
 
+    /// A function value Ranvier.View runs may be one the graph cannot see: it may be unknown, or, once the fixpoint has
+    /// settled, no lambda reaches it (it was not one at any call the graph sees).
+    member _.Unseen(f: Values) : bool = f.Unknown || (settled && f.Lambdas.IsEmpty)
+
+    /// Runs the fixpoint again with every function value settled: one with no lambda by now has none.
+    member p.Settle() =
+        settled <- true
+        p.Fixpoint()
+
 let private framesOf (e: Event) =
     match e with
     | Create(_, _, _, _, fs)
@@ -466,7 +490,8 @@ let private framesOf (e: Event) =
     | Call(_, _, _, _, fs)
     | LambdaArg(_, _, _, fs)
     | Escape(_, _, fs)
-    | Hands(_, _, _, fs) -> fs
+    | Hands(_, _, _, fs)
+    | Lends(_, _, _, fs) -> fs
     | Bind _
     | Store _
     | Exposes _ -> []
@@ -582,6 +607,8 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             p.Opened.UnionWith silent
             p.Fixpoint()
 
+    p.Settle()
+
     let framesMany = runsMany p
     let framesRepeat = repeatsWithin p
     let creates = Dictionary<Site, NodeKind * bool * bool * int>()
@@ -638,6 +665,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
                 escapes.UnionWith (p.Resolve r).Nodes
         | Escape(r, _, _) -> escapes.UnionWith (p.Resolve r).Nodes
         | Hands(view, value, _, _) when (p.Resolve view).Unknown -> escapes.UnionWith (p.Resolve value).Nodes
+        | Lends(fn, value, _, _) when p.Unseen(p.Resolve fn) -> escapes.UnionWith (p.Resolve value).Nodes
         | Store(into, _, _, value, _) ->
             // Stored through a holder that may be unseen code's.
             if (p.Resolve into).Unknown then

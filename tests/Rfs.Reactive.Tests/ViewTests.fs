@@ -136,6 +136,36 @@ let tests =
               Expect.isTrue write.TargetUnknown "s may be an outside PartState"
               Expect.contains write.Targets (nodeAt "partSignal") "and the one setupPart builds"
 
+          testCase "a value Ranvier.View hands to a function value from outside escapes"
+          <| fun () ->
+              // runSneak and renderWithSetup are public: outside code gives the handler and the setup.
+              let sneak = infoOf (nodeAt "sneakNode")
+              Expect.isTrue sneak.Escapes "the handler outside code gives receives the Sneak setupSneak builds"
+              Expect.isTrue (infoOf (nodeAt "sneakProp")).Escapes "the setup outside code gives receives props.SP"
+
+          testCase "a write to a node a function value from outside may read is not dead"
+          <| fun () ->
+              let write = writeAt "sneakPoke"
+              let lens = Queries.writeLenses (graph.Force()) write.At.File |> List.find (fun l -> l.At = write.At)
+              Expect.isFalse lens.WakesNothing "the outside setup may read props.SP in an effect"
+
+              let violated =
+                  Hazards.all (graph.Force())
+                  |> List.filter (fun h -> h.Code = "RVR003" && h.At = write.At && h.Verdict = Hazards.Verdict.Violated)
+
+              Expect.isEmpty violated "no dead-write warning on a node outside code may read"
+
+          testCase "a project lambda given through a parameter receives the instance"
+          <| fun () ->
+              // viaParam hands its parameter to disabled; the lambda bar gives it passes its instance to Console.WriteLine.
+              Expect.isTrue (infoOf (nodeAt "leakedNode")).Escapes "the Leaked setupLeaked builds reaches Console.WriteLine"
+              Expect.isFalse (infoOf (nodeAt "vcount")).Escapes "helper's lambda only reads s.Spare: State stays the project's"
+
+          testCase "a function value the walk does not follow may be any function"
+          <| fun () ->
+              // viaParam2 gets a lambda at one call and pick's result at the other, which passes its instance on.
+              Expect.isTrue (infoOf (nodeAt "mixedNode")).Escapes "pick's function reaches Console.WriteLine with the Mixed"
+
           testCase "a property writer is not a handler"
           <| fun () ->
               // propertyWith's writer runs in the render effect's commit: unmodelled, as a lambda given to opaque code is.
