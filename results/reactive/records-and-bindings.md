@@ -285,9 +285,11 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 
   `Element.For` is used three times, over integer ranges (App.fs, `for slot in 0..8`, `for index in 0..11`,
   `for slot in 0 .. RailSlots - 1`), so no template list reaches it.
-- **Parked, awaiting the owner.**
-  - The RVR001 order check (`Hazards.fs` `ordered`, with its pinned test `a write before the computation reads the node is
-    violated once something else wakes it`).
+- **Fixed after this gate.**
+  - The RVR001 order check (`Hazards.fs` `ordered`). A memo between N and C, and a node nothing writes, no longer count
+    as another waker, so `@wgWrite` is unknown (its test is now `a write before the computation reads the node is
+    unknown when the other node it reads is never written`). AstroShowcase has 0 H1 hazards (section 2.6), so no figure
+    in this file moves.
 - **Closed in the fix wave.** Task 3's base-constructor `this` (8432b0b: a base constructor that leaks `this`, with a
   subclass with node fields, was not escaped) is fixed by I2 (921add8), as is the wider case the final review found, a base's
   `let` function reached through a base member. The tests are in `Reactive.Records`.
