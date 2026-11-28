@@ -1,0 +1,79 @@
+module Views
+
+open Ranvier
+open Ranvier.Api
+open Ranvier.View
+open Ranvier.View.Dsl
+open Ranvier.Css
+open Ranvier.Css.View
+
+type Props = { Start: Signal<int> }
+type Item = { Name: string }
+
+type State =
+    { Count: Signal<int>
+      Label: Signal<string>
+      Shown: Signal<bool>
+      Hidden: Signal<bool>
+      Spare: Signal<int>
+      Hooked: Signal<int>
+      Styled: Signal<bool>
+      Items: Signal<Item[]> }
+
+type Other = { Z: Signal<int> }
+type Props2 = { Seed: Signal<int> }
+
+let private setup (_: Setup) (props: Props) : State =
+    props.Start.Value <- 2 // @startWrite
+    { Count = createSignal 0 // @vcount
+      Label = createSignal "" // @vlabel
+      Shown = createSignal true // @vshown
+      Hidden = createSignal false // @vhidden
+      Spare = createSignal 0 // @vspare
+      Hooked = createSignal 0 // @vhooked
+      Styled = createSignal false // @vstyled
+      Items = createSignal [||] } // @vitems
+
+let private bump (s: State) =
+    s.Count.Value <- s.Count.Value + 1 // @vbump
+    s.Label.Value <- string s.Count.Peek // @vlabelw
+
+let private spareWrite (s: State) = s.Spare.Value <- 1 // @vspareWrite
+let private hookedWrite (s: State) = s.Hooked.Value <- 1 // @vhookedWrite
+let private helper (f: State -> bool) = button.disabled f
+
+let private row: Component<unit -> Item> =
+    Component.template (fun _ cur -> cur) (span () { fun (cur: unit -> Item) -> (cur ()).Name })
+
+let private bar: TemplateView<State> =
+    div () {
+        span () { fun (s: State) -> string s.Count.Value } // @bText
+
+        button (button.onClick (fun (s: State) _ -> bump s; spareWrite s; hookedWrite s)) { // @bClick
+            fun (s: State) -> s.Label.Value // @bLabel
+        }
+
+        button (button.disabled (fun (s: State) -> s.Hidden.Value)) { "x" } // @bAttr
+        show (fun (s: State) -> s.Shown.Value) (span () { "on" }) // @bShow
+
+        span (span.mounted (fun (s: State) _ -> ignore s.Hooked.Value; fun () -> ())) { "m" } // @bHook
+
+        span (styles { utility { whenActive (fun (s: State) -> s.Styled.Value) { Css.display CssValue.Display.none } } }) { "c" } // @bStyle
+        span () { from (fun (s: State) -> s.Label) } // @bFrom
+        button (helper (fun s -> s.Spare.Value > 0)) { "h" } // @bHelper
+        each (fun (i: Item) -> i.Name) (fun (s: State) -> s.Items.Value) row // @bEach
+
+        ul () { for i in [ 1; 2 ] do li () { string i } } // @bFor
+    }
+
+let private viewApp: Component<Props> = Component.template setup bar // @vapp
+
+let publicBar: TemplateView<Other> = span () { fun (o: Other) -> string o.Z.Value } // @pubBind
+
+let private setup2 (_: Setup) (p: Props2) : Other =
+    p.Seed.Value <- 1 // @seedWrite
+    { Z = createSignal 0 }
+
+let publicApp: Component<Props2> = Component.template setup2 publicBar
+
+let internal mountIt () = Component.render viewApp { Start = createSignal 1 } // @vrender

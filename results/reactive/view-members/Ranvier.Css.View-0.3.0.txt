@@ -1,0 +1,3 @@
+Ranvier.Css.View.CssView.applyWithInline 3 Binding false
+Ranvier.Css.View.CssView.inlineStyle 1 Binding false
+Ranvier.Css.View.CssView.partsWithInline 2 Binding false

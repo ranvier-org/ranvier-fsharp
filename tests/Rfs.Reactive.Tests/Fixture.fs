@@ -23,8 +23,8 @@ let dir = Path.Combine(repoRoot, "tests", "fixtures", "Reactive")
 
 let private fsproj = Path.Combine(dir, "Reactive.fsproj")
 
-/// The fixture needs a restore (project.assets.json) to load; run it once when it is missing.
-let private ensureRestored () =
+/// A fixture needs a restore (project.assets.json) to load; run it once when it is missing.
+let private ensureRestoredAt (dir: string) (fsproj: string) =
     if not (File.Exists(Path.Combine(dir, "obj", "project.assets.json"))) then
         let psi = ProcessStartInfo("dotnet", $"restore \"{fsproj}\"")
         psi.RedirectStandardOutput <- true
@@ -34,16 +34,17 @@ let private ensureRestored () =
         p.WaitForExit()
 
         if p.ExitCode <> 0 then
-            failwithf "dotnet restore of the Reactive fixture failed (%d):\n%s" p.ExitCode output
+            failwithf "dotnet restore of the fixture %s failed (%d):\n%s" fsproj p.ExitCode output
 
-let private loaded =
-    lazy
-        (ensureRestored ()
-         let spec = (ProjectSpec.loadFor fsproj "net10.0").GetAwaiter().GetResult() |> ProjectSpec.sequential
-         // The graph and host stay alive for the whole run.
-         let host = GraphHost.Start "reactive-fixture"
-         let graph = (ProjectGraph.Create(host, spec)).GetAwaiter().GetResult()
-         graph, graph.AllFileResults().GetAwaiter().GetResult())
+let private loadAt (dir: string) (fsproj: string) (hostName: string) =
+    ensureRestoredAt dir fsproj
+    let spec = (ProjectSpec.loadFor fsproj "net10.0").GetAwaiter().GetResult() |> ProjectSpec.sequential
+    // The graph and host stay alive for the whole run.
+    let host = GraphHost.Start hostName
+    let graph = (ProjectGraph.Create(host, spec)).GetAwaiter().GetResult()
+    graph, graph.AllFileResults().GetAwaiter().GetResult()
+
+let private loaded = lazy (loadAt dir fsproj "reactive-fixture")
 
 /// The fixture's graph and its file results, keyed by full path.
 let load () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = loaded.Force()
@@ -51,13 +52,15 @@ let load () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = loaded.Fo
 /// The full path of a fixture file.
 let path (file: string) = Path.Combine(dir, file)
 
-let private checkedFiles =
-    Collections.Concurrent.ConcurrentDictionary<string, Lazy<string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults>>()
+type private CheckCache =
+    Collections.Concurrent.ConcurrentDictionary<string, Lazy<string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults>>
 
-/// The results key and the check results (CheckResultsNotKept) of a fixture file, checked once per run: checking the
-/// file again could change the typed trees another test is walking.
-let checkResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
-    checkedFiles
+let private checkIn
+    (cache: CheckCache)
+    (load: unit -> ProjectGraph * IReadOnlyDictionary<string, FileResult>)
+    (file: string)
+    : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    cache
         .GetOrAdd(
             file,
             fun file ->
@@ -67,6 +70,13 @@ let checkResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCh
                      key, results[key].CheckResultsNotKept)
         )
         .Force()
+
+let private checkedFiles = CheckCache()
+
+/// The results key and the check results (CheckResultsNotKept) of a fixture file, checked once per run: checking the
+/// file again could change the typed trees another test is walking.
+let checkResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    checkIn checkedFiles load file
 
 /// Runs f on a thread with the stack every caller of the extraction walk gives it.
 let onLargeStack (f: unit -> 'T) : 'T =
@@ -91,27 +101,56 @@ let onLargeStack (f: unit -> 'T) : 'T =
 
     result
 
-let private allFragments =
-    lazy
-        (let graph, results = load ()
+let private fragmentsIn
+    (dir: string)
+    (load: unit -> ProjectGraph * IReadOnlyDictionary<string, FileResult>)
+    (checkResults: string -> string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults)
+    : Fragment list =
+    let graph, results = load ()
 
-         [ for key in results.Keys |> Seq.sort do
-               // The fixture's own sources, not the SDK's generated files under obj.
-               let folder = Path.GetDirectoryName(Path.GetFullPath key)
+    [ for key in results.Keys |> Seq.sort do
+          // The fixture's own sources, not the SDK's generated files under obj.
+          let folder = Path.GetDirectoryName(Path.GetFullPath key)
 
-               if String.Equals(folder, Path.GetFullPath dir, StringComparison.OrdinalIgnoreCase) then
-                   let path, check = checkResults (Path.GetFileName key)
+          if String.Equals(folder, Path.GetFullPath dir, StringComparison.OrdinalIgnoreCase) then
+              let path, check = checkResults (Path.GetFileName key)
 
-                   match check.ImplementationFile with
-                   | Some impl ->
-                       let spans = graph.DeclarationLines(path, File.ReadAllText path)
+              match check.ImplementationFile with
+              | Some impl ->
+                  let spans = graph.DeclarationLines(path, File.ReadAllText path)
 
-                       for start, leaves in Extract.units impl spans do
-                           yield onLargeStack (fun () -> Extract.extract ApiModel.core path start leaves)
-                   | None -> failwithf "%s has no implementation file" key ])
+                  for start, leaves in Extract.units impl spans do
+                      yield onLargeStack (fun () -> Extract.extract ApiModel.core path start leaves)
+              | None -> failwithf "%s has no implementation file" key ]
+
+let private allFragments = lazy (fragmentsIn dir load checkResults)
 
 /// The fragment of every unit of every fixture source file, none skipped, extracted once per run.
 let fragments () : Fragment list = allFragments.Force()
+
+/// The Ranvier.View fixture project folder: tests/fixtures/ReactiveView.
+let viewDir = Path.Combine(repoRoot, "tests", "fixtures", "ReactiveView")
+
+let private viewFsproj = Path.Combine(viewDir, "ReactiveView.fsproj")
+
+let private viewLoaded = lazy (loadAt viewDir viewFsproj "reactive-view-fixture")
+
+/// The Ranvier.View fixture's graph and its file results, keyed by full path.
+let loadView () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = viewLoaded.Force()
+
+/// The full path of a Ranvier.View fixture file.
+let viewPath (file: string) = Path.Combine(viewDir, file)
+
+let private viewCheckedFiles = CheckCache()
+
+/// The results key and the check results of a Ranvier.View fixture file, checked once per run.
+let viewCheckResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    checkIn viewCheckedFiles loadView file
+
+let private allViewFragments = lazy (fragmentsIn viewDir loadView viewCheckResults)
+
+/// The fragment of every unit of every Ranvier.View fixture source file, none skipped, extracted once per run.
+let viewFragments () : Fragment list = allViewFragments.Force()
 
 /// The 1-based line that ends with "// @marker".
 let line (file: string) (marker: string) : int =
@@ -128,3 +167,16 @@ let line (file: string) (marker: string) : int =
 
 /// (file name, line) of a marker, for comparing with a Site.
 let at (file: string) (marker: string) : string * int = file, line file marker
+
+/// The 1-based line of a Ranvier.View fixture file that ends with "// @marker".
+let viewLine (file: string) (marker: string) : int =
+    let suffix = "// @" + marker
+
+    let hits =
+        File.ReadAllLines(viewPath file)
+        |> Array.indexed
+        |> Array.filter (fun (_, l) -> l.TrimEnd().EndsWith(suffix, StringComparison.Ordinal))
+
+    match hits with
+    | [| i, _ |] -> i + 1
+    | _ -> failwithf "marker @%s in %s matched %d lines" marker file hits.Length

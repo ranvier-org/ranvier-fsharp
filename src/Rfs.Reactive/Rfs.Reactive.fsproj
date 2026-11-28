@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="Model.fs" />
     <Compile Include="ApiModel.fs" />
+    <Compile Include="ViewModel.fs" />
     <Compile Include="Extract.fs" />
     <Compile Include="Join.fs" />
     <Compile Include="Queries.fs" />

@@ -49,21 +49,21 @@ full. The Ranvier.Css.View and Ranvier.Css rows cover what each library contribu
 
 | Assembly | Release | Source commit (repository) | Runtime result | members |
 |---|---|---|---|---|
-| Ranvier.View, Ranvier.View.Dom | 0.2.0 | 2ecd89e (Ranvier.View, 2026-11-16) | **runtime ok** | |
-| Ranvier.View, Ranvier.View.Dom | 0.3.0 | 86baf3a (Ranvier.View, 2026-11-18) | **runtime ok** | |
-| Ranvier.View, Ranvier.View.Dom | 0.4.0 | 1b6b320 (Ranvier.View, 2026-11-23) | **runtime ok** | |
-| Ranvier.View, Ranvier.View.Dom | 0.5.0 | 8690ba2 (Ranvier.View, 2026-11-27) | **runtime ok** | |
-| Ranvier.View, Ranvier.View.Dom | 0.7.0 | a82fc82 (Ranvier.View, 2026-11-27; same tree as the merge f4082ee) | **runtime ok** | |
-| Ranvier.Css | 0.1.1 | 54cb13f (Ranvier.Css, 2026-11-14) | **runtime ok** (pure functions) | |
-| Ranvier.Css | 0.2.0 | c2c76c7 (Ranvier.Css, 2026-11-19) | **runtime ok** | |
-| Ranvier.Css | 0.3.0 | 3c0a446 (Ranvier.Css, 2026-11-23) | **runtime ok** | |
-| Ranvier.Css | 0.3.1 | c2fb26e (Ranvier.Css, 2026-11-26) | **runtime ok** | |
-| Ranvier.Css.View | 0.1.1 | 4e403b3 (Ranvier.Css, 2026-11-14) | **runtime ok** (funnel at Bindings.fs:34, :44) | |
-| Ranvier.Css.View | 0.2.0 | c2c76c7 (Ranvier.Css) | **runtime ok** (funnel at Bindings.fs:80, :90) | |
-| Ranvier.Css.View | 0.3.0 | 3c0a446 (Ranvier.Css) | **runtime ok** | |
-| Ranvier.Css.View | 0.3.1 | 0b7f450 (Ranvier.Css, 2026-11-23) | **runtime ok** | |
-| Ranvier.Css.View | 0.3.2 | c2fb26e (Ranvier.Css) | **runtime ok** | |
-| Ranvier.View.WebCore.Hmr | 0.1.3 | 2ecd89e (Ranvier.View) | host finding H below; **source found** | |
+| Ranvier.View, Ranvier.View.Dom | 0.2.0 | 2ecd89e (Ranvier.View, 2026-11-16) | **runtime ok** | baseline: view-members/Ranvier.View-0.2.0.txt, Ranvier.View.Dom-0.2.0.txt. **checked** |
+| Ranvier.View, Ranvier.View.Dom | 0.3.0 | 86baf3a (Ranvier.View, 2026-11-18) | **runtime ok** | **differs**: role tables same; Ranvier.View `Departures.Seam.Before` (`get_Before`, `set_Before`) changed type (§2.4); Ranvier.View.Dom same. **not checked** |
+| Ranvier.View, Ranvier.View.Dom | 0.4.0 | 1b6b320 (Ranvier.View, 2026-11-23) | **runtime ok** | **differs**: role tables same; Ranvier.View `Departures.Seam.Before` (`get_Before`, `set_Before`) changed type (§2.4); Ranvier.View.Dom same. **not checked** |
+| Ranvier.View, Ranvier.View.Dom | 0.5.0 | 8690ba2 (Ranvier.View, 2026-11-27) | **runtime ok** | **differs**: role tables same; Ranvier.View `Departures.Seam.Before` (`get_Before`, `set_Before`) changed type (§2.4); Ranvier.View.Dom same. **not checked** |
+| Ranvier.View, Ranvier.View.Dom | 0.7.0 | a82fc82 (Ranvier.View, 2026-11-27; same tree as the merge f4082ee) | **runtime ok** | **differs**: role tables same; the `Seam.Before` change of 0.3.0 and 43 new element types `Ranvier.View.Dsl.SvgElements.*` with their constructors (§2.4); Ranvier.View.Dom same. **not checked** |
+| Ranvier.Css | 0.1.1 | 54cb13f (Ranvier.Css, 2026-11-14) | **runtime ok** (pure functions) | baseline: view-members/Ranvier.Css-0.1.1.txt. **checked** |
+| Ranvier.Css | 0.2.0 | c2c76c7 (Ranvier.Css, 2026-11-19) | **runtime ok** | **same** (table and the whole public surface, 444 lines). **checked** |
+| Ranvier.Css | 0.3.0 | 3c0a446 (Ranvier.Css, 2026-11-23) | **runtime ok** | **same** (table and the whole public surface, 444 lines). **checked** |
+| Ranvier.Css | 0.3.1 | c2fb26e (Ranvier.Css, 2026-11-26) | **runtime ok** | **same** (table and the whole public surface, 444 lines). **checked** |
+| Ranvier.Css.View | 0.1.1 | 4e403b3 (Ranvier.Css, 2026-11-14) | **runtime ok** (funnel at Bindings.fs:34, :44) | baseline: view-members/Ranvier.Css.View-0.1.1.txt. **checked** |
+| Ranvier.Css.View | 0.2.0 | c2c76c7 (Ranvier.Css) | **runtime ok** (funnel at Bindings.fs:80, :90) | **differs**: role table same; new type `Ranvier.Css.View.AppliedStyles` (`after`, `count`) (§2.4). **not checked** |
+| Ranvier.Css.View | 0.3.0 | 3c0a446 (Ranvier.Css) | **runtime ok** | **differs**: role table same; new type `Ranvier.Css.View.AppliedStyles` (`after`, `count`) (§2.4). **not checked** |
+| Ranvier.Css.View | 0.3.1 | 0b7f450 (Ranvier.Css, 2026-11-23) | **runtime ok** | **differs**: role table same; new type `Ranvier.Css.View.AppliedStyles` (`after`, `count`) (§2.4). **not checked** |
+| Ranvier.Css.View | 0.3.2 | c2fb26e (Ranvier.Css) | **runtime ok** | **differs**: role table same; new type `Ranvier.Css.View.AppliedStyles` (`after`, `count`) (§2.4). **not checked** |
+| Ranvier.View.WebCore.Hmr | 0.1.3 | 2ecd89e (Ranvier.View) | **runtime ok** (H, §3) | evidence: view-members/Ranvier.View.WebCore.Hmr-0.1.3.txt (`Dev.RunWith` 5 `Props true`); no baseline. **checked**, with Ranvier.View 0.2.0 only |
 
 No release is **source not found**, and none is **runtime differs**. The release 0.6.0 (eb5c51b) is not a candidate and was not read.
 
@@ -176,6 +176,37 @@ looks static, and of `"class"` when a style has application conditions. The olde
 (:230, :230, :230, :327) call it. The project has no reference to Ranvier.View or to the core's `Api` (`Ranvier.Css.fsproj` has no
 ProjectReference, no `Ranvier` PackageReference; no `createEffect`, `createMemo` or `untrack` occurs in `src/Ranvier.Css`). A condition
 therefore runs wherever its caller runs: in the tracked `readAttribute` lambda above, or in other code that calls `Style.classNames`.
+
+### 2.4 Members: how the column was filled (Task 4)
+
+Each release was loaded through `Rfs.Checker` as a one-file project that references only its package (restored from the
+package cache, `<nuget-packages>`), and the assembly read from `check.ProjectContext.GetReferencedAssemblies()`; the version
+was read from the folder of the loaded file, as `ViewModel.versionOf` reads it, and agreed with the release in every case
+(measured). `results/reactive/view-members/<assembly>-<version>.txt` holds one line `<key> <index> <role>` per public member
+with a function-typed (or delegate-typed) parameter, sorted: the role is what `ViewModel` gives that argument by its declared
+types. The test `every 0.2.0 view member classifies as the committed table says` re-derives the three baseline files from the
+fixture's references.
+
+- **Role tables.** Every release's table is identical to its baseline's (0.2.0 for Ranvier.View and Ranvier.View.Dom: 1295 and
+  1093 lines; 0.1.1 for Ranvier.Css and Ranvier.Css.View: 18 and 3 lines). A role that no table line shows cannot differ.
+- **The whole public surface.** The addendum counts a new member as a difference, and a table lists only members with a
+  function-typed parameter, so each release's public types and members (name, parameter and return types, record fields) were also
+  compared with the baseline's (scratch files, not committed; measured):
+
+  | Assembly | Release | Difference from the baseline |
+  |---|---|---|
+  | Ranvier.View | 0.3.0, 0.4.0, 0.5.0 | `Departures.Seam.Before`, a property of a plumbing record (`get_Before`, `set_Before`): `Func<Node, (unit -> unit) -> unit, unit -> unit>` becomes `Func<Node, Action<unit -> unit, unit -> unit>, Action<bool>>`. Nothing else. |
+  | Ranvier.View | 0.7.0 | The same, and 43 new element types in `Ranvier.View.Dsl.SvgElements` (`a'`, `animate`, `animateMotion`, `animateTransform`, `desc`, the `fe*` filter primitives, `filter`, `image`, `marker`, `metadata`, `mpath`, `pattern`, `script'`, `set'`, `style'`, `switch`, `symbol`, `textPath`, `view'`), each with its constructors and no function-typed parameter (Generated/SvgDsl.fs). |
+  | Ranvier.View.Dom | 0.3.0 to 0.7.0 | None. Its row follows Ranvier.View's, which pins it. |
+  | Ranvier.Css | 0.2.0, 0.3.0, 0.3.1 | None (444 lines each). |
+  | Ranvier.Css.View | 0.2.0 to 0.3.2 | One new type, `AppliedStyles`, with `after (int)` and `count (unit)`. |
+
+  The new members are listed here, not classified by hand. A release enters `checkedVersions` only when its column reads **same**
+  (or **baseline**) and its runtime is ok, so the list is: Ranvier.View and Ranvier.View.Dom 0.2.0; Ranvier.Css 0.1.1, 0.2.0,
+  0.3.0 and 0.3.1; Ranvier.Css.View 0.1.1; Ranvier.View.WebCore.Hmr 0.1.3 (with Ranvier.View 0.2.0 only: its source was read
+  against that release).
+- **Hmr 0.1.3** has no baseline. Its table is the evidence for the by-name row: `Dev.RunWith`'s sixth argument (index 5, declared
+  `Window -> 'props`) is the props factory; no fixture references it.
 
 ## 3. H: the hot-reload host (`Ranvier.View.WebCore.Hmr` 0.1.3)
 

@@ -4,7 +4,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Fixture.fs" />
+    <Compile Include="ViewMembers.fs" />
     <Compile Include="ApiModelTests.fs" />
+    <Compile Include="ViewModelTests.fs" />
     <Compile Include="ExtractTests.fs" />
     <Compile Include="JoinTests.fs" />
     <Compile Include="RecordTests.fs" />
