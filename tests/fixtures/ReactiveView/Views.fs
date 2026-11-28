@@ -101,3 +101,12 @@ type PartState = { PS: Signal<int> }
 let publicPart = button.onClick (fun (s: PartState) _ -> s.PS.Value <- 5) // @partWrite
 let private setupPart (_: Setup) () : PartState = { PS = createSignal 0 } // @partSignal
 let private partApp: Component<unit> = Component.template setupPart (button publicPart { "p" })
+
+type Lent2 = { L3: Signal<int> }
+
+let private setupLent2 (_: Setup) () : Lent2 = { L3 = createSignal 0 } // @l3
+let private card (content: TemplateView<'T>) : TemplateView<'T> = div () { content }
+let makeCarded (t: TemplateView<Lent2>) : Component<unit> = Component.template setupLent2 (card t)
+
+let private framed (t: TemplateView<State>) : TemplateView<State> = div () { t }
+let private framedBar = framed (div () { bar }) // @framedBar

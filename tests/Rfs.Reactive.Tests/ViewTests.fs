@@ -112,6 +112,17 @@ let tests =
               // makeWith is public: outside code chooses t, whose bindings and handlers then receive setupLent's Lent.
               Expect.isTrue (infoOf (nodeAt "lent")).Escapes "the Lent setupLent builds goes to an outside template"
 
+          testCase "an instance handed through a generic wrapper escapes"
+          <| fun () ->
+              // card composes its parameter into its template: makeCarded's outside t reaches setupLent2's Lent2 through it.
+              Expect.isTrue (infoOf (nodeAt "l3")).Escapes "the Lent2 setupLent2 builds goes to an outside template"
+
+          testCase "a template built from project parts stays the project's through a project function"
+          <| fun () ->
+              // framed gets div () { bar }: a view value of two parts (its own and bar), no choice between nodes.
+              Expect.isFalse (writeAt "vbump").TargetUnknown "bar's instance stays the State setup builds"
+              Expect.isFalse (infoOf (nodeAt "vcount")).Escapes "framed keeps its template"
+
           testCase "a project-built component keeps its props"
           <| fun () ->
               Expect.isFalse (writeAt "startWrite").TargetUnknown "viewApp, which mountIt renders, is the project's"

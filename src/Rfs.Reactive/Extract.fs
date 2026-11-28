@@ -1537,10 +1537,13 @@ type private Walker(model: ApiModel, file: string) =
         // hands to the composed values over a key: props to a component, an instance to a template.
         let composed = ResizeArray<SymbolKey option * NodeRef list>()
         let handed = ResizeArray<SymbolKey * NodeRef list>()
+        // What the value this call builds is built from (ruling T5-6): the composed values, and the results of the thunks
+        // and loop bodies it runs (a builder's Delay and For give what their lambda gives).
+        let parts = ResizeArray<NodeRef>()
 
-        // A view value composed here: its refs. An array of view values the walk does not follow is unknown, as the
-        // type rule makes any other value of a view value type.
-        let compose (t: FSharpType) (flow: Flow) =
+        // The refs of a view value of type t that goes into what this call builds. An array of view values the walk does
+        // not follow is unknown, as the type rule makes any other value of a view value type.
+        let partsOf (t: FSharpType) (flow: Flow) =
             let key = ViewModel.viewKey t
 
             let refs =
@@ -1548,7 +1551,11 @@ type private Walker(model: ApiModel, file: string) =
                 | [] when key.IsSome -> [ Unknown "a view value the walk does not follow" ]
                 | refs -> refs
 
-            composed.Add((key, refs))
+            parts.AddRange refs
+            key, refs
+
+        // A view value composed here: its refs, which the instance and the handed values go to.
+        let compose (t: FSharpType) (flow: Flow) = composed.Add(partsOf t flow)
 
         // An element or a builder is composed into the template; any other receiver goes to code outside the project.
         match obj with
@@ -1617,8 +1624,8 @@ type private Walker(model: ApiModel, file: string) =
 
                 for t in Option.toList call.PropsType do
                     handed.Add((PropsOf t, given))
-            | Some ViewArg.AtBuild -> w.Slot(ctx, at, false, Slot.Loop, a) |> ignore
-            | Some ViewArg.Now -> w.Slot(ctx, at, false, Slot.RunsNow, a) |> ignore
+            | Some ViewArg.AtBuild -> partsOf resultType (w.Slot(ctx, at, false, Slot.Loop, a)) |> ignore
+            | Some ViewArg.Now -> partsOf resultType (w.Slot(ctx, at, false, Slot.RunsNow, a)) |> ignore
             | Some ViewArg.Instance ->
                 let flow = w.Walk(ctx, a)
 
@@ -1674,8 +1681,10 @@ type private Walker(model: ApiModel, file: string) =
             for t in List.distinct types do
                 emit (Bind(InstanceOf t, Unknown "a component whose instance Ranvier.View builds"))
 
+        // A view value is project-built only when everything it is built from is (ruling T5-6): when a part may be unseen
+        // code's, so may the whole.
         match ViewModel.viewKey resultType with
-        | Some k -> Refs [ ViewOf k ]
+        | Some k -> Refs(ViewOf k :: List.ofSeq parts |> List.distinct)
         | None -> Refs []
 
     /// value goes to the view value view: a Hands event, unless view is a ViewOf, which the project built.
@@ -2048,6 +2057,15 @@ type private Walker(model: ApiModel, file: string) =
                             w.EscapeRefs(ctx, at, refs)
 
                         Some r
+                    | _ when typed && not stores && attempt false (fun () -> ViewModel.isViewValue a.Type) ->
+                        // A view value built from several parts (ruling T5-6) is no choice between nodes: the callee
+                        // gets all of them, through a name bound here to each.
+                        let k = Local(site a.Range)
+
+                        for r in refs do
+                            emit (Bind(k, r))
+
+                        Some(Bound k)
                     | _ ->
                         // Which node the callee gets was decided in this run, by data the Call cannot carry.
                         w.EscapeRefs(ctx, at, refs)
