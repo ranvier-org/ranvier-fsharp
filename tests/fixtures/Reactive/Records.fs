@@ -103,3 +103,43 @@ do
     pairs (); reassign (); disposed (); leak ignore; writeOpen ()
     counter.Bump (); ignore (sameModel ()); leakSub ignore; ignore (sameCustom ())
     ignore (compareBase ()); leakObj ignore
+
+/// The traced runner's entry: each function the `do` above calls, run again in a root of its own, with `record` called
+/// after each. Roots are created here, not passed in: a call through a parameter is a May call to the analysis, and the
+/// writes' Must certainty (Task 3's tests) stays. The `do` stays too, and this file's values are first touched by the
+/// first root, so the `do` runs inside it.
+let internal runAll (record: unit -> unit) =
+    createRoot (fun _ -> bump ())
+    record ()
+    createRoot (fun _ -> writeCopy ())
+    record ()
+    createRoot (fun _ -> writeLabel ())
+    record ()
+    createRoot (fun _ -> nested ())
+    record ()
+    createRoot (fun _ -> viaSession ())
+    record ()
+    createRoot (fun _ -> anonWrite ())
+    record ()
+    createRoot (fun _ -> pairs ())
+    record ()
+    createRoot (fun _ -> reassign ())
+    record ()
+    createRoot (fun _ -> disposed ())
+    record ()
+    createRoot (fun _ -> leak ignore)
+    record ()
+    createRoot (fun _ -> writeOpen ())
+    record ()
+    createRoot (fun _ -> counter.Bump ())
+    record ()
+    createRoot (fun _ -> ignore (sameModel ()))
+    record ()
+    createRoot (fun _ -> leakSub ignore)
+    record ()
+    createRoot (fun _ -> ignore (sameCustom ()))
+    record ()
+    createRoot (fun _ -> ignore (compareBase ()))
+    record ()
+    createRoot (fun _ -> leakObj ignore)
+    record ()

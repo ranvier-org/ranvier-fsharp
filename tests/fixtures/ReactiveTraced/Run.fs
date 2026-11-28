@@ -39,6 +39,9 @@ let main _ =
     scenario Calls.stored
     scenario Ces.batchedWrites
 
+    // Records holds its private functions to itself, so its roots are made there. The first is the first touch of its values.
+    Records.runAll record
+
     for n in (Trace.snapshot Graph.Current).Nodes.Values do
         printfn "node %s %O" n.Site n.Kind
 

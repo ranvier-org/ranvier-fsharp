@@ -63,6 +63,19 @@ let private parseSite (site: string) : (string * int) option =
         | _ -> None
     | _ -> None
 
+/// The traced runner's output lines. One run serves every test here.
+let private tracedLines: Lazy<string[]> =
+    lazy
+        (let root = copyFixtures ()
+
+         try
+             (runTraced root).Split('\n', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
+         finally
+             try
+                 Directory.Delete(root, true)
+             with _ ->
+                 ())
+
 /// The static node a trace site denotes.
 type private Resolved =
     /// A static node starts on the trace line.
@@ -86,18 +99,18 @@ type private Coverage =
 let tests =
     testList
         "Reactive.Soundness"
-        [ testCase "every traced edge is in the static may graph"
+        [ testCase "the traced run covers Records"
           <| fun () ->
-              let root = copyFixtures ()
+              // Field-routed edges are only checked if the traced run creates some: a Records edge has its source there.
+              let fromRecords =
+                  tracedLines.Value
+                  |> Array.filter (fun l -> l.Contains " -> " && l.StartsWith "Records.fs:")
 
-              let lines =
-                  try
-                      (runTraced root).Split('\n', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
-                  finally
-                      try
-                          Directory.Delete(root, true)
-                      with _ ->
-                          ()
+              Expect.isNonEmpty fromRecords "the traced run has an edge whose source is in Records.fs"
+
+          testCase "every traced edge is in the static may graph"
+          <| fun () ->
+              let lines = tracedLines.Value
 
               let nodes =
                   lines

@@ -7,6 +7,7 @@
     <Compile Include="../Reactive/Basics.fs" Link="Basics.fs" />
     <Compile Include="../Reactive/Calls.fs" Link="Calls.fs" />
     <Compile Include="../Reactive/Ces.fs" Link="Ces.fs" />
+    <Compile Include="../Reactive/Records.fs" Link="Records.fs" />
     <Compile Include="Run.fs" />
   </ItemGroup>
   <ItemGroup>
