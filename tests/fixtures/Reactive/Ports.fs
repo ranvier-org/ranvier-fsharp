@@ -51,7 +51,7 @@ let internal recordPost () = outlet.Out.Post 5 // @rPost
 let private loop = createSignal 0 // @loopS
 let private looper = createEffect (fun () -> loop.Post(loop.Value + 1)) // @loopPost
 
-// RVR002: two unbatched posts, and a write then a post, that one effect reads.
+// RVR002: two unbatched posts, a write then a post, and a post then a write, that one effect reads.
 let private dx = createSignal 0 // @dX
 let private dy = createSignal 0 // @dY
 let private dBoth = createEffect (fun () -> ignore (dx.Value + dy.Value)) // @dBoth
@@ -63,6 +63,10 @@ let internal twoPosts () =
 let internal writeThenPost () =
     dx.Value <- 3 // @dv1
     SignalPort.post 4 (dy.CreatePort()) // @dp3
+
+let internal postThenWrite () =
+    dx.Post 5 // @dp4
+    dy.Value <- 6 // @dv2
 
 // RVR003: a post to a signal nothing reads.
 let private dead = createSignal 0 // @deadS
@@ -123,3 +127,11 @@ do bridge cl { return cl.Value + 1 } // @ceLoop
 let private cts = createSignal 0 // @cTimedSrc
 let private ctt = createSignal 0 // @cTimedDst
 do bridge ctt { debounce (TimeSpan.FromMilliseconds 10.0); let! x = cts in return x } // @ceTimed
+
+// Ports compare by reference: comparing two records of ports gives neither to code the graph cannot see.
+type private Mailbox = { Box: SignalPort<obj> }
+
+let private mail = createSignal (box 0) // @mailS
+let private mailA = { Box = mail.CreatePort() }
+let private mailB = { Box = mail.CreatePort() }
+let internal sameMailbox () = mailA = mailB

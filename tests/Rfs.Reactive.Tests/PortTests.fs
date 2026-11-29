@@ -195,6 +195,14 @@ let tests =
                   let h = hazard "RVR002" second
                   Expect.isTrue (isUnknownBecause "post" h) $"@{second}: %A{h.Verdict}"
 
+          testCase "a post then an unbatched write is reported, never as violated"
+          <| fun () ->
+              // The post is the first write of the pair, and the second is a write of Value.
+              let h = hazard "RVR002" "dv2"
+              Expect.isTrue (isUnknownBecause "post" h) $"@dv2: %A{h.Verdict}"
+              Expect.isTrue (onLine "dp4" h.Related.Head) $"the first write is dx.Post 5: %A{h.Related}"
+              Expect.isFalse (writeAt "dv2").Posted "dy.Value <- 6 is no post"
+
           testCase "a post to a signal nothing reads is a dead write"
           <| fun () -> Expect.equal (hazard "RVR003" "deadPost").Verdict Verdict.Violated "dead.Post 1"
 
@@ -273,7 +281,12 @@ let tests =
           testCase "a bridge CE that writes the signal it reads feeds back"
           <| fun () ->
               let h = hazard "RVR001" "ceLoop"
-              Expect.notEqual h.Verdict Verdict.Proven $"bridge cl {{ return cl.Value + 1 }} (%A{h.Verdict})"
+
+              Expect.isTrue
+                  (isUnknownBecause "reads a node the loop changes" h)
+                  $"bridge cl {{ return cl.Value + 1 }} posts a value computed from cl (%A{h.Verdict})"
+
+              Expect.equal h.Related [ nodeAt "ceLoop" ] "the bridge's node runs again"
 
           testCase "a bridge CE with a timing header stays opaque"
           <| fun () ->
@@ -281,6 +294,11 @@ let tests =
               Expect.isEmpty created "debounce: a timer stands between cts and the bridge"
               Expect.isTrue (infoAt "cTimedSrc").Escapes "the CE's body is given to code the graph cannot see"
               Expect.isTrue (infoAt "cTimedDst").Escapes "and so is its target"
+
+          testCase "ports compare by reference, so comparing records of ports keeps neither"
+          <| fun () ->
+              // mailA = mailB: the records' generated equality compares the ports, which are nodes, by reference.
+              Expect.isFalse (infoAt "mailS").Escapes "mail is not given to code the graph cannot see"
 
           testCase "no unit of the Ports fixture is Opaque"
           <| fun () ->
