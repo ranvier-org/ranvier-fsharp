@@ -67,7 +67,8 @@ module ViewModel =
 
     /// Assembly simple name -> its checked versions (ruling X8, results/reactive/view-versions.md section 2.4): runtime ok,
     /// the same member table as the baseline release in results/reactive/view-members, and every other public difference
-    /// outside the surface and unreachable from it, or inert.
+    /// outside the surface and unreachable from it, an inert addition, or a body change that adds no reactive call and moves
+    /// no call of a function argument between tracked and untracked code.
     let checkedVersions: Map<string, string list> =
         Map
             [ "Ranvier.View", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
@@ -79,7 +80,7 @@ module ViewModel =
     /// The Ranvier.View releases the hot-reload host's reflection was read against (its Reflect.rebuild takes the two-parameter
     /// Component constructor; Fine matches the TemplateNode cases). Kept apart from checkedVersions so that a View release
     /// entering that list does not widen the host's.
-    let private hostViews = [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
+    let internal hostViews = [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
 
     let isChecked (simpleName: string) (version: string) : bool =
         match checkedVersions.TryFind simpleName with
@@ -108,16 +109,19 @@ module ViewModel =
                 None
         | _ -> None
 
-    /// Every (assembly, version) pair is a checked release. The hot-reload host's source was read against Ranvier.View
-    /// 0.2.0 to 0.7.0 (its Reflect.rebuild finds a Component constructor by reflection), so its calls also need one of
-    /// those; the host's source is the same from 0.1.3 to 0.1.8.
-    let allChecked (pairs: (string * string option) list) : bool =
+    /// allChecked over the given lists: each assembly's checked releases, and the Ranvier.View releases a call that names the
+    /// hot-reload host also needs.
+    let internal allCheckedWith
+        (checkedReleases: Map<string, string list>)
+        (hostReleases: string list)
+        (pairs: (string * string option) list)
+        : bool =
         let ok =
             pairs
             |> List.forall (fun (name, version) ->
-                match version with
-                | Some v -> isChecked name v
-                | None -> false)
+                match version, checkedReleases.TryFind name with
+                | Some v, Some versions -> List.contains v versions
+                | _ -> false)
 
         let hostNeedsView =
             pairs
@@ -127,9 +131,15 @@ module ViewModel =
                 | true ->
                     pairs
                     |> List.forall (fun (name, version) ->
-                        name <> "Ranvier.View" || version |> Option.exists (fun v -> List.contains v hostViews))
+                        name <> "Ranvier.View" || version |> Option.exists (fun v -> List.contains v hostReleases))
 
         ok && hostNeedsView
+
+    /// Every (assembly, version) pair is a checked release. The hot-reload host's source was read against Ranvier.View
+    /// 0.2.0 to 0.7.0 (its Reflect.rebuild finds a Component constructor by reflection), so its calls also need one of
+    /// those; the host's source is the same from 0.1.3 to 0.1.8.
+    let allChecked (pairs: (string * string option) list) : bool =
+        allCheckedWith checkedVersions hostViews pairs
 
     let rec private strip (t: FSharpType) : FSharpType =
         if t.IsAbbreviation then strip t.AbbreviatedType else t
