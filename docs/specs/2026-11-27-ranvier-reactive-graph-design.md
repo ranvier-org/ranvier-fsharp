@@ -284,8 +284,10 @@ The facts below are from source at ranvier-org/Ranvier `ab22233` (`MemoTable.fs`
 - **Its readers.** `Get`, `TryGet`, `TryGetExisting`, `MemoTable.get` and `MemoTable.tryGet` read the table, and so does
   reading a `MemoTable.at`/`tryAt` (or `MemoTableAt`/`MemoTableTryAt`) descriptor, which stands for the table. Each such
   read is a may edge: a key's slot compares the values it computes, and reads what the body reads for that key only.
-  The table's read of itself (through `let rec`) adds no edge. The counts, `PeekResident`, `ContainsKey`, `SlotRuns`,
-  `Evict`, `Trim` and `Dispose` read nothing and wake nothing.
+  The table's read of itself (through `let rec`) adds no edge. The queries of its state (the counts and budgets,
+  `PeekResident`, `ContainsKey`, `SlotRuns`, `IsDisposed`, `Evict`'s result) read it untracked, as `Peek` reads a node:
+  no edge, and a value computed from one is the table's, not settled. `Trim`, `Dispose` and the budget setters read
+  nothing and wake nothing.
 - **memoTable { }.** `Run` runs the header (`maxEntries`, `maxWeight`, `comparer`, `stamp`, `stampComparer`,
   `keyComparer`, `maxDormant`, `onCycle`, `graph`) at `Run`, then probes the body in the caller's tracking up to its first
   `let!`; each slot then runs all of it. `let! k = memoTable.key` keeps tracking up to the next `let!`, but followed by

@@ -51,9 +51,9 @@ type HeaderRuns =
 type Role =
     | Creates of NodeKind * lambdaSlots: (int * Slot) list * customComparer: bool
     | ReadsTracked
-    /// A tracked read of the node at that argument index, not the receiver: MemoTable.get key table and
-    /// MemoTable.tryGet key table, whose table is argument 1.
-    | ReadsTrackedArg of source: int
+    /// A read of the node at that argument index, not the receiver, tracked or not: MemoTable.get key table and
+    /// MemoTable.tryGet key table (tracked), MemoTable.evict key table (untracked), whose table is argument 1.
+    | ReadsArg of source: int * tracked: bool
     | ReadsUntracked
     | WritesValue
     /// Signal.update: an untracked read then a write.
@@ -440,8 +440,10 @@ module ApiModel =
         // key's slot (runHostedCompute, MemoTable.fs:1243-1286). weigh and stampOf run after it, in the caller's
         // context, which on a pull is the table's reader (1499, 1750, 1758, 1865, 1869): the table reads them.
         // onCycle runs untracked (RunUntrackedHostedArg, 659). A comparer or key comparer is an object, not a lambda.
-        // Get, TryGet and TryGetExisting read the table tracked; the counts, PeekResident, ContainsKey, SlotRuns and the
-        // passive Evict, Trim and Dispose read nothing tracked and wake nothing.
+        // Get, TryGet and TryGetExisting read the table tracked. The queries that give a value of the table's state (the
+        // counts, the budgets, PeekResident, ContainsKey, SlotRuns, IsDisposed, Evict's bool) read it untracked, as Peek
+        // reads a node: no edge, and a value computed from one is the table's. The passive Trim and Dispose, and the
+        // budget setters, which only trim, read nothing and wake nothing.
         let memoTables =
             let instance = tableType + "."
             let factory = "Ranvier.MemoTable."
@@ -462,19 +464,20 @@ module ApiModel =
                 instance + "TryGet", ReadsTracked
                 // Get, when the key has a live slot.
                 instance + "TryGetExisting", ReadsTracked
-                factory + "get", ReadsTrackedArg 1
-                factory + "tryGet", ReadsTrackedArg 1
+                factory + "get", ReadsArg(1, true)
+                factory + "tryGet", ReadsArg(1, true)
+                factory + "evict", ReadsArg(1, false)
                 // A pointwise descriptor: its ReadTracked and ReadTryTracked read the table.
                 factory + "at", Wraps(1, false)
                 factory + "tryAt", Wraps(1, false)
                 "Ranvier.MemoTableAt`2..ctor", Wraps(1, false)
                 "Ranvier.MemoTableTryAt`2..ctor", Wraps(1, false) ]
             @ [ for m in
-                    [ "PeekResident"; "ContainsKey"; "SlotRuns"; "Evict"; "Trim"; "Dispose"; "get_SlotCount"
-                      "get_ResidentCount"; "get_TotalWeight"; "get_IsDisposed"; "get_MaxWeight"; "set_MaxWeight"
-                      "get_MaxDormantNodes"; "set_MaxDormantNodes" ] ->
-                    instance + m, NoNodeEffect ]
-            @ [ for m in [ "evict"; "trim"; "dispose" ] -> factory + m, NoNodeEffect ]
+                    [ "PeekResident"; "ContainsKey"; "SlotRuns"; "Evict"; "get_SlotCount"; "get_ResidentCount"
+                      "get_TotalWeight"; "get_IsDisposed"; "get_MaxWeight"; "get_MaxDormantNodes" ] ->
+                    instance + m, ReadsUntracked ]
+            @ [ for m in [ "Trim"; "Dispose"; "set_MaxWeight"; "set_MaxDormantNodes" ] -> instance + m, NoNodeEffect ]
+            @ [ for m in [ "trim"; "dispose" ] -> factory + m, NoNodeEffect ]
 
         let wrappers =
             [ "Ranvier.CE.Builders.withComparer", Wraps(1, true)

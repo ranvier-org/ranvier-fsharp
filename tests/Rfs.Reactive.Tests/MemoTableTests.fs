@@ -265,6 +265,21 @@ let tests =
               Expect.isTrue (isUnknownBecause "conditional" h) $"the table's cutoff may stop the loop (%A{h.Verdict})"
               Expect.equal (hazard "RVR001" "mtMemoLoopWrite").Verdict Verdict.Violated "the same loop through a memo"
 
+          testCase "a feedback write of a table's count is not proven to settle"
+          <| fun () ->
+              let h = hazard "RVR001" "mtRunsWrite"
+              Expect.notEqual h.Verdict Verdict.Proven $"sr.Value <- srt.SlotRuns 0 changes on every run (%A{h.Verdict})"
+
+          testCase "a value computed from a table's queries reads the table"
+          <| fun () ->
+              let write = graph.Force().Writes |> List.filter (fun w -> onLine "mtQueryWrite" w.At) |> one "write" "mtQueryWrite"
+
+              match write.Value with
+              | Computed(reads, _) -> Expect.contains reads (Node(nodeAt "mtSrt")) "evict, PeekResident and ResidentCount"
+              | AlwaysDiffers -> failtest "the value is computed"
+
+              Expect.isFalse (reads "mtSrt" "mtQueryEffect") "and adds no edge"
+
           testCase "a write the loop through a table does not read is no feedback"
           <| fun () -> noHazard "RVR001" "mtQuietWrite"
 

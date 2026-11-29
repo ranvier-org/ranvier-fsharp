@@ -2319,7 +2319,7 @@ type private Walker(model: ApiModel, file: string) =
             let frames = if role = ReadsUntracked then Untracked :: ctx.Frames else ctx.Frames
             w.Reads(ctx, at, frames, target)
             Refs []
-        | ReadsTrackedArg index ->
+        | ReadsArg(index, tracked) ->
             w.EscapeRefs(ctx, at, receiver ())
 
             let target =
@@ -2328,7 +2328,7 @@ type private Walker(model: ApiModel, file: string) =
                 | None -> []
 
             others (Some index)
-            w.Reads(ctx, at, ctx.Frames, target)
+            w.Reads(ctx, at, (if tracked then ctx.Frames else Untracked :: ctx.Frames), target)
             Refs []
         | WritesValue ->
             let target = receiver ()

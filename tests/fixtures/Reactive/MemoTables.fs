@@ -209,6 +209,16 @@ let private qo = createSignal 0 // @mtQo
 let private qt = createMemoTable 4 (fun (k: int) -> k + qs.Value) // @mtQt
 let private qf = createEffect (fun () -> qo.Value <- qt.Get 0) // @mtQuietWrite
 
+// RVR001: an effect writes, from the table's counts, the signal the table reads. A count comes from the table.
+let private sr = createSignal 0 // @mtSr
+let private srt = createMemoTable 4 (fun (k: int) -> k + sr.Value) // @mtSrt
+let private srf = createEffect (fun () -> ignore (srt.Get 0); sr.Value <- srt.SlotRuns 0) // @mtRunsWrite
+let private qv = createSignal 0 // @mtQv
+
+let private qvE =
+    createEffect (fun () -> // @mtQueryEffect
+        qv.Value <- (if MemoTable.evict 1 srt then 1 else 0) + ValueOption.defaultValue 0 (srt.PeekResident 0) + srt.ResidentCount) // @mtQueryWrite
+
 // RVR002: two unbatched writes whose effect reads them through a table, and the same writes batched.
 let private da = createSignal 0 // @mtDa
 let private db = createSignal 0 // @mtDb
