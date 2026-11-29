@@ -95,9 +95,15 @@ let tests =
           testCase "a held toggle key flips once"
           <| fun () ->
               let times = [ 1000L .. 33L .. 3000L ]
-              let d = initial { cfg with Everything = Toggle } |> presses toggle1 times
-              Expect.isTrue (shown d).Everything "on"
-              Expect.isFalse (shown (toggle1 3800L d)).Everything "off after a new press"
+              let start = initial { cfg with Everything = Toggle }
+
+              let states = times |> List.scan (fun d t -> toggle1 t d) start |> List.tail
+              Expect.all states (fun d -> (shown d).Everything) "shown after every press in the run"
+
+              let last = List.last states
+              let atDelay = toggle1 (List.last times + int64 cfg.HoldDelayMs) last
+              Expect.isTrue (shown atDelay).Everything "a press exactly the delay after the last does not flip"
+              Expect.isFalse (shown (toggle1 (List.last times + int64 cfg.HoldDelayMs + 721L) atDelay)).Everything "a later press flips"
 
           testCase "a command acts only on switches in its mode"
           <| fun () ->
@@ -105,6 +111,8 @@ let tests =
               let before = shown d
               Expect.equal (shown (toggle 1000L (Some [ Bindings ]) d)) before "toggle ignored"
               Expect.equal (shown (hold 1000L (Some [ Bindings ]) d)) before "hold ignored"
+              Expect.equal (nextExpiry (hold 1000L (Some [ Bindings ]) d)) None "no hold armed"
+              Expect.equal (nextExpiry (hold 1000L None (initial cfg))) None "no Hold switch, no hold armed"
               let h = shown (hold 1000L (Some [ Fields; Bindings ]) d)
               Expect.isTrue h.Fields "fields held"
 
@@ -129,7 +137,7 @@ let tests =
 
           testCase "everything shows every kind, off ones included"
           <| fun () ->
-              let s = shown (initial { cfg with Everything = On; Bindings = Off; Fields = Off })
+              let s = shown (initial { cfg with Everything = On; Bindings = Off; Fields = Off; Writes = Off; Wakes = Off })
               Expect.isTrue s.Writes "writes"
               Expect.isTrue s.Bindings "bindings"
               Expect.isTrue s.Fields "fields"
