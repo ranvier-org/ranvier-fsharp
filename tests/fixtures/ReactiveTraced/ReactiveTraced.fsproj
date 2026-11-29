@@ -11,6 +11,6 @@
     <Compile Include="Run.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Ranvier.Traced" Version="0.2.4" />
+    <PackageReference Include="Ranvier.Traced" Version="0.2.5" />
   </ItemGroup>
 </Project>

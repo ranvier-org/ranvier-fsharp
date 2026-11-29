@@ -15,6 +15,6 @@
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Ranvier" Version="0.2.4" />
+    <PackageReference Include="Ranvier" Version="0.2.5" />
   </ItemGroup>
 </Project>
