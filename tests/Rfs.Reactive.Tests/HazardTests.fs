@@ -84,7 +84,8 @@ let private doubleRunGraph () : ReactiveGraph =
       Readers =
         readOnlyDict [ a, [ binding, Must ]; b, [ binding, Must ] ]
       Writes = [ write 10 a; write 11 b ]
-      Complete = true }
+      Complete = true
+      Fields = [] }
 
 [<Tests>]
 let tests =

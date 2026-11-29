@@ -156,6 +156,10 @@ type private Project(fragments: Fragment list, friends: bool) =
     let exposed = HashSet<SymbolKey>()
     /// The fixpoint has settled once: a function value with no values then has none from any call the graph sees.
     let mutable settled = false
+    /// The (holder type, field) of each field read the FieldRead rule found unseen, in the latest Step and every
+    /// resolution after it. A read may look unseen before its holder's values arrive, so each Step starts it afresh:
+    /// the fixpoint's last Step changed nothing, so it read the final state.
+    let unseenReads = HashSet<string * string>()
 
     do
         let bind (k: SymbolKey) (r: NodeRef) =
@@ -209,6 +213,9 @@ type private Project(fragments: Fragment list, friends: bool) =
         match fieldsOf.TryGetValue t with
         | true, fs -> List.ofSeq fs
         | _ -> []
+
+    /// A read of field f of holder type t was unseen by the FieldRead rule, in the fixpoint's last Step or after it.
+    member _.ReadUnseen(t: string, f: string) : bool = unseenReads.Contains((t, f))
 
     /// A key code outside the graph may read: a public value, or what a public function returns (after the friends
     /// rule).
@@ -291,7 +298,11 @@ type private Project(fragments: Fragment list, friends: bool) =
                         || not (holder.Holders.Contains t)
                         || (settable && escapedTypes.Contains t)
 
-                    if unseen then { set with Unknown = true } else set
+                    if unseen then
+                        unseenReads.Add((t, f)) |> ignore
+                        { set with Unknown = true }
+                    else
+                        set
                 else
                     set
 
@@ -360,6 +371,7 @@ type private Project(fragments: Fragment list, friends: bool) =
     /// One pass over the events with the current state. True when any context, parameter, run or escaped type grew.
     member p.Step() : bool =
         let mutable changed = false
+        unseenReads.Clear()
 
         let addParameter (key: SymbolKey * int) (v: Values) =
             let before = p.Parameter key
@@ -510,7 +522,8 @@ let private framesOf (e: Event) =
     | Extends _
     | Table _
     | Posted _
-    | Named _ -> []
+    | Named _
+    | FieldDecl _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
 /// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or
@@ -922,10 +935,30 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             | true, rs -> [ for KeyValue(c, certainty) in rs -> c, certainty ] |> List.sort
             | _ -> []
 
+    // Each declared field's set, every one resolved before any unseen read is looked up: resolving one may meet a read
+    // of another.
+    let declared =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | FieldDecl(t, f, at) -> Some(t, f, at, p.Resolve(Bound(Field(t, f))))
+            | _ -> None)
+
+    let fields =
+        [ for t, f, at, set in declared do
+              if not set.Nodes.IsEmpty then
+                  { Holder = t
+                    Field = f
+                    Decl = at
+                    Nodes = Set.toList set.Nodes
+                    Unknown = set.Unknown || p.ReadUnseen(t, f) } ]
+        |> List.sortBy (fun i -> i.Decl)
+
     { Nodes = nodes :> IReadOnlyDictionary<_, _>
       Readers = readers :> IReadOnlyDictionary<_, _>
       Writes = [ for at in order -> writes[at] ]
-      Complete = fragments |> List.forall (fun f -> not f.Opaque) }
+      Complete = fragments |> List.forall (fun f -> not f.Opaque)
+      Fields = fields }
 
 /// The project graph of the fragments of one project whose assembly gives no friend assembly its internals.
 let build (fragments: Fragment list) : ReactiveGraph = buildWith false fragments

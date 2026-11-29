@@ -198,4 +198,22 @@ let tests =
                   |> List.filter (fun d -> Path.GetFileName d.Site.File = file)
                   |> List.map (fun d -> d.Name)
 
-              Expect.contains names "Counter" "type private Counter() has a constructor" ]
+              Expect.contains names "Counter" "type private Counter() has a constructor"
+
+          testCase "a class's auto-property is a field"
+          <| fun () ->
+              match graph.Force().Fields |> List.filter (fun i -> onLine "sbox" i.Decl) with
+              | [ sb ] ->
+                  Expect.equal (sb.Holder, sb.Field) ("Records.SharedBox", "SB@") "the backing field, as Store names it"
+                  Expect.equal sb.Nodes [ nodeAt "sbox" ] "member val SB = createSignal 0 stores into SB@"
+              | found -> failtestf "expected one FieldInfo declared on @sbox, found %A" found
+
+          testCase "a field that holds only holders has no FieldInfo"
+          <| fun () ->
+              let boxed = graph.Force().Fields |> List.filter (fun i -> i.Holder = "Records.Boxed")
+              Expect.isEmpty boxed "Boxed.Inner holds model, a Model, and no node"
+
+          testCase "an anonymous record declares no field"
+          <| fun () ->
+              let anon = graph.Force().Fields |> List.filter (fun i -> i.Holder.StartsWith "{|")
+              Expect.isEmpty anon "anon's Flag has a field set, but no type declares it" ]

@@ -132,6 +132,8 @@ type Event =
     | Posted of write: Site
     /// A local let binds the create at node: its name, for NodeInfo.Label.
     | Named of node: Site * name: string
+    /// A field of a holder entity the file declares, whose type can be a node or a holder.
+    | FieldDecl of holder: string * field: string * at: Site
 
 type Definition =
     { Key: SymbolKey
@@ -231,6 +233,7 @@ module Fragment =
                 | Table n -> Table(site n)
                 | Posted w -> Posted(site w)
                 | Named(n, name) -> Named(site n, name)
+                | FieldDecl(t, f, at) -> FieldDecl(t, f, site at)
 
             let definition (d: Definition) =
                 { d with
@@ -316,10 +319,24 @@ type WriteInfo =
       /// The innermost definition whose Span holds At (ruling 1).
       In: string option }
 
+/// A field a project holder entity declares (Event.FieldDecl), with the nodes its field set holds.
+type FieldInfo =
+    { Holder: string
+      /// The field set's key, as Store names it (a backing field keeps its @).
+      Field: string
+      Decl: Site
+      /// The nodes in the field set (Bound(Field(Holder, Field))), sorted.
+      Nodes: Site list
+      /// The field set resolves unknown, or a read of (Holder, Field) somewhere in the project was unseen by the
+      /// FieldRead rule (Join.fs ResolveIn: unknown holder, holder not a project-built Holder, settable and escaped).
+      Unknown: bool }
+
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>
       /// Tracked edges: node -> each computation that reads it, and the edge's certainty
       Readers: IReadOnlyDictionary<Site, (Site * Certainty) list>
       Writes: WriteInfo list
       /// False when any fragment is Opaque.
-      Complete: bool }
+      Complete: bool
+      /// Every FieldDecl with at least one node, sorted by Decl.
+      Fields: FieldInfo list }

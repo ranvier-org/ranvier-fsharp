@@ -490,4 +490,25 @@ let tests =
 
               let moved = Fragment.rebase 4 fragment
               Expect.equal moved.Events [ Named(at 6, "open'") ] "the local name's site moved by 3"
-              Expect.equal moved.Defines [ f 5 ] "the definition's site and span moved by 3" ]
+              Expect.equal moved.Defines [ f 5 ] "the definition's site and span moved by 3"
+
+          testCase "rebase moves a field declaration"
+          <| fun () ->
+              let at (n: int) : Site =
+                  { File = "Synthetic.fs"
+                    Line = n
+                    Column = 6
+                    EndLine = n
+                    EndColumn = 11 }
+
+              let fragment =
+                  { File = "Synthetic.fs"
+                    StartLine = 1
+                    Events = [ FieldDecl("Synthetic.State", "Count", at 3) ]
+                    Defines = []
+                    Opaque = false }
+
+              Expect.equal
+                  (Fragment.rebase 4 fragment).Events
+                  [ FieldDecl("Synthetic.State", "Count", at 6) ]
+                  "the declaration's site moved by 3, its holder and field kept" ]

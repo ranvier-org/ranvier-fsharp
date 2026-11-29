@@ -577,8 +577,9 @@ let private extentOf (file: string) (e: FSharpExpr) : range =
     go e.Range e
 
 /// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue or InitAction) whose
-/// range starts inside it, in source order. A leaf no span covers joins the unit of the nearest span starting before
-/// it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
+/// range starts inside it, in source order. A holder entity is a leaf too, Entity(e, []) at its declaration, for its
+/// FieldDecls; its members are leaves of their own. A leaf no span covers joins the unit of the nearest span starting
+/// before it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
 let units
     (impl: FSharpImplementationFileContents)
     (spans: (int * int)[])
@@ -587,7 +588,12 @@ let units
 
     let rec collect (d: FSharpImplementationFileDeclaration) =
         match d with
-        | FSharpImplementationFileDeclaration.Entity(_, subs) -> List.iter collect subs
+        | FSharpImplementationFileDeclaration.Entity(e, subs) ->
+            match attempt None (fun () -> if isHolderEntity e then Some e.DeclarationLocation else None) with
+            | Some r -> leaves.Add(r.StartLine, r.StartColumn, FSharpImplementationFileDeclaration.Entity(e, []))
+            | None -> ()
+
+            List.iter collect subs
         | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, body) ->
             let r = locationOf impl.FileName v body.Range
             leaves.Add(r.StartLine, r.StartColumn, d)
@@ -3196,6 +3202,18 @@ type private Walker(model: ApiModel, file: string) =
 
         w.Walk(ctx, action) |> ignore
 
+    /// A FieldDecl for each instance field of a holder entity that can hold a node or a holder, keyed as its Stores
+    /// and FieldReads are (holderField). A static field has no field set.
+    member _.FieldsOf(e: FSharpEntity) : unit =
+        if isHolderEntity e then
+            for f in attempt [] (fun () -> List.ofSeq e.FSharpFields) do
+                let instance =
+                    attempt None (fun () -> if f.IsStatic then None else Some(f.Name, f.DeclarationLocation))
+
+                match holderField f, instance with
+                | Some holder, Some(name, r) -> emit (FieldDecl(holder, name, site r))
+                | _ -> ()
+
 /// The fragment of one unit: its leaves, from Extract.units, walked in order. A leaf the walk fails on makes the
 /// fragment Opaque. Run it on a thread with GraphHost.StackSize.
 let extract (model: ApiModel) (file: string) (startLine: int) (leaves: FSharpImplementationFileDeclaration list) : Fragment =
@@ -3236,7 +3254,9 @@ let extract (model: ApiModel) (file: string) (startLine: int) (leaves: FSharpImp
                 | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) ->
                     defines.Add(w.Declaration(v, curried, body))
                 | FSharpImplementationFileDeclaration.InitAction action -> w.Init action
-                | FSharpImplementationFileDeclaration.Entity(_, subs) -> level subs
+                | FSharpImplementationFileDeclaration.Entity(e, subs) ->
+                    w.FieldsOf e
+                    level subs
             with _ ->
                 w.Opaque <- true
 
