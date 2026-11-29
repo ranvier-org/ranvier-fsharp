@@ -267,6 +267,15 @@ let tests =
                   "woken by 0 signals · 0 write sites"
                   "untrack (fun () -> selector.Get 2) reads nothing tracked"
 
+          testCase "Graph.Current reads no node, and a dispatch builder's members stay unknown"
+          <| fun () ->
+              Expect.equal (wakeText "Ces.fs" "graphE") "woken by 1 signal · 0 write sites" "Graph.Current { return c.Value }"
+
+              Expect.equal
+                  (wakeText "Ces.fs" "ceDispatch")
+                  "woken by 1 signal · 1 write site + unknown"
+                  "dispatch Graph.Current { b.Value |> ignore }: the dispatch builder is not modelled"
+
           testCase "no wake lens on a binding"
           <| fun () ->
               let g = viewGraph.Force()

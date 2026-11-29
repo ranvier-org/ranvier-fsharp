@@ -70,7 +70,7 @@ type Role =
     /// runs), and its parameter, the token's value, is not a node. Closed: the continuation runs after tracking closes,
     /// as a reactive bind's does (memoTable's BindReturn on the key, TableRunner.RunClosed).
     | BindsToken of continuation: int * closed: bool
-    /// getOwner, tryGetOwner, a CE builder value, a builder's Zero and Yield, root.owner, a token's value
+    /// getOwner, tryGetOwner, Graph.Current, a CE builder value, a builder's Zero and Yield, root.owner, a token's value
     /// (memo.previous), and the custom operations that change no read (owning, policy, node).
     | NoNodeEffect
     /// A node builder's Run (spec §6.3.1). Over its Delay lambda it is the CE. Bound: the extension Run, whose top
@@ -532,6 +532,9 @@ module ApiModel =
             api "onCleanup", Scope(0, Slot.Deferred)
             api "getOwner", NoNodeEffect
             api "tryGetOwner", NoNodeEffect
+            // The thread's ambient graph, or a throw when there is none (Core.fs:4054): no node is read. The analysis
+            // assumes one graph.
+            "Ranvier.Graph.get_Current", NoNodeEffect
             // module Signal carries ModuleSuffix beside type Signal<'T>: FCS names it SignalModule.
             "Ranvier.SignalModule.update", Updates
             "Ranvier.IReactive`1.ReadTracked", ReadsTracked
