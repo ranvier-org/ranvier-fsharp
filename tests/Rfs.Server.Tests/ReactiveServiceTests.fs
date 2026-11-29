@@ -1463,7 +1463,7 @@ let tests =
               let! s =
                   startSessionWith viewDir [ viewProject ] true (fun server ->
                       enable server
-                      setHints server [ "everything", "toggle"; "holdDelayMs", 300 ])
+                      setHints server [ "everything", "toggle"; "holdDelayMs", 1000 ])
                   |> within
 
               use _ = disposing s
@@ -1489,21 +1489,28 @@ let tests =
               let! before = hintsAt s views "@bText"
               Expect.isEmpty before "hidden until held"
               let! sent = settledHintRefreshes s
-              // A held key: presses 30 ms apart for 600 ms, and until the first press's refresh has come
+              // A held key: presses 30 ms apart for 600 ms, and until the first press's refresh has come. The count is
+              // taken right after a press once that refresh is in: the hold runs at least 200 ms past it, so the
+              // release's refresh is not yet counted.
               let held = Stopwatch.StartNew()
+              let mutable shownCount = -1
 
-              while held.ElapsedMilliseconds < 600L || hintRefreshes s = sent do
+              while held.ElapsedMilliseconds < 600L || shownCount < 0 do
                   if held.Elapsed > TimeSpan.FromSeconds 60. then
                       failtest "timed out waiting for the hold's refresh"
 
                   let! _ = execute s.Lsp "ranvier.hold" (asArgs [ "bindings" ])
+
+                  if shownCount < 0 && hintRefreshes s <> sent then
+                      shownCount <- hintRefreshes s
+
                   do! Task.Delay 30
 
               let! during = hintAt s views "@bText"
               Expect.equal (hintText during) "reads Count · woken by bump (:40)" "shown right after the last press"
-              let atLast = hintRefreshes s
+              let counted = shownCount
               do! Task.Delay 1000
-              do! eventually "the release's refresh" (fun () -> hintRefreshes s > atLast)
+              do! eventually "the release's refresh" (fun () -> hintRefreshes s > counted)
               let! after = hintsAt s views "@bText"
               Expect.isEmpty after "hidden a second after the last press"
           }
