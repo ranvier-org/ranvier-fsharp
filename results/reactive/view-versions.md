@@ -442,9 +442,11 @@ SVG or `Typed` symbol, and no `InternalsVisibleTo` grants it access.
 
 **Pairing.** `ViewModel.allChecked` accepts a call that names Hmr with any Ranvier.View in `hostViews`, 0.2.0 to 0.7.0, whatever
 the Hmr release. It deliberately does not check the nuspec floors: it accepts, for example, Hmr 0.1.8 with Ranvier.View 0.2.0,
-below that Hmr's floor of 0.7.0, and likewise Ranvier.Css.View 0.3.x with a Ranvier.View or Ranvier.Css below its floor. That
-is safe. The host's source is the same in all six releases; the public surface of Ranvier.View is the same from 0.2.0 to 0.7.0
-but for `Seam.Before` and the SVG types, which neither the host nor Ranvier.Css.View's Bindings.fs names, and Ranvier.Css's is
+below that Hmr's floor of 0.7.0, and likewise Ranvier.Css.View 0.3.x with a Ranvier.View or Ranvier.Css below its floor, or
+Ranvier.Css.View 0.2.0 with Ranvier.Css 0.1.1, below its `Ranvier.Css.Core` floor of 0.2.0. That is safe. The host's source is
+the same in all six releases; the public surface of Ranvier.View is the same from 0.2.0 to 0.7.0 but for `Seam.Before` and the
+SVG types, which neither the host nor Ranvier.Css.View's Bindings.fs and UtilityBindings.fs name (UtilityBindings.fs is blob
+15c0f3b458 at 4e403b3, c2c76c7 and c2fb26e), and Ranvier.Css's is
 the same from 0.1.1 to 0.3.1 (§2.4). So a pair below a floor runs the same code against the same API as a pair above it. And
 NuGet refuses such a pair: a project that references the lower release directly gets the downgrade error NU1605, unless it
 suppresses that error. `hostViews` is kept apart from `checkedVersions`, so that a View release entering the checked list does

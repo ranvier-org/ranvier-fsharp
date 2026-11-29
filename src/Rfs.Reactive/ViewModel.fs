@@ -67,8 +67,9 @@ module ViewModel =
 
     /// Assembly simple name -> its checked versions (ruling X8, results/reactive/view-versions.md section 2.4): runtime ok,
     /// the same member table as the baseline release in results/reactive/view-members, and every other public difference
-    /// outside the surface and unreachable from it, an inert addition, or a body change that adds no reactive call and moves
-    /// no call of a function argument between tracked and untracked code.
+    /// outside the surface and unreachable from it, an inert addition, or a body change that adds no reactive API call and
+    /// no call of a function argument, and moves no existing call of a function argument between tracked and untracked
+    /// code.
     let checkedVersions: Map<string, string list> =
         Map
             [ "Ranvier.View", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
