@@ -2017,6 +2017,14 @@ type private Walker(model: ApiModel, file: string) =
         callsOpaque ()
         w.EscapeArgs(ctx, at, Option.toList obj @ args)
 
+    /// A Ranvier call the walk does not model: a member the model does not list, a timer-gated source, a node builder's
+    /// member outside its CE, or a CE shape the model does not classify. It may read a node, tracked, in the computation
+    /// it runs in, which then reads something unknown: Join resolves where the frames run, and gives an untracked one no
+    /// computation. Otherwise it is an opaque call.
+    member w.Unmodelled(ctx: Ctx, at: Site, obj: FSharpExpr option, args: FSharpExpr list) : Flow =
+        emit (Read(Unknown "a Ranvier member the model does not list", at, May, ctx.Frames))
+        w.OpaqueCall(ctx, at, obj, args)
+
     member w.Core
         (
             ctx: Ctx,
@@ -2399,7 +2407,8 @@ type private Walker(model: ApiModel, file: string) =
         | InCe inner ->
             match w.CeOf(ctx, obj) with
             | Some scope -> w.CeMember(ctx, at, scope, args, inner)
-            | None -> w.OpaqueCall(ctx, at, obj, args)
+            // Called by hand, outside a CE whose Run the walk recognised.
+            | None -> w.Unmodelled(ctx, at, obj, args)
         | Wraps(index, comparer) ->
             let ces =
                 [ for KeyValue(_, named) in ctx.Env do
@@ -2428,13 +2437,8 @@ type private Walker(model: ApiModel, file: string) =
         | SetsComparer
         | Fallback _
         | RunsInNode _
-        | TimerGated -> w.OpaqueCall(ctx, at, obj, args)
-        | Opaque ->
-            // A Ranvier member the model does not list may read a node, tracked, in the computation it runs in: that
-            // computation reads something unknown. Join resolves where the frames run, and gives an untracked one no
-            // computation.
-            emit (Read(Unknown "a Ranvier member the model does not list", at, May, ctx.Frames))
-            w.OpaqueCall(ctx, at, obj, args)
+        | TimerGated
+        | Opaque -> w.Unmodelled(ctx, at, obj, args)
 
     /// Runs each lambda argument in its slot, from slotCtx, and escapes each other argument. Its value is the lambdas'.
     member w.RunSlots(ctx: Ctx, slotCtx: Ctx, at: Site, slots: (int * Slot) list, args: FSharpExpr list) : Flow =
@@ -2581,7 +2585,8 @@ type private Walker(model: ApiModel, file: string) =
                         [ evaluation true ]
 
                 create kind walks
-        | _ -> w.OpaqueCall(ctx, at, obj, args)
+        // A CE shape, delayed type or body the model does not classify.
+        | _ -> w.Unmodelled(ctx, at, obj, args)
 
     /// A node builder's member inside its CE, on the CE's builder.
     member w.CeMember(ctx: Ctx, at: Site, scope: CeScope, args: FSharpExpr list, role: Role) : Flow =
@@ -2750,7 +2755,8 @@ type private Walker(model: ApiModel, file: string) =
             | None, _ -> ()
 
             Refs []
-        | _ -> w.OpaqueCall(ctx, at, None, args)
+        // A member, or a shape of its arguments, the model does not list (stream's fold).
+        | _ -> w.Unmodelled(ctx, at, None, args)
 
     /// Runs a lambda argument of a Ranvier call in its slot's frames, and gives its result. The lambda's parameter
     /// holds given when there is one; otherwise it is a value the walk does not follow.

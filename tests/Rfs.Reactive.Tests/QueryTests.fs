@@ -278,6 +278,13 @@ let tests =
                   "woken by 0 signals · 0 write sites"
                   "host runs the lambda nowhere: it hands it on"
 
+          testCase "a node builder's members called by hand in a tracked body make the lens unknown"
+          <| fun () ->
+              Expect.equal
+                  (wakeText "Ces.fs" "handE")
+                  "woken by 1 signal · 0 write sites + unknown"
+                  "memo.Run(memo.Delay(fun () -> memo.Return(hb.Value))) in an effect"
+
           testCase "Graph.Current reads no node, and a dispatch builder's members stay unknown"
           <| fun () ->
               Expect.equal (wakeText "Ces.fs" "graphE") "woken by 1 signal · 0 write sites" "Graph.Current { return c.Value }"

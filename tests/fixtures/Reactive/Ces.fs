@@ -151,8 +151,10 @@ let private tailMemo = memo { return! coldMemo } // @tailMemo
 
 let private streamCe = stream { let! x = a in return Unchecked.defaultof<StreamSource<int>> } // @streamCe
 
-// Builder members called by hand, outside a CE's Run(Delay ...).
+// Builder members called by hand, outside a CE's Run(Delay ...): at module level, and in an effect.
 let private handRun = memo.Run(memo.Delay(fun () -> memo.Return(a.Value + 2))) // @handRun
+let private hb = createSignal 0 // @ceHb
+let private handE = createEffect (fun () -> memo.Run(memo.Delay(fun () -> memo.Return(hb.Value))) |> ignore) // @handE
 
 // A timer-gated source, and a key comparer made outside the CE that binds it.
 let private debouncedMemo = memo { let! x = debounced (System.TimeSpan.FromMilliseconds 10.0) a in return x } // @debSrc
