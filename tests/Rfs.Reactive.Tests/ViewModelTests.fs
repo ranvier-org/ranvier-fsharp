@@ -114,7 +114,7 @@ let tests =
 
           testCase "an SVG element takes the roles of the element types it inherits"
           <| fun () ->
-              // filter and animate are new in Ranvier.View 0.7.0: they declare only a constructor.
+              // filter and animate are new in Ranvier.View 0.7.0: each declares nothing but its two constructors.
               let attribute, call = classifiedCall "bSvgAttr" "attribute"
               Expect.equal call.Args [ ViewArg.Unmodelled; ViewArg.Binding false ] "filter.attribute"
               Expect.equal call.Instance (Some "Views.State") "filter.attribute"
@@ -203,6 +203,26 @@ let tests =
               Expect.contains seen "Ranvier.Css.View" "its own assembly"
               Expect.contains seen "Ranvier.View" "the view assembly its types name"
 
+          testCase "the hot-reload host needs a View release it was read against"
+          <| fun () ->
+              // Ranvier.View 0.8.0 is checked here but not among the host's View releases.
+              let gate =
+                  ViewModel.allCheckedWith
+                      (Map
+                          [ "Ranvier.View", [ "0.2.0"; "0.8.0" ]
+                            "Ranvier.Css.View", [ "0.3.2" ]
+                            "Ranvier.View.WebCore.Hmr", [ "0.1.8" ] ])
+                      [ "0.2.0" ]
+
+              Expect.isTrue (gate [ "Ranvier.View", Some "0.8.0" ]) "0.8.0 alone"
+              Expect.isTrue (gate [ "Ranvier.Css.View", Some "0.3.2"; "Ranvier.View", Some "0.8.0" ]) "another assembly with 0.8.0"
+              Expect.isTrue (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.8"; "Ranvier.View", Some "0.2.0" ]) "the host with 0.2.0"
+              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.8"; "Ranvier.View", Some "0.8.0" ]) "the host with 0.8.0"
+              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.9"; "Ranvier.View", Some "0.2.0" ]) "an unchecked host"
+
+              for v in ViewModel.hostViews do
+                  Expect.isTrue (ViewModel.isChecked "Ranvier.View" v) $"the host's View release {v} is checked"
+
           testCase "every checked release's committed table is its baseline's"
           <| fun () ->
               let baseline =
@@ -213,8 +233,10 @@ let tests =
                         "Ranvier.Css.View", "0.1.1"
                         "Ranvier.View.WebCore.Hmr", "0.1.3" ]
 
+              // By line: the tool writes CRLF, and git stores LF.
               let table name version =
-                  File.ReadAllText(Path.Combine(repoRoot, "results", "reactive", "view-members", $"{name}-{version}.txt"))
+                  File.ReadAllLines(Path.Combine(repoRoot, "results", "reactive", "view-members", $"{name}-{version}.txt"))
+                  |> List.ofArray
 
               for KeyValue(name, versions) in ViewModel.checkedVersions do
                   match baseline.TryFind name with

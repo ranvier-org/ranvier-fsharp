@@ -23,9 +23,14 @@ let dir = Path.Combine(repoRoot, "tests", "fixtures", "Reactive")
 
 let private fsproj = Path.Combine(dir, "Reactive.fsproj")
 
-/// A fixture needs a restore (project.assets.json) to load; run it once when it is missing.
+/// A fixture needs a restore (project.assets.json) to load. Runs one when the file is missing, or older than the project
+/// file: a checkout restored before its package references moved would otherwise load the old releases. A restore that
+/// NuGet finds up to date leaves the file as it is, so its time is then set to now, and the next run does not restore again.
 let private ensureRestoredAt (dir: string) (fsproj: string) =
-    if not (File.Exists(Path.Combine(dir, "obj", "project.assets.json"))) then
+    let assets = Path.Combine(dir, "obj", "project.assets.json")
+    let stale () = File.GetLastWriteTimeUtc fsproj > File.GetLastWriteTimeUtc assets
+
+    if not (File.Exists assets) || stale () then
         let psi = ProcessStartInfo("dotnet", $"restore \"{fsproj}\"")
         psi.UseShellExecute <- false
         psi.CreateNoWindow <- true
@@ -37,6 +42,9 @@ let private ensureRestoredAt (dir: string) (fsproj: string) =
 
         if p.ExitCode <> 0 then
             failwithf "dotnet restore of the fixture %s failed (%d):\n%s" fsproj p.ExitCode output
+
+        if File.Exists assets && stale () then
+            File.SetLastWriteTimeUtc(assets, DateTime.UtcNow)
 
 let private loadAt (dir: string) (fsproj: string) (hostName: string) =
     ensureRestoredAt dir fsproj

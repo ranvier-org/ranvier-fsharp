@@ -123,7 +123,7 @@ let private takesFunction (p: FSharpParameter) =
 let tests =
     testList
         "Reactive.MemoTables"
-        [ testCase "the MemoTable names the model uses are types of Ranvier 0.2.5"
+        [ testCase "the MemoTable names the model uses are types of Ranvier 0.2.6"
           <| fun () ->
               let types =
                   set [ for e in (ranvier ()).Contents.Entities |> Seq.collect entitiesOf -> defaultArg e.TryFullName "" ]
