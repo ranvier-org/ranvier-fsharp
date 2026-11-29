@@ -1,6 +1,7 @@
-/// Ranvier 0.2.4 in the analysis, run against the fixture's Ranvier 0.2.5: createRoot, a node held in a Ranvier struct,
+/// Ranvier 0.2.4 in the analysis, run against the fixture's Ranvier 0.2.6: createRoot, a node held in a Ranvier struct,
 /// the scope CEs and their builder members, CEs the analysis does not model, the 0.2.4 lambda creators, and the node CEs
-/// (memo, effect, signal, ...). The fixture is tests/fixtures/Reactive/Ces.fs. 0.2.5's MemoTable is in MemoTableTests.
+/// (memo, effect, signal, ...). The fixture is tests/fixtures/Reactive/Ces.fs. 0.2.5's MemoTable is in MemoTableTests,
+/// and 0.2.6's ports, bridges and bridge CE are in PortTests.
 module Rfs.Reactive.Tests.CeTests
 
 open System.Collections.Generic

@@ -200,6 +200,12 @@ For code that uses the Ranvier reactive library, the server can read the graph t
   - a table's read of itself through `let rec` adds nothing, and `let! k = memoTable.key` followed by `return` runs the return untracked, as Ranvier does.
 
   A `memoTable` without a budget does not compile, and the builder's members called by hand stay unknown.
+- Ranvier 0.2.6's ports and bridges are modelled:
+  - a `SignalPort` is its signal. `CreatePort`, `Signal.createPort`, `SignalPort.signal`, `port.Signal` and `ResolvePort` all name the signal, and a port in a field or a parameter is followed as a signal is;
+  - `Post`, `Signal.post` and `SignalPort.post` are writes, with the hint, the lens, `RVR001` and `RVR003` of a write of `Value`. Off the graph's thread a post is queued and may flush with later writes, and the analysis cannot see the thread, so `RVR002` reports a pair that includes a post as unknown, never as proven;
+  - `bindSignalTo`, `bindMemoTo`, `SignalPort.bindSignal` and `SignalPort.bindMemo` are effects that read the source and post its value to the target. A memo's bridge posts only some of the time, as does `bridge target { }`, an effect that reads its `let!` sources, runs a `return` after a `let!` untracked, and posts what its body returns. `node` and `comparer` are modelled.
+
+  A `bridge` with `debounce`, `throttle`, `throttleFirst`, `throttleLast` or `clock` stays unknown, as `memo` and `effect` with them do. So do the builder's members and its runtime (`Ranvier.Internal.BridgeRunner`) called by hand.
 - Ranvier.View bindings (the lambdas of a template that read signals), handlers, setup functions and props are modelled for these releases only:
   - Ranvier.View and Ranvier.View.Dom 0.2.0 to 0.7.0;
   - Ranvier.Css 0.1.1, 0.2.0, 0.3.0 and 0.3.1;
@@ -210,7 +216,8 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect or binding twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
 - Known limits, where the analysis may be confidently wrong:
-  - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
+  - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`. A bridge to another `Graph`'s signal is modelled the same way, as a dependency inside one graph: its hint says `after the current update`, though the target's readers run on the target graph's next drain.
+  - A `Post` is hinted as a write of `Value` is, `now` at top level for example. A post made off the graph's thread runs on the graph's next drain instead.
   - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.8), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
   - A Ranvier.View lambda or function value inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When it passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
   - In Ranvier.View 0.2.0 to 0.7.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
