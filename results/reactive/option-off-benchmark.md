@@ -12,6 +12,11 @@ With the analysis off (the default), across 2 workloads, 5 request types, the ed
   per side measured the same thing (+5.9 ms, +18.9%, CI +2.5 to +6.6 ms), and the 12 pooled give +6.1 ms (+19.7%, CI
   +5.2 to +6.5 ms). On W2 the same metric was not detectably different (-1.1 ms, -1.5%, CI -6.1 to +2.8 ms); that CI would contain a
   6 ms step, so W2 neither shows nor excludes it.
+- **A later isolation run on W1 did not reproduce that step at a detectable size.** It used 10 processes for each of three
+  sides: A, A2 (A plus only the Ranvier 0.2.1 to 0.2.4 bump) and B. B - A was +2.95 ms (+10.6%, CI -1.46 to +6.40 ms),
+  A2 - A +1.09 ms and B - A2 +1.86 ms, none detectable. The cause is not established. The slow-mode counts (A 0, A2 1, B 5
+  of 10) lean toward the branch's own code rather than the runtime bump, but 10 processes per side cannot support that
+  (see "Isolating the codeLens/resolve step").
 - **Every other S1, S2, S3 and S4 metric on both workloads has a 95% CI that includes 0** (the only other CIs that
   exclude 0 are listed under "Other detectable differences" and are tiny or incidental).
 - **Rfs.Reactive.dll is not loaded** in B with the option off (65 modules on W1, 67 on W2, the module lists of A and B
@@ -400,3 +405,64 @@ Largest changes inside the package, uncompressed: `Ranvier.dll` 701,952 B to 1,6
 Raw data, one CSV per scenario with one row per sample (side, workload, process index): `<scratchpad>\bench\data\s1.csv`,
 `s2.csv`, `s3.csv`, `s4.csv`, `s4_ticks.csv` (every counter tick and phase mark); per-run folders under `data\runs\`; the build logs
 `data\build-A.log`, `data\build-B.log`; the orchestrator log `data\orchestrator.log`.
+
+
+## Isolating the codeLens/resolve step (A, A2, B)
+
+Every figure in this section is **measured here** (this machine, W1 only, the same `rvbench` binary, the same W1 copy with its warm
+spec cache, the same per-process scenario order S1, S2, S3, S4). Question: does the Ranvier runtime bump 0.2.1 to 0.2.4 cause the W1
+`codeLens/resolve` step of the first section?
+
+**The three sides.**
+- **A** = e08da77, unchanged.
+- **A2** = e08da77 plus one edit in a throwaway detached worktree, not committed: in `Directory.Packages.props`, `Ranvier` and
+  `Ranvier.Traced` from 0.2.1 to 0.2.4 and nothing else (the same change as commit 9d81eac).
+- **B** = 9846ced with the option off, unchanged.
+- All three were built with the same Release command as before: 0 errors and 3 warnings each (the same three as before).
+
+**Proof that A2 runs the 0.2.4 runtime** (SHA-256 of the server output folder's `Ranvier.dll`, first 12 hex digits; full values in
+`<scratchpad>\bench\data\iso\ranvier-dll-hashes.txt`): A `C09C20DF0C68`, A2 `126E9612F49C`, B `126E9612F49C`. A2 and B are
+byte-identical, A differs.
+
+**Runs.** One unrecorded priming process per side, then 10 processes per side (30 recorded), rotating A, A2, B on even process
+indices and B, A2, A on odd ones, so order position is balanced. No run was discarded. Build/test-tool processes averaged at most 0.026
+cores over any run; the all-process figure was 2.10 to 2.36 cores per run (medians A 2.20, A2 2.18, B 2.23), lower than in the first section
+(3.2 to 4.0), so this machine was quieter and the absolute latencies below are lower than before (A's resolve median is 27.9 ms here against 31.1 ms).
+Raw CSVs: `<scratchpad>\bench\data\iso\` (`s1.csv`, `s2.csv`, `s3.csv`, `s4.csv`, `s4_ticks.csv`, per-run folders under `runs\`).
+Statistics as before: per-process medians, median of medians per side, bootstrap 95% CI over processes (10,000 draws); "detectable"
+means the CI excludes 0.
+
+**Every S2 and S3 metric (W1, 10 processes per side; differences are the difference of the medians of medians):**
+
+| Metric | A median | A2 median | B median | A2 - A (95% CI) | B - A2 (95% CI) | B - A (95% CI) | pooled p95 A / A2 / B |
+|---|---|---|---|---|---|---|---|
+| codeLensResolve10 | 27.88 ms | 28.97 ms | 30.83 ms | +1.09 ms (+3.9%) [-1.24, +3.08] no | +1.86 ms (+6.4%) [-2.43, +5.66] no | +2.95 ms (+10.6%) [-1.46, +6.40] no | 99.05 / 87.15 / 102.66 |
+| codeLens | 6.09 ms | 6.18 ms | 6.10 ms | +0.10 ms (+1.6%) [-0.12, +0.78] no | -0.09 ms (-1.4%) [-0.76, +0.26] no | +0.01 ms (+0.1%) [-0.29, +0.34] no | 8.50 / 9.33 / 8.60 |
+| inlayHint | 12.36 ms | 11.99 ms | 11.97 ms | -0.37 ms (-3.0%) [-0.91, +0.26] no | -0.02 ms (-0.2%) [-0.72, +0.49] no | -0.39 ms (-3.2%) [-0.92, -0.15] **detectable** | 18.64 / 18.00 / 18.22 |
+| hover | 6.74 ms | 6.36 ms | 6.90 ms | -0.37 ms (-5.6%) [-0.67, +0.12] no | +0.54 ms (+8.5%) [-0.37, +0.89] no | +0.17 ms (+2.5%) [-0.56, +0.43] no | 10.18 / 10.02 / 10.24 |
+| semanticTokens | 3.04 ms | 3.02 ms | 2.95 ms | -0.02 ms (-0.5%) [-0.29, +0.18] no | -0.07 ms (-2.3%) [-0.25, +0.17] no | -0.08 ms (-2.8%) [-0.32, +0.11] no | 20.12 / 19.91 / 20.41 |
+| completion | 1.97 ms | 1.97 ms | 2.00 ms | -0.00 ms (-0.1%) [-0.07, +0.05] no | +0.02 ms (+1.2%) [-0.12, +0.14] no | +0.02 ms (+1.1%) [-0.13, +0.14] no | 3.14 / 3.27 / 3.19 |
+| edit_to_publish | 49.36 ms | 48.38 ms | 49.49 ms | -0.98 ms (-2.0%) [-8.02, +2.39] no | +1.11 ms (+2.3%) [-1.39, +8.02] no | +0.13 ms (+0.3%) [-1.62, +3.73] no | 74.19 / 70.06 / 80.63 |
+
+**Resolve per-process medians (ms), in process order 0 to 9:**
+- A: 31.2, 27.5, 27.5, 26.4, 28.3, 27.4, 27.4, 29.2, 30.7, 29.5
+- A2: 30.1, 28.5, 34.9, 27.4, 29.3, 27.7, 30.7, 28.7, 25.5, 31.3
+- B: 33.9, 33.9, 35.9, 27.5, 27.1, 28.5, 33.8, 28.0, 27.1, 33.2
+
+**Modes.** The two modes of the first section (about 31 ms and about 37 ms, split at 34 ms) did not stay at those values: this run's
+processes sit at about 25 to 31 ms or at about 33 to 36 ms. The threshold used here is **32.5 ms**, the gap between 31.3 ms (highest low value)
+and 33.2 ms (lowest high value); it was chosen after seeing the data. Slow mode (at or above 32.5 ms): **A 0 of 10, A2 1 of 10, B 5 of 10.**
+(At the old 34 ms split the counts would be 0, 1 and 1, with two B processes at 33.9 ms.) Fisher exact, two-sided: A against B p = 0.033, A2 against B p = 0.14, A against A2 p = 1.0.
+Those counts are a post-hoc description, not a test chosen in advance.
+
+**Conclusion, by the stated rule: neither is clear.**
+- A2 - A for resolve is +1.09 ms (+3.9%), 95% CI [-1.24, +3.08] ms: not detectable.
+- B - A2 is +1.86 ms (+6.4%), CI [-2.43, +5.66] ms: not detectable.
+- B - A is +2.95 ms (+10.6%), CI [-1.46, +6.40] ms: not detectable, and smaller than the +6.1 ms (+19.7%) of the first section.
+- So this run does not show that the runtime bump causes the step (A2 is not detectably above A, and 9 of 10 A2 processes are in the fast mode), and it
+  does not show that the branch's own code does (B - A2 is not detectable). The point estimates and the slow-mode counts lean toward the branch's own
+  code (A2 with 0.2.4 behaves like A; B differs from A2), but 10 processes per side cannot support that, and the first section's effect
+  was not reproduced at its size. The cause remains not established.
+- The only detectable row elsewhere is B - A for `inlayHint`: -0.39 ms (-3.2%), CI [-0.92, -0.15]: B faster by a fraction of a millisecond,
+  with A2 - A and B - A2 not detectable.
+- No bisecting or further investigation was done.
