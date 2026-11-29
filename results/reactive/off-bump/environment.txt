@@ -1,4 +1,4 @@
-server under test   ranvier from C:\Users\shaya\AppData\Local\Temp\claude\40bc55e66d9e259b\d6c9c5ab-3fc7-4ad5-9669-5a5607e90997\scratchpad\cg-bump\src\Ranvier.AutoComplete\bin\Release\net10.0\ranvierautocomplete.exe
+server under test   ranvier from <scratchpad>\cg-bump\src\Ranvier.AutoComplete\bin\Release\net10.0\ranvierautocomplete.exe
 R (server commit)   229310d  (uncommitted files: 0)
 harness             C:\wk\ranvier-release\ranvier-fsharp\.claude\worktrees\feat+ranvier-reactive-graph\src\Rfs.Checkpoint\bin\Release\net10.0\rfs-harness.exe at 96a238f
 F (fickle-fsharp)   8874711312

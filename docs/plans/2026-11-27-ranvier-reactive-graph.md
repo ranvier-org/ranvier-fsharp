@@ -92,8 +92,8 @@ These inputs are implied by the spec but no main-path test covers them. Each has
 **Files:** none in the product. This task creates the fork worktree and the feature worktree.
 
 - [ ] **Step 1: Build the FCS fork where `FickleFcsDir` expects it**
-  1. Run `git -C C:\Users\shaya\RiderProjects\fickle-fsharp fetch origin fickle_decl`.
-  2. Run `git -C C:\Users\shaya\RiderProjects\fickle-fsharp worktree add --detach C:\wk\ranvier-release\fickle-fsharp origin/fickle_decl`.
+  1. Run `git -C <fickle-fsharp checkout> fetch origin fickle_decl`.
+  2. Run `git -C <fickle-fsharp checkout> worktree add --detach C:\wk\ranvier-release\fickle-fsharp origin/fickle_decl`.
   3. Run `pwsh -NoProfile -File C:\wk\ranvier-release\ranvier-fsharp\build\fork.ps1 -ForkDir C:\wk\ranvier-release\fickle-fsharp`.
 
   Expected: six `OK:` lines, the first ending `FSharp.Compiler.Service.dll`. CI builds the same ref (`.github/workflows/ci.yml:36-37`).

@@ -1,6 +1,6 @@
 # rvprobe on a scratchpad copy of AstroShowcase (measured here, 2026-11-28). The probe source stays in the scratchpad (t11\rvprobe\Program.fs).
 
-project C:\Users\shaya\AppData\Local\Temp\claude\40bc55e66d9e259b\d6c9c5ab-3fc7-4ad5-9669-5a5607e90997\scratchpad\astro\AstroShowcase.fsproj: 20 implementation files; machine 24 logical processors; .NET 10.0.15
+project <scratchpad>\astro\AstroShowcase.fsproj: 20 implementation files; machine 24 logical processors; .NET 10.0.15
 
 == 1. setup reads of an open file (promoted, checked by declaration), each in its own ReadFile, in ms
 file             lines pass whole  units walked  CR first  CR again     plan  plan+CR     uses   #uses  walk p50  walk p95  walk max walked p50/p95

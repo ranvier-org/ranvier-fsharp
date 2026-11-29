@@ -73,7 +73,7 @@ What differs from `final-run.ps1`, and why:
 
 - One `rfs-harness` (the branch's Release build) drives every point, so only the server differs. The harness's only
   change since e08da77 is the `codeLens.refreshSupport` capability.
-- The corpus is passed in (`C:\Users\shaya\RiderProjects\ranvier-fsharp-corpus`), and results go to
+- The corpus is passed in (`<ranvier-fsharp-corpus checkout>`), and results go to
   `results/reactive/<point>/`: from this worktree final-run.ps1 would find no corpus, and it would skip every run, as
   `results/server-final/` already holds results.
 - The builds ran before the first timing, with `-p:FickleFcsDir`: e08da77 and the bump in detached scratchpad worktrees
