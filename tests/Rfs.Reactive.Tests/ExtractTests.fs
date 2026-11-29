@@ -460,4 +460,34 @@ let tests =
                   Extract.units impl spans |> Array.filter (fun (_, leaves) -> List.exists isSetTo leaves)
 
               Expect.equal holding.Length 1 "setTo is in exactly one unit"
-              Expect.equal (total (Extract.units impl spans)) (total (Extract.units impl l.Spans)) "no leaf is lost" ]
+              Expect.equal (total (Extract.units impl spans)) (total (Extract.units impl l.Spans)) "no leaf is lost"
+
+          testCase "rebase moves a local name and a definition's span"
+          <| fun () ->
+              let at (n: int) : Site =
+                  { File = "Synthetic.fs"
+                    Line = n
+                    Column = 0
+                    EndLine = n
+                    EndColumn = 1 }
+
+              // let private f () = (a body on lines first + 1 to first + 4), at first.
+              let f (first: int) : Definition =
+                  { Key = Global "M:Synthetic.f"
+                    Name = "f"
+                    Params = 1
+                    Public = false
+                    Internal = false
+                    Site = at first
+                    Span = { at (first + 1) with EndLine = first + 4 } }
+
+              let fragment =
+                  { File = "Synthetic.fs"
+                    StartLine = 1
+                    Events = [ Named(at 3, "open'") ]
+                    Defines = [ f 2 ]
+                    Opaque = false }
+
+              let moved = Fragment.rebase 4 fragment
+              Expect.equal moved.Events [ Named(at 6, "open'") ] "the local name's site moved by 3"
+              Expect.equal moved.Defines [ f 5 ] "the definition's site and span moved by 3" ]

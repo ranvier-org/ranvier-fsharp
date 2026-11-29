@@ -186,3 +186,7 @@ let internal runAll (record: unit -> unit) =
     record ()
     createRoot (fun _ -> leakObj ignore)
     record ()
+
+let private localOnly () =
+    let open' = createSignal false // @rlocal
+    createEffect (fun () -> ignore open'.Value) |> ignore // @rlocalRead

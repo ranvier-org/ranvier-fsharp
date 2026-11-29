@@ -54,7 +54,8 @@ let private doubleRunGraph () : ReactiveGraph =
           UnknownReaders = false
           ReadsUnknown = false
           CustomComparer = false
-          CreatedAtInit = false }
+          CreatedAtInit = false
+          Label = $"{kind}" }
 
     let a, b, binding = at 1, at 2, at 3
 
@@ -75,7 +76,8 @@ let private doubleRunGraph () : ReactiveGraph =
           MayRepeat = false
           MayRunUnseen = false
           ReadBefore = []
-          Posted = false }
+          Posted = false
+          In = None }
 
     { Nodes =
         readOnlyDict [ a, node Signal false; b, node Signal false; binding, node Binding true ]

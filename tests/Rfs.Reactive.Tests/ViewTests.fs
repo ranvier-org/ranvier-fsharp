@@ -230,4 +230,22 @@ let tests =
                   (Fragment.rebase 3 fragment).Events
                   [ Write(Bound(InstanceOf "T"), at 4, Must, AlwaysDiffers, at 4, [ Handler(at 5); ModuleInit ])
                     Exposes(Local(at 6), PropsOf "P") ]
-                  "every site moved by 2" ]
+                  "every site moved by 2"
+
+          testCase "a node is labelled by the field it is stored into"
+          <| fun () ->
+              let count = infoOf (nodeAt "vcount")
+              Expect.equal count.Label "Count" "setup stores it into State.Count"
+              Expect.equal count.Name "signal at line 29" "Name keeps its kind and line"
+
+          testCase "a module value's node is labelled by the value"
+          <| fun () -> Expect.equal (infoOf (nodeAt "mirror")).Label "mirror" "let private mirror = createSignal 0"
+
+          testCase "a write is in the function that holds it"
+          <| fun () ->
+              Expect.equal (writeAt "vbump").In (Some "bump") "s.Count.Value <- s.Count.Value + 1 is in bump"
+              Expect.equal (writeAt "startWrite").In (Some "setup") "props.Start.Value <- 2 is in setup"
+
+          testCase "a write in a template value's handler is in the value"
+          <| fun () ->
+              Expect.equal (writeAt "hiddenWrite").In (Some "hiddenBar") "the click handler is part of hiddenBar's value" ]

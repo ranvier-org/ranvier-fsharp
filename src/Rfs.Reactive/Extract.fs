@@ -563,6 +563,19 @@ let private locationOf (file: string) (v: FSharpMemberOrFunctionOrValue) (fallba
         | Some r when sameFile file r -> r
         | _ -> fallback
 
+/// The source an expression spans in this file: its range joined with every subexpression's. FCS gives a let the range
+/// of its binding, not of the body after it.
+let private extentOf (file: string) (e: FSharpExpr) : range =
+    let rec go (acc: range) (x: FSharpExpr) =
+        let acc =
+            match attempt None (fun () -> Some x.Range) with
+            | Some r when sameFile file r -> Range.unionRanges acc r
+            | _ -> acc
+
+        attempt [] (fun () -> x.ImmediateSubExpressions) |> List.fold go acc
+
+    go e.Range e
+
 /// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue or InitAction) whose
 /// range starts inside it, in source order. A leaf no span covers joins the unit of the nearest span starting before
 /// it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
@@ -1416,17 +1429,32 @@ type private Walker(model: ApiModel, file: string) =
             for r in List.distinct refs do
                 emit (Bind(k, r))
 
+        // A create bound here is named by the local, for NodeInfo.Label. A name the compiler made (matchValue,
+        // patternInput) is no let of the source.
+        let name (refs: NodeRef list) =
+            if not (attempt true (fun () -> v.IsCompilerGenerated)) then
+                let n = attempt "" (fun () -> v.DisplayName)
+
+                if n <> "" then
+                    for r in List.distinct refs do
+                        match r with
+                        | Node s -> emit (Named(s, n))
+                        | _ -> ()
+
         let local =
             match flow with
             | _ when attempt true (fun () -> v.IsMutable) ->
                 let k = key ()
-                bindAll k (w.RefsOf(ctx, flow))
+                let refs = w.RefsOf(ctx, flow)
+                bindAll k refs
+                name refs
                 chosen[k] <- runOf ctx
                 LMutable k
             | Refs [] -> LFlow(flow, taint)
             | Refs rs ->
                 let k = key ()
                 bindAll k rs
+                name rs
 
                 if isChosen ctx rs then
                     chosen[k] <- runOf ctx
@@ -3148,11 +3176,16 @@ type private Walker(model: ApiModel, file: string) =
         let outside = isPublic v || isDispatched v
 
         { Key = key
-          Name = attempt "" (fun () -> v.DisplayName)
+          Name =
+            attempt "" (fun () ->
+                match v.DeclaringEntity with
+                | Some owner when v.IsConstructor -> owner.DisplayName
+                | _ -> v.DisplayName)
           Params = ps.Length
           Public = outside
           Internal = not outside && isAssemblyWide v
-          Site = site (locationOf file v body.Range) }
+          Site = site (locationOf file v body.Range)
+          Span = site (extentOf file body) }
 
     member w.Init(action: FSharpExpr) : unit =
         let ctx =
