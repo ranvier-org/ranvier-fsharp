@@ -815,4 +815,45 @@ type DerivedCtor(seed: int) =
               worker.Start()
               worker.Join()
               Expect.isNone failure "AstIndex.build must not overflow or fail on a 256KB stack"
-              Expect.equal callableCount 2 "Records both top-level binding and nested function inside deep pipeline" ]
+              Expect.equal callableCount 2 "Records both top-level binding and nested function inside deep pipeline"
+
+          testTask "the whole-check hook sees the results the uses were built from" {
+              let! (s: Session) = startWith FileMode.FileLevel
+              use _ = (s :> IAsyncDisposable)
+              let seen = System.Collections.Concurrent.ConcurrentQueue<struct (string * int64 * obj * bool)>()
+
+              s.Graph.OnWholeCheck(
+                  Some(fun path version result (cr: FSharpCheckFileResults) ->
+                      seen.Enqueue(struct (path, version, box result, cr.ImplementationFile.IsSome)))
+              )
+
+              let! (_: FileUses) = readUsesOf s.Graph a
+              let ours = seen |> Seq.filter (fun (struct (p, _, _, _)) -> String.Equals(p, a, StringComparison.OrdinalIgnoreCase)) |> Seq.toArray
+              Expect.equal ours.Length 1 "one whole-checked result's uses were built for the file"
+              let struct (_, version, result, hadImplementation) = ours[0]
+              Expect.isTrue hadImplementation "the hook gets the check results the uses were built from"
+              let! struct (identity: obj, viewed: int64) = s.Graph.ReadFile(a, (fun (view: FileView) -> struct (view.Identity, view.Version)), CancellationToken.None)
+              Expect.isTrue (obj.ReferenceEquals(result, identity)) "the hook names the result: the identity a read of the file gives"
+              Expect.equal version viewed "and its text version"
+              s.Graph.OnWholeCheck None
+          }
+
+          testTask "a throwing whole-check hook does not fail the uses it observed" {
+              let! (s: Session) = startWith FileMode.FileLevel
+              use _ = (s :> IAsyncDisposable)
+              let calls = ref 0
+
+              s.Graph.OnWholeCheck(
+                  Some(fun path _ _ _ ->
+                      if String.Equals(path, a, StringComparison.OrdinalIgnoreCase) then
+                          Interlocked.Increment &calls.contents |> ignore
+                          failwith "the observer failed")
+              )
+
+              let before = s.Graph.FaultCount
+              let! (uses: FileUses) = readUsesOf s.Graph a
+              Expect.isNotNull (box uses) "the uses are returned"
+              Expect.equal calls.Value 1 "the hook ran"
+              Expect.equal (s.Graph.FaultCount - before) 0 "the hook's failure is no fault of the project, whose reads it would end"
+              s.Graph.OnWholeCheck None
+          } ]

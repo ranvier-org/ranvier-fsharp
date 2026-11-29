@@ -48,6 +48,10 @@ type Documents(host: GraphHost) =
     /// Graph thread, tracked: the document at `path`, as the collection holds it in this turn
     member _.TryFindNow(path: string) : OpenDocument option = rows.Rows.TryGet(keyOf path)
 
+    /// Graph thread, tracked: the paths of the open documents. Only an open or a close changes it, not an edit.
+    member _.OpenPathsNow() : string list =
+        [ for k in rows.Rows.Keys -> (untrack (fun () -> rows.Rows.Get k)).Path ]
+
     /// Graph thread, untracked: the open document's LSP version as the collection holds it in this turn
     member _.TryVersionNow(path: string) : int option =
         untrack (fun () -> rows.Rows.TryGet(keyOf path)) |> Option.map _.LspVersion

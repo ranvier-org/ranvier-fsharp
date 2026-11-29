@@ -19,6 +19,7 @@
     <Compile Include="Outbox.fs" />
     <Compile Include="Publisher.fs" />
     <Compile Include="Progress.fs" />
+    <Compile Include="Reactive.fs" />
     <Compile Include="Features/Hover.fs" />
     <Compile Include="Features/LastState.fs" />
     <Compile Include="Features/Completion.fs" />
@@ -39,6 +40,7 @@
     <Compile Include="Features/Rename.fs" />
     <Compile Include="Features/InlayHints.fs" />
     <Compile Include="Features/CodeLens.fs" />
+    <Compile Include="Features/RanvierHints.fs" />
     <Compile Include="Features/InlineValue.fs" />
     <Compile Include="Features/ColorSpaces.fs" />
     <Compile Include="Features/Colors.fs" />
@@ -68,6 +70,14 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Rfs.Checker\Rfs.Checker.fsproj" PrivateAssets="none" />
+    <!-- No package of its own, so the nuspec names no unpublished dependency: its assembly goes in this package's lib
+         folder (below), and every project that loads Rfs.Server references it too. -->
+    <ProjectReference Include="..\Rfs.Reactive\Rfs.Reactive.fsproj" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Rfs.Reactive.dll and its documentation file, as the project reference copies them beside Rfs.Server.dll -->
+    <None Include="$(OutDir)Rfs.Reactive.dll" Pack="true" PackagePath="lib/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutDir)Rfs.Reactive.xml" Pack="true" PackagePath="lib/$(TargetFramework)" Visible="false" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Ranvier.FSharp.Server.targets" Pack="true" PackagePath="build/$(PackageId).targets" Visible="false" />

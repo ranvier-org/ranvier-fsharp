@@ -1,0 +1,23 @@
+# surface Ranvier.View: entities under Ranvier.View.Dsl. and Ranvier.View.Sugar.
+# surface Ranvier.View.Dom: none
+# surface Ranvier.Css: the whole assembly
+# surface Ranvier.Css.View: the whole assembly
+# surface Ranvier.View.WebCore.Hmr: the entity Ranvier.View.WebCore.Hmr.Dev
+Ranvier.Css.DeclarationBuilder.Delay 0 Now
+Ranvier.Css.DeclarationBuilder.For 1 AtBuild
+Ranvier.Css.Style.bind 1 Binding false
+Ranvier.Css.Style.contramap 0 Binding false
+Ranvier.Css.Style.dynamic 1 Binding false
+Ranvier.Css.Style.dynamicImportant 1 Binding false
+Ranvier.Css.Style.dynamicImportantWithKeywords 2 Binding false
+Ranvier.Css.Style.dynamicWithKeywords 2 Binding false
+Ranvier.Css.Style.whenActive 0 Binding false
+Ranvier.Css.StyledBuilder.Delay 0 Now
+Ranvier.Css.StyledBuilder.For 1 AtBuild
+Ranvier.Css.StylesheetBuilder.Delay 0 Now
+Ranvier.Css.StylesheetBuilder.For 1 AtBuild
+Ranvier.Css.UtilityAuthoring.whenActive 0 Binding false
+Ranvier.Css.UtilityBuilderBase.Delay(fun) 0 Now
+Ranvier.Css.UtilityBuilderBase.Delay(fun) 0 Now
+Ranvier.Css.UtilityBuilderBase.For(System.Collections.Generic.IEnumerable`1) 1 AtBuild
+Ranvier.Css.UtilityBuilderBase.For(System.Collections.Generic.IEnumerable`1) 1 AtBuild

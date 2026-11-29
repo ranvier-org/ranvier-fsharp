@@ -1,0 +1,21 @@
+{
+  "server": "ranvier-reactive",
+  "scenario": "mid-openmany",
+  "commit": "4c33a2a7223ea1a885c6bf91e92c7c967c524597",
+  "startedAt": "2026-11-27T20:30:58.3921395Z",
+  "coldMs": 5165.399600000001,
+  "steps": [
+    {
+      "index": 0,
+      "step": "openMany 20",
+      "latencyMs": 456.4113,
+      "publishes": 20,
+      "declsChecked": 6,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 438.99609375,
+  "allocatedMb": 2526.292579650879,
+  "gen2": 7
+}

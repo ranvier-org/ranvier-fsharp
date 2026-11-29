@@ -1,0 +1,21 @@
+{
+  "server": "ranvier",
+  "scenario": "small-cold",
+  "commit": "76afc00027b10933606e733ff6258275c53224b3",
+  "startedAt": "2026-11-27T20:11:03.7077018Z",
+  "coldMs": 5959.3046,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FSharp.Data.Adaptive/Core/Transaction.fs",
+      "latencyMs": 114.7619,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 246.87890625,
+  "allocatedMb": 1980.6924591064453,
+  "gen2": 3
+}

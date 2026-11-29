@@ -147,6 +147,7 @@ type FSharpConfig =
       SimplifyNameAnalyzer: bool
       UnnecessaryParenthesesAnalyzer: bool
       WorkspaceDiagnostics: bool
+      RanvierAnalysis: bool
       LineLens: LineLensConfig
       CodeLenses: CodeLensConfig
       InlayHints: InlayHintsConfig
@@ -175,6 +176,7 @@ type FSharpConfig =
           SimplifyNameAnalyzer = false
           UnnecessaryParenthesesAnalyzer = true
           WorkspaceDiagnostics = false
+          RanvierAnalysis = false
           LineLens = { Enabled = "never"; Prefix = "" }
           CodeLenses =
             { SignatureEnabled = true
@@ -346,6 +348,9 @@ type FSharpConfig =
           WorkspaceDiagnostics =
             JsonConfigHelpers.tryBool obj "WorkspaceDiagnostics"
             |> Option.defaultValue current.WorkspaceDiagnostics
+          RanvierAnalysis =
+            JsonConfigHelpers.tryBool obj "RanvierAnalysis"
+            |> Option.defaultValue current.RanvierAnalysis
           LineLens = openLineLens
           CodeLenses = openCodeLenses
           InlayHints = openInlayHints

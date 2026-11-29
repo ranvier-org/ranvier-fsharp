@@ -1766,6 +1766,16 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
         + (ProjectNodes.closure references (fun (g: ProjectGraph) -> g.References)
            |> List.sumBy (fun (r: ProjectGraph) -> r.FaultsNow()))
 
+    /// Graph thread, tracked: the FileView.Identity of the file's last published result (LatestText's Published), ValueNone
+    /// before the first and for a signature file.
+    member internal _.PublishedIdentityNow(file: string) : obj voption =
+        let i = indexOf file
+
+        if isSignatureFile files[i] then
+            ValueNone
+        else
+            (files[i] :?> IReadableFile).LastPublished() |> ValueOption.map _.Identity
+
     /// Graph thread, tracked: whether a restart failed, which leaves the project with no nodes until it is loaded again
     member _.RestartFailedNow() : bool =
         not (isNull (box restartFailed)) && restartFailed.Value
@@ -1786,6 +1796,12 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
     /// it as finish.lock before it waits for the lock, and as finish.run just before FinishFile; parse and dependencies
     /// as parse.checked and dependencies.checked once past their check. For tests.
     member internal _.OnFlight(hook: string -> string -> CancellationToken -> unit) : unit = project.FlightHook <- hook
+
+    /// Runs `hook`, when given, on the uses flight's thread for each whole-checked result of a file, once its uses are built,
+    /// with the file's path, its text version, the result (FileView.Result, and FileView.Identity, of a read of it) and the
+    /// check results the uses were built from. None clears it.
+    member internal _.OnWholeCheck(hook: (string -> int64 -> FileResult -> FSharpCheckFileResults -> unit) option) : unit =
+        project.WholeCheckHook <- hook
 
     /// Runs on the graph thread after each file a read in one turn reads (ReadInOneTurn), between that file and the next.
     member internal _.OnTurnFile(hook: TurnFile -> unit) : unit = turnFileHook <- hook

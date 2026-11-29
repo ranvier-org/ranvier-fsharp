@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Model.fs" />
+    <Compile Include="ApiModel.fs" />
+    <Compile Include="ViewModel.fs" />
+    <Compile Include="Extract.fs" />
+    <Compile Include="Join.fs" />
+    <Compile Include="Queries.fs" />
+    <Compile Include="Hazards.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rfs.Reactive.Tests" />
+    <InternalsVisibleTo Include="Rfs.Server" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Shipped inside Ranvier.FSharp.Server's lib folder: built against that package's minimum FSharp.Core (Directory.Build.targets) -->
+    <PackageReference Update="FSharp.Core" VersionOverride="10.0.100" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="FSharp.Compiler.Service">
+      <HintPath>$(FickleFcsDir)FSharp.Compiler.Service.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

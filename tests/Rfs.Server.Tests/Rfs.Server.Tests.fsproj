@@ -37,6 +37,7 @@
     <Compile Include="WorkspaceDiagnosticsTests.fs" />
     <Compile Include="ColorsTests.fs" />
     <Compile Include="ColorSpacesTests.fs" />
+    <Compile Include="ReactiveServiceTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
@@ -52,6 +53,7 @@
     <ProjectReference Include="..\..\src\Rfs.Lsp\Rfs.Lsp.fsproj" />
     <ProjectReference Include="..\..\src\Rfs.Harness\Rfs.Harness.fsproj" />
     <ProjectReference Include="..\..\src\Rfs.Server\Rfs.Server.fsproj" />
+    <ProjectReference Include="..\..\src\Rfs.Reactive\Rfs.Reactive.fsproj" />
     <ProjectReference Include="..\..\src\Ranvier.AutoComplete\Ranvier.AutoComplete.fsproj" />
   </ItemGroup>
 </Project>

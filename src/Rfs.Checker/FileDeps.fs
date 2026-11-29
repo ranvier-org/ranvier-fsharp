@@ -147,6 +147,7 @@ type internal ProjectShared(ctx: ProjectContext) =
     let mutable beginFileHook: string -> unit = ignore
     let mutable setupHook: string -> unit = ignore
     let mutable flightHook: string -> string -> CancellationToken -> unit = fun _ _ _ -> ()
+    let mutable wholeCheckHook: (string -> int64 -> FileResult -> FSharpCheckFileResults -> unit) option = None
     let skippedFlights = System.Collections.Concurrent.ConcurrentDictionary<string, int64>()
     let finishPhaseTicks = Dictionary<string, int64>()
     let phaseAllocated = Dictionary<string, int64>()
@@ -227,6 +228,12 @@ type internal ProjectShared(ctx: ProjectContext) =
     member _.FlightHook
         with get () = Volatile.Read &flightHook
         and set (hook: string -> string -> CancellationToken -> unit) = Volatile.Write(&flightHook, hook)
+
+    /// Runs on the uses flight's thread, with the file's path, its text version, the whole-checked result and the check
+    /// results its uses were built from, for each whole-checked result. None, the default, is one null check on that path.
+    member _.WholeCheckHook
+        with get () = Volatile.Read &wholeCheckHook
+        and set (hook: (string -> int64 -> FileResult -> FSharpCheckFileResults -> unit) option) = Volatile.Write(&wholeCheckHook, hook)
 
     /// Ends a flight that was superseded or disposed: Ranvier drops what such a flight settles with, so this is no fault.
     member _.ThrowIfSuperseded(kind: string, ct: CancellationToken) =

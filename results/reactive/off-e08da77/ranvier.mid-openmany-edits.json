@@ -1,0 +1,246 @@
+{
+  "server": "ranvier",
+  "scenario": "mid-openmany-edits",
+  "commit": "4c33a2a7223ea1a885c6bf91e92c7c967c524597",
+  "startedAt": "2026-11-27T19:43:41.4975688Z",
+  "coldMs": 14121.5049,
+  "steps": [
+    {
+      "index": 0,
+      "step": "openMany 150",
+      "latencyMs": 3475.9342,
+      "publishes": 150,
+      "declsChecked": 368,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 1,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #1 fwd",
+      "latencyMs": 219.2115,
+      "publishes": 1,
+      "declsChecked": 398,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 2,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #2 inv",
+      "latencyMs": 135.4627,
+      "publishes": 1,
+      "declsChecked": 1255,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 3,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #3 fwd",
+      "latencyMs": 118.9965,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 4,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #4 inv",
+      "latencyMs": 111.6931,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 5,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #5 fwd",
+      "latencyMs": 105.4925,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 6,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #6 inv",
+      "latencyMs": 100.9199,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 7,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #7 fwd",
+      "latencyMs": 94.7671,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 8,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #8 inv",
+      "latencyMs": 102.648,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 9,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #9 fwd",
+      "latencyMs": 94.0038,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 10,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #10 inv",
+      "latencyMs": 109.3723,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 11,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #11 fwd",
+      "latencyMs": 98.3231,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 12,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #12 inv",
+      "latencyMs": 489.4056,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 13,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #13 fwd",
+      "latencyMs": 103.0896,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 14,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #14 inv",
+      "latencyMs": 99.9962,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 15,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #15 fwd",
+      "latencyMs": 97.162,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 16,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #16 inv",
+      "latencyMs": 100.7529,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 17,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #17 fwd",
+      "latencyMs": 91.4161,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 18,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #18 inv",
+      "latencyMs": 115.5556,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 19,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #19 fwd",
+      "latencyMs": 92.5503,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 20,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddExplicitTypeAnnotation.fs 21:17-21:18 #20 inv",
+      "latencyMs": 93.9336,
+      "publishes": 1,
+      "declsChecked": 1,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 21,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddBindingToSignatureFile.fs 13:43-13:43 #1 fwd",
+      "latencyMs": 106.7223,
+      "publishes": 1,
+      "declsChecked": 2,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 22,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddBindingToSignatureFile.fs 13:43-13:43 #2 inv",
+      "latencyMs": 98.1173,
+      "publishes": 1,
+      "declsChecked": 2,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 23,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddBindingToSignatureFile.fs 13:43-13:43 #3 fwd",
+      "latencyMs": 110.4623,
+      "publishes": 1,
+      "declsChecked": 2,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 24,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddBindingToSignatureFile.fs 13:43-13:43 #4 inv",
+      "latencyMs": 97.6828,
+      "publishes": 1,
+      "declsChecked": 2,
+      "oracleDiff": [],
+      "error": null
+    },
+    {
+      "index": 25,
+      "step": "edit src/FsAutoComplete/CodeFixes/AddBindingToSignatureFile.fs 13:43-13:43 #5 fwd",
+      "latencyMs": 477.8096,
+      "publishes": 1,
+      "declsChecked": 2,
+      "oracleDiff": [],
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 1010.65234375,
+  "allocatedMb": 13926.446090698242,
+  "gen2": 11
+}

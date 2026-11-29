@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Reactive/Basics.fs" Link="Basics.fs" />
+    <Compile Include="../Reactive/Calls.fs" Link="Calls.fs" />
+    <Compile Include="../Reactive/Ces.fs" Link="Ces.fs" />
+    <Compile Include="../Reactive/Records.fs" Link="Records.fs" />
+    <Compile Include="Run.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Ranvier.Traced" Version="0.2.5" />
+  </ItemGroup>
+</Project>

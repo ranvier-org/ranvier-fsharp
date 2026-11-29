@@ -10,6 +10,7 @@ open FSharp.Compiler.Text
 open Ionide.LanguageServerProtocol.Types
 open Newtonsoft.Json.Linq
 open Rfs.Checker
+open Rfs.Reactive
 
 type private LspPos = Ionide.LanguageServerProtocol.Types.Position
 type private LspRange = Ionide.LanguageServerProtocol.Types.Range
@@ -110,22 +111,67 @@ let private formatSymbolSignature (displayContext: FSharpDisplayContext) (symbol
     with _ ->
         None
 
-/// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`.
-let lenses
+let private siteRange (s: Site) : LspRange =
+    { Start =
+        { Line = uint32 (max 0 (s.Line - 1))
+          Character = uint32 (max 0 s.Column) }
+      End =
+        { Line = uint32 (max 0 (s.EndLine - 1))
+          Character = uint32 (max 0 s.EndColumn) } }
+
+/// The Ranvier lenses of `path` from the project's last graph: site, data kind and title. None while the project has no
+/// graph.
+let private ranvierTitled (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
+    match reactive.GraphOf graph with
+    | ValueSome g ->
+        [ for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
+    | ValueNone -> []
+
+/// The (0-based line, title) of each Ranvier lens `path` has now: what a client shows, to tell whether it must ask again
+let internal ranvierTitles (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (int * string) list =
+    [ for site, _, title in ranvierTitled reactive graph path -> site.Line - 1, title ]
+
+/// The Ranvier lenses of `path`, unresolved. A method of its own, which `lenses` only calls while the analysis runs: the
+/// state machine of `lenses` names no Rfs.Reactive type, so with the option off the JIT loads no Rfs.Reactive.dll.
+[<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+let private ranvierLenses (reactive: ReactiveService) (graph: ProjectGraph) (path: string) (uri: string) : CodeLens[] =
+    [| for site, kind, _ in ranvierTitled reactive graph path ->
+           { Range = siteRange site
+             Command = None
+             Data = Some(makeData uri kind (site.Line - 1) site.Column) } |]
+
+/// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`, and the Ranvier lenses
+/// while the analysis runs.
+let internal lenses
     (config: FSharpConfig)
+    (reactive: ReactiveService option)
     (graph: ProjectGraph)
     (path: string)
     (ct: CancellationToken)
     : Task<CodeLens[] option> =
-    if
-        String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase)
-        || (not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled)
-    then
+    if String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase) then
+        match reactive with
+        | None -> Task.FromResult(Some [||])
+        | Some service -> Task.FromResult(Some(ranvierLenses service graph path (Paths.toUri path)))
+    elif not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled && reactive.IsNone then
         Task.FromResult(Some [||])
     else
         task {
             let! textView = graph.LatestParse(path, ct)
             let uri = Paths.toUri path
+
+            // The Ranvier lenses come first: a declaration on a line that holds one gets no signature or references lens.
+            // Only LSP types and ints are held here, so no Rfs.Reactive type enters this state machine.
+            let ranvier =
+                match reactive with
+                | None -> [||]
+                | Some service -> ranvierLenses service graph path uri
+
+            let ranvierLines = System.Collections.Generic.HashSet<int>()
+
+            for l in ranvier do
+                ranvierLines.Add(int l.Range.Start.Line) |> ignore
+
             let lines = textView.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
 
             let findDeclColumn (decl: NavigationItem) (line0: int) (baseCol: int) : int =
@@ -146,6 +192,7 @@ let lenses
                     let emitFor (decl: NavigationItem) =
                         if
                             shouldEmitCodeLens decl
+                            && not (ranvierLines.Contains(decl.Range.StartLine - 1))
                             && seenStarts.Add(decl.Range.StartLine, decl.Range.StartColumn)
                         then
                             let lspRange = toLspRange decl.Range
@@ -172,7 +219,7 @@ let lenses
 
                     out.ToArray())
 
-            return Some items
+            return Some(if ranvier.Length = 0 then items else Array.append items ranvier)
         }
 
 let private setterSuffix = "|setter"
@@ -437,9 +484,62 @@ let private locationJson (r: range) : JToken =
     loc["range"] <- rng
     loc :> JToken
 
-let resolve
+let private siteJson (s: Site) : JToken =
+    let loc = JObject()
+    loc["uri"] <- JValue(Paths.toUri s.File)
+    let rng = JObject()
+    let st = JObject()
+    st["line"] <- JValue(max 0 (s.Line - 1))
+    st["character"] <- JValue(max 0 s.Column)
+    let en = JObject()
+    en["line"] <- JValue(max 0 (s.EndLine - 1))
+    en["character"] <- JValue(max 0 s.EndColumn)
+    rng["start"] <- st
+    rng["end"] <- en
+    loc["range"] <- rng
+    loc :> JToken
+
+/// As the references lens does: with sites, the command shows them; with none, the title stands alone and has no command
+let internal ranvierCommand (uri: string) (line: int) (char: int) (title: string) (sites: Site list) : Command =
+    if sites.IsEmpty then
+        { Title = title; Command = ""; Arguments = None }
+    else
+        let posJson = JObject(JProperty("line", line), JProperty("character", char)) :> JToken
+        let locsJson = JArray(sites |> List.map siteJson) :> JToken
+
+        { Title = title
+          Command = "fsharp.showReferences"
+          Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
+
+/// The command of the Ranvier wake lens at (line, char), from the project's last graph: an empty one when the
+/// analysis is off, the project has no graph, or the graph has no such lens. A method of its own, so the state machine
+/// of `resolve` names no Rfs.Reactive type.
+[<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+let private ranvierResolved
+    (reactive: ReactiveService option)
+    (graph: ProjectGraph)
+    (path: string)
+    (uri: string)
+    (line: int)
+    (char: int)
+    : Command =
+    let none = { Title = ""; Command = ""; Arguments = None }
+    let at (site: Site) = site.Line = line + 1 && site.Column = char
+
+    match reactive with
+    | None -> none
+    | Some service ->
+        match service.GraphOf graph with
+        | ValueSome g ->
+            match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
+            | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
+            | None -> none
+        | ValueNone -> none
+
+let internal resolve
     (scope: References.Scope)
     (ownersOf: string -> ProjectGraph list)
+    (reactive: ReactiveService option)
     (lens: CodeLens)
     (ct: CancellationToken)
     : Task<CodeLens> =
@@ -482,6 +582,10 @@ let resolve
                               Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
 
                     return { lens with Command = Some cmd }
+                elif kind = "ranvierWake" then
+                    return
+                        { lens with
+                            Command = Some(ranvierResolved reactive graph path uri line char) }
                 else
                     return
                         { lens with

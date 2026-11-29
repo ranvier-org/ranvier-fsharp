@@ -1,0 +1,1341 @@
+module Rfs.Server.Tests.ReactiveServiceTests
+
+open System
+open System.Diagnostics
+open System.IO
+open System.Reflection
+open System.Runtime.InteropServices
+open System.Text.Json.Nodes
+open System.Threading.Tasks
+open Expecto
+open Newtonsoft.Json.Linq
+open Rfs.Checker
+open Rfs.Lsp
+open Rfs.Server
+open Rfs.Server.Tests.PublishTests
+
+let private appDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveApp")
+let private appProject = Path.Combine(appDir, "ReactiveApp.fsproj")
+let private basics = Path.Combine(appDir, "Basics.fs")
+let private hazards = Path.Combine(appDir, "Hazards.fs")
+let private unknowns = Path.Combine(appDir, "Unknowns.fs")
+let private counter = Path.Combine(appDir, "Counter.fs")
+let private display = Path.Combine(appDir, "Display.fs")
+let private friendsDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveFriends")
+let private friends = Path.Combine(friendsDir, "Friends.fs")
+
+/// The names the operating system gives this process's threads, where it can name them: a managed thread's name is
+/// its OS thread description on Windows and its comm on Linux.
+module private ThreadNames =
+    [<DllImport("kernel32.dll")>]
+    extern nativeint OpenThread(int access, bool inheritHandle, int threadId)
+
+    [<DllImport("kernel32.dll")>]
+    extern int GetThreadDescription(nativeint thread, nativeint& description)
+
+    [<DllImport("kernel32.dll")>]
+    extern nativeint LocalFree(nativeint memory)
+
+    [<DllImport("kernel32.dll")>]
+    extern bool CloseHandle(nativeint handle)
+
+    let private queryLimitedInformation = 0x0800
+
+    let private windows () =
+        [ for t in Process.GetCurrentProcess().Threads do
+              let handle = OpenThread(queryLimitedInformation, false, t.Id)
+
+              if handle <> 0n then
+                  try
+                      let mutable description = 0n
+
+                      if GetThreadDescription(handle, &description) >= 0 && description <> 0n then
+                          try
+                              match Marshal.PtrToStringUni description with
+                              | null
+                              | "" -> ()
+                              | name -> yield name
+                          finally
+                              LocalFree description |> ignore
+                  finally
+                      CloseHandle handle |> ignore ]
+
+    let private linux () =
+        [ for task in Directory.GetDirectories "/proc/self/task" do
+              match (try Some(File.ReadAllText(Path.Combine(task, "comm")).Trim()) with _ -> None) with
+              | Some name -> yield name
+              | None -> () ]
+
+    let current () : string list =
+        if OperatingSystem.IsWindows() then windows ()
+        elif OperatingSystem.IsLinux() then linux ()
+        else []
+
+    let canName = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
+
+let private workerName = "rfs-reactive"
+
+/// The graph's whole-check hook as the checker holds it (ProjectShared.WholeCheckHook), read off the graph's own field
+let private wholeCheckHookOf (graph: ProjectGraph) =
+    let field =
+        typeof<ProjectGraph>.GetFields(BindingFlags.Instance ||| BindingFlags.NonPublic)
+        |> Array.find (fun f -> f.FieldType = typeof<ProjectShared>)
+
+    (field.GetValue graph :?> ProjectShared).WholeCheckHook
+
+let private enable (server: RanvierServer) = server.EnableRanvierAnalysis()
+
+let private idle (reactive: ReactiveService) : Task =
+    reactive.Idle().WaitAsync(TimeSpan.FromSeconds 120.)
+
+let private off (server: RanvierServer) =
+    server.UpdateConfig(JObject(JProperty("RanvierAnalysis", false)))
+
+let private serviceOf (s: Session) : ReactiveService =
+    Expect.wantSome s.Server.Reactive "the option is on, so the service exists"
+
+let private graphOf (s: Session) : ProjectGraph =
+    Expect.wantSome (s.Server.Workspace.ProjectOf basics) "ReactiveApp is loaded"
+
+/// An edit that appends `text` at the end of the client's copy of the file
+let private append (s: Session) (path: string) (text: string) : Edit =
+    let current = s.Lsp.Text path
+    let lines = current.Split('\n')
+    let last = { Line = lines.Length - 1; Character = lines[lines.Length - 1].Length }
+    { Range = { Start = last; End = last }; Text = text }
+
+let private hasRanvierDiagnostic (s: Session) =
+    s.Published.ToArray() |> Array.exists (fun (_, _, list) -> list |> List.exists (fun d -> d.Source = "Ranvier"))
+
+/// The Ranvier diagnostics of the last publish of `path`
+let private ranvierOf (s: Session) (path: string) : Rfs.Lsp.Diagnostic list =
+    match publishesOf s path with
+    | [||] -> []
+    | all ->
+        let _, _, list = Array.last all
+        list |> List.filter (fun d -> d.Source = "Ranvier")
+
+/// The node at the member names `path` below `n`; null when one is missing
+let private below (path: string list) (n: JsonNode) : JsonNode =
+    path |> List.fold (fun (node: JsonNode) key -> if isNull node then null else node[key]) n
+
+let private text (path: string list) (n: JsonNode) : string = (below path n).GetValue<string>()
+let private num (path: string list) (n: JsonNode) : int = (below path n).GetValue<int>()
+
+let private openAndSettle (s: Session) (paths: string list) : Task =
+    task {
+        do! openAll s paths
+
+        for p in paths do
+            do! eventually $"%s{Path.GetFileName p} published" (fun () -> hasVersion s p 0)
+
+        do! s.Server.Publisher.Barrier()
+        do! idle (serviceOf s)
+    }
+
+/// The 0-based line of the client's text of `path` that holds `marker`
+let private markerLine (s: Session) (path: string) (marker: string) : int =
+    let lines = (s.Lsp.Text path).Split '\n'
+    let index = lines |> Array.findIndex (fun l -> l.Contains("// " + marker))
+    index
+
+let private lensesOf (s: Session) (path: string) : Task<JsonNode list> =
+    task {
+        let! result, _ = s.Lsp.Request("textDocument/codeLens", textDocument [ "uri", JsonValue.Create(Paths.toUri path) ])
+        return [ for l in result.AsArray() -> l ]
+    }
+
+/// The lens of `kind` on the line of `marker`
+let private lensAt (s: Session) (path: string) (kind: string) (marker: string) : Task<JsonNode> =
+    task {
+        let line = markerLine s path marker
+        let! lenses = lensesOf s path
+
+        return
+            lenses
+            |> List.filter (fun l -> text [ "data"; "kind" ] l = kind && num [ "data"; "line" ] l = line)
+            |> function
+                | [ one ] -> one
+                | found -> failtest $"expected one %s{kind} lens at %s{marker}, found %d{found.Length}"
+    }
+
+/// The kinds of the lenses on the line of `marker`
+let private lensKindsAt (s: Session) (path: string) (marker: string) : Task<string list> =
+    task {
+        let line = markerLine s path marker
+        let! lenses = lensesOf s path
+        return [ for l in lenses do if num [ "data"; "line" ] l = line then text [ "data"; "kind" ] l ]
+    }
+
+/// How many workspace/codeLens/refresh requests the client has had
+let private refreshes (s: Session) : int =
+    s.Lsp.ServerRequests
+    |> Array.filter (fun r -> text [ "method" ] r = "workspace/codeLens/refresh")
+    |> Array.length
+
+/// The refresh count once at least one refresh has come and none for 300 ms since: every refresh the analysis has
+/// asked for so far has landed, so a later one is not taken for one still on its way
+let private settledRefreshes (s: Session) : Task<int> =
+    task {
+        let mutable seen = -1
+        let mutable quietSince = DateTime.UtcNow
+
+        do!
+            eventually "the lens refreshes to stop" (fun () ->
+                let now = refreshes s
+
+                if now <> seen then
+                    seen <- now
+                    quietSince <- DateTime.UtcNow
+
+                now >= 1 && DateTime.UtcNow - quietSince > TimeSpan.FromMilliseconds 300.)
+
+        return seen
+    }
+
+let private resolveLens (s: Session) (lens: JsonNode) : Task<JsonNode> =
+    task {
+        let! result, _ = s.Lsp.Request("codeLens/resolve", lens.DeepClone())
+        return result
+    }
+
+/// The textDocument/inlayHint answer for the whole of `path`, under whatever settings the server has
+let private hintsOf (s: Session) (path: string) : Task<JsonNode list> =
+    task {
+        let lines = (s.Lsp.Text path).Split '\n'
+        let parameters = textDocument [ "uri", JsonValue.Create(Paths.toUri path) ]
+
+        parameters["range"] <-
+            JsonNode.Parse $"""{{"start":{{"line":0,"character":0}},"end":{{"line":%d{lines.Length + 1},"character":0}}}}"""
+
+        let! result, _ = s.Lsp.Request("textDocument/inlayHint", parameters)
+        return [ for h in result.AsArray() -> h ]
+    }
+
+/// The Ranvier hints (the ones whose label is a list of parts) on the line of `marker`, in the order they came
+let private hintsAt (s: Session) (path: string) (marker: string) : Task<JsonNode list> =
+    task {
+        let line = markerLine s path marker
+        let! all = hintsOf s path
+
+        return
+            all
+            |> List.filter (fun h -> num [ "position"; "line" ] h = line && (below [ "label" ] h :? JsonArray))
+    }
+
+/// The one Ranvier hint on the line of `marker`
+let private hintAt (s: Session) (path: string) (marker: string) : Task<JsonNode> =
+    task {
+        let! found = hintsAt s path marker
+
+        match found with
+        | [ one ] -> return one
+        | other -> return failtest $"expected one Ranvier hint at %s{marker}, found %d{other.Length}"
+    }
+
+let private partsOf (hint: JsonNode) : JsonNode list =
+    [ for p in (below [ "label" ] hint).AsArray() -> p ]
+
+/// The text of a hint: its label parts, joined
+let private hintText (hint: JsonNode) : string =
+    partsOf hint |> List.map (text [ "value" ]) |> String.concat ""
+
+/// The locations the part of `hint` that starts with `prefix` links to; none when it has no command
+let private locationsOf (hint: JsonNode) (prefix: string) : JsonNode list =
+    match partsOf hint |> List.filter (fun p -> (text [ "value" ] p).StartsWith prefix) with
+    | [ part ] ->
+        match below [ "command"; "arguments" ] part with
+        | null -> []
+        | arguments -> [ for l in arguments.AsArray().[2].AsArray() -> l ]
+    | other -> failtest $"expected one part starting with %s{prefix}, found %d{other.Length}"
+
+/// How many workspace/inlayHint/refresh requests the client has had
+let private hintRefreshes (s: Session) : int =
+    s.Lsp.ServerRequests
+    |> Array.filter (fun r -> text [ "method" ] r = "workspace/inlayHint/refresh")
+    |> Array.length
+
+/// The hint refresh count once at least one has come and none for 300 ms since
+let private settledHintRefreshes (s: Session) : Task<int> =
+    task {
+        let mutable seen = -1
+        let mutable quietSince = DateTime.UtcNow
+
+        do!
+            eventually "the hint refreshes to stop" (fun () ->
+                let now = hintRefreshes s
+
+                if now <> seen then
+                    seen <- now
+                    quietSince <- DateTime.UtcNow
+
+                now >= 1 && DateTime.UtcNow - quietSince > TimeSpan.FromMilliseconds 300.)
+
+        return seen
+    }
+
+let private viewDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveView")
+let private viewProject = Path.Combine(viewDir, "ReactiveView.fsproj")
+let private views = Path.Combine(viewDir, "Views.fs")
+
+[<Tests>]
+let tests =
+    testSequenced
+    <| testList
+        "Server.Reactive"
+        [ testTask "the option is off by default" {
+              Expect.isFalse FSharpConfig.Default.RanvierAnalysis "the key is off by default"
+
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Flushed()
+
+              Expect.isNone s.Server.Reactive "no ReactiveService exists"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook is registered, on a project that references Ranvier"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread exists"
+          }
+
+          testCase "the flag and the JSON key turn it on"
+          <| fun () ->
+              let parsed (argv: string[]) =
+                  match Rfs.Server.Program.parseArgs argv with
+                  | Rfs.Server.Program.CliAction.RunServer(opts, unrecognized) ->
+                      Expect.isEmpty unrecognized $"%A{argv} is recognized"
+                      opts.RanvierAnalysis
+                  | other -> failtest $"expected RunServer, got %A{other}"
+
+              Expect.isFalse Rfs.Server.Program.RunOptions.Default.RanvierAnalysis "the flag is off by default"
+              Expect.isTrue (parsed [| "--ranvier-analysis" |]) "--ranvier-analysis turns it on"
+              Expect.isTrue (parsed [| "--ranvier-analysis"; "true" |]) "--ranvier-analysis true turns it on"
+              Expect.isTrue (parsed [| "--ranvier-analysis=true" |]) "--ranvier-analysis=true turns it on"
+              Expect.isFalse (parsed [| "--ranvier-analysis"; "false" |]) "--ranvier-analysis false leaves it off"
+              Expect.isFalse (parsed [| "--ranvier-analysis=false" |]) "--ranvier-analysis=false leaves it off"
+
+              Expect.stringContains
+                  (Rfs.Server.Program.helpText ())
+                  "--ranvier-analysis             Analyse Ranvier reactive graphs (off by default)"
+                  "the help lists the flag"
+
+              let nested = FSharpConfig.UpdateFromJson FSharpConfig.Default (JObject.Parse """{"FSharp":{"RanvierAnalysis":true}}""")
+              Expect.isTrue nested.RanvierAnalysis "FSharp.RanvierAnalysis turns it on"
+
+              let back = FSharpConfig.UpdateFromJson nested (JObject.Parse """{"RanvierAnalysis":false}""")
+              Expect.isFalse back.RanvierAnalysis "RanvierAnalysis false turns it off"
+
+          testTask "turning it on extracts every file of a Ranvier project" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+
+              Expect.isGreaterThan reactive.FragmentCount 0 "fragments were extracted"
+              let graph = graphOf s
+
+              match reactive.GraphOf graph with
+              | ValueSome g ->
+                  let files = g.Nodes.Keys |> Seq.map (fun site -> Path.GetFileName site.File) |> Set.ofSeq
+
+                  for file in [ "Basics.fs"; "Unknowns.fs"; "Calls.fs"; "Hazards.fs" ] do
+                      Expect.contains files file $"the project graph has the nodes of %s{file}"
+              | ValueNone -> failtest "the project has a graph"
+
+              Expect.isTrue reactive.WorkerAlive "the worker runs"
+              Expect.isSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              if ThreadNames.canName then
+                  Expect.contains (ThreadNames.current ()) workerName "the worker is named rfs-reactive"
+          }
+
+          testTask "a graph's consumer runs on the reactive worker" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              let threads = Collections.Concurrent.ConcurrentQueue<string>()
+
+              let service =
+                  new ReactiveService(
+                      s.Server.Host,
+                      s.Server.Workspace,
+                      s.Server.Documents,
+                      fun _ _ -> threads.Enqueue Threading.Thread.CurrentThread.Name
+                  )
+
+              try
+                  do! s.Server.Host.Read(fun () -> service.QueueAll())
+                  do! idle service
+              finally
+                  service.Dispose()
+
+              Expect.isNonEmpty threads "a graph was built"
+              Expect.all threads (fun name -> name = workerName) "the hazards and the lens titles are read off the graph thread, below normal"
+          }
+
+          testTask "a project without Ranvier gets no fragments" {
+              let! s = startSessionWith depsDir [ depsProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+
+              Expect.equal reactive.FragmentCount 0 "no fragments"
+              Expect.isTrue reactive.WorkerAlive "the worker runs"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isTrue (reactive.GraphOf graph).IsNone "no project graph"
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook on a project without Ranvier"
+          }
+
+          testTask "a file with an error keeps its last fragments" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+
+              let before =
+                  match reactive.GraphOf graph with
+                  | ValueSome g -> g
+                  | ValueNone -> failtest "the project has a graph"
+
+              let fragments = reactive.FragmentCount
+
+              do! s.Lsp.DidChange(basics, 1, append s basics "\nlet broken : int = \"x\"\n")
+
+              do!
+                  eventually "the error published" (fun () ->
+                      publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 1 && not list.IsEmpty))
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              match reactive.GraphOf graph with
+              | ValueSome after -> Expect.isTrue (obj.ReferenceEquals(before, after)) "the graph is the same object"
+              | ValueNone -> failtest "the graph stays"
+
+              Expect.equal reactive.FragmentCount fragments "the file's fragments stay"
+
+              // Fixed, the file is extracted again: the error is what kept the graph
+              do! s.Lsp.DidChange(basics, 2, replace s basics "let broken : int = \"x\"" "let mended : int = 1")
+              do! eventually "the fix published" (fun () -> publishesOf s basics |> Array.exists (fun (_, v, list) -> v = Some 2 && list |> List.forall (fun d -> d.Source = "Ranvier")))
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              match reactive.GraphOf graph with
+              | ValueSome after -> Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph once the error is gone"
+              | ValueNone -> failtest "the graph stays"
+          }
+
+          testTask "a file with no fragments leaves the graph incomplete until it has them" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              // Display.fs, the only reader of Counter.count, has a type error when the option goes on
+              do! openAll s [ counter; display ]
+              do! eventually "Display.fs published" (fun () -> hasVersion s display 0)
+              do! s.Lsp.DidChange(display, 1, append s display "\nlet broken : int = \"x\"\n")
+
+              do!
+                  eventually "the error published" (fun () ->
+                      publishesOf s display |> Array.exists (fun (_, v, list) -> v = Some 1 && not list.IsEmpty))
+
+              enable s.Server
+              let reactive = serviceOf s
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! s.Server.Host.Read ignore
+              do! s.Server.Publisher.Flushed()
+              let bump = markerLine s counter "@bump"
+
+              Expect.isFalse
+                  (ranvierOf s counter |> List.exists (fun d -> d.Code = "RVR003" && d.Range.Start.Line = bump))
+                  "no dead write: count's reader is in the file the graph lacks"
+
+              let! hint = hintAt s counter "@bump"
+              Expect.stringEnds (hintText hint) " + unknown" "the write hint says the graph may miss readers"
+
+              // Mended, Display.fs is extracted, and the write hint names its effect
+              do! s.Lsp.DidChange(display, 2, replace s display "let broken : int = \"x\"" "let mended : int = 1")
+
+              do!
+                  eventually "the fix published" (fun () ->
+                      publishesOf s display
+                      |> Array.exists (fun (_, v, list) -> v = Some 2 && list |> List.forall (fun d -> d.Source = "Ranvier")))
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let! hint = hintAt s counter "@bump"
+              Expect.equal (hintText hint) "may run 1 effect · now" "the write hint, from main"
+              let locations = locationsOf hint "may run"
+
+              Expect.equal
+                  [ for l in locations -> num [ "range"; "start"; "line" ] l ]
+                  [ markerLine s display "@display" ]
+                  "the effect in Display.fs"
+          }
+
+          testTask "a closed file not settled when the option goes on is extracted once it settles" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              let graph = graphOf s
+              // Display.fs's next check waits at the gate: it is not settled when the option goes on
+              let gate = new Threading.ManualResetEventSlim(false)
+
+              graph.OnScopedCheck(fun path ->
+                  if path.EndsWith "Display.fs" then
+                      gate.Wait(TimeSpan.FromSeconds 60.) |> ignore)
+
+              try
+                  do! openAll s [ counter ]
+                  do! eventually "Counter.fs published" (fun () -> hasVersion s counter 0)
+                  // A new declaration in Counter.fs changes what Display.fs is checked against
+                  do! s.Lsp.DidChange(counter, 1, append s counter "\nlet internal extraCount = 1\n")
+                  do! eventually "the edit published" (fun () -> hasVersion s counter 1)
+                  enable s.Server
+                  let reactive = serviceOf s
+                  do! s.Server.Publisher.Barrier()
+                  do! idle reactive
+
+                  match reactive.GraphOf graph with
+                  | ValueSome g -> Expect.isFalse g.Complete "without Display.fs the graph is incomplete"
+                  | ValueNone -> ()
+              finally
+                  gate.Set()
+
+              do!
+                  eventually "a complete graph, once Display.fs settles" (fun () ->
+                      match (serviceOf s).GraphOf graph with
+                      | ValueSome g -> g.Complete
+                      | ValueNone -> false)
+          }
+
+          testTask "an edit above a unit moves its fragment without walking it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+
+              let basicsLines () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      g,
+                      g.Nodes.Keys
+                      |> Seq.filter (fun site -> Path.GetFileName site.File = "Basics.fs")
+                      |> Seq.map (fun site -> site.Line, site.Column)
+                      |> Seq.sort
+                      |> List.ofSeq
+                  | ValueNone -> failtest "the project has a graph"
+
+              let before, linesBefore = basicsLines ()
+              let fragments = reactive.FragmentCount
+              Expect.isNonEmpty linesBefore "Basics.fs has nodes"
+
+              // Every walk waits on the gate: the job ends only if it reuses every unit
+              let walks = new Threading.ManualResetEventSlim(false)
+              reactive.HoldWalks walks
+              let top = { Line = 0; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = top; End = top }; Text = "\n" })
+              do! eventually "the moved file published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              walks.Set()
+
+              let after, linesAfter = basicsLines ()
+              Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph"
+              Expect.equal linesAfter [ for line, column in linesBefore -> line + 1, column ] "each node is one line lower"
+              Expect.equal reactive.FragmentCount fragments "the same fragments"
+          }
+
+          testTask "a blank line mid-file moves the sites below it without walking them" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let graph = graphOf s
+              // 1-based: the first line of `let untracked () =`, which the blank line moves down
+              let moved = 1 + (File.ReadAllLines basics |> Array.findIndex (fun l -> l.StartsWith "let untracked"))
+
+              let sites () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      g,
+                      g.Nodes.Keys
+                      |> Seq.filter (fun site -> Path.GetFileName site.File = "Basics.fs")
+                      |> Seq.map (fun site -> site.Line, site.Column)
+                      |> Seq.sort
+                      |> List.ofSeq
+                  | ValueNone -> failtest "the project has a graph"
+
+              let before, sitesBefore = sites ()
+              let fragments = reactive.FragmentCount
+              Expect.exists sitesBefore (fun (line, _) -> line < moved) "a node above the blank line"
+              Expect.exists sitesBefore (fun (line, _) -> line >= moved) "a node below it"
+
+              // Every walk waits on the gate: the job ends only if it reuses every unit
+              let walks = new Threading.ManualResetEventSlim(false)
+              reactive.HoldWalks walks
+              let at = { Line = moved - 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = at; End = at }; Text = "\n" })
+              do! eventually "the moved file published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              walks.Set()
+
+              let after, sitesAfter = sites ()
+              Expect.isFalse (obj.ReferenceEquals(before, after)) "a new graph"
+
+              Expect.equal
+                  sitesAfter
+                  [ for line, column in sitesBefore -> (if line >= moved then line + 1 else line), column ]
+                  "each node below the blank line is one line lower, each above it where it was"
+
+              Expect.equal reactive.FragmentCount fragments "the same fragments"
+          }
+
+          testTask "edits in a burst are joined once, after it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ basics; calls ]
+              let joins = reactive.Joins
+
+              // Each edit's job ends long before the next edit's: well inside the join delay of each other
+              do! s.Lsp.DidChange(basics, 1, append s basics "\n// burst one\n")
+              do! eventually "the first edit published" (fun () -> hasVersion s basics 1)
+              do! s.Lsp.DidChange(calls, 1, append s calls "\n// burst two\n")
+              do! eventually "the second edit published" (fun () -> hasVersion s calls 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              Expect.equal (reactive.Joins - joins) 1 "one join for both edits"
+          }
+
+          testTask "a change to the module header extracts the file's units again" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let reactive = serviceOf s
+              let graph = graphOf s
+
+              let shared () =
+                  match reactive.GraphOf graph with
+                  | ValueSome g ->
+                      let line = 1 + markerLine s calls "@shared"
+                      g.Nodes |> Seq.find (fun kv -> Path.GetFileName kv.Key.File = "Calls.fs" && kv.Key.Line = line)
+                  | ValueNone -> failtest "the project has a graph"
+
+              Expect.isTrue (shared ()).Value.Escapes "a public module value escapes"
+
+              // Only the header changes: no declaration's text does
+              do! s.Lsp.DidChange(calls, 1, replace s calls "module Calls" "module internal Calls")
+              do! eventually "the edit published" (fun () -> hasVersion s calls 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+
+              Expect.isFalse (shared ()).Value.Escapes "in an internal module it stays in the assembly"
+          }
+
+          testTask "the hook's results of an older result of the same text are not read" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+              let program = Path.Combine(appDir, "Program.fs")
+              let calls = Path.Combine(appDir, "Calls.fs")
+              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              let read () =
+                  graph.ReadFile(
+                      program,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              let! struct (older, olderVersion, olderResults) = read ()
+
+              // Program.fs calls Calls.add: a new declaration in Calls.fs checks the closed Program.fs again, same text
+              do! openAll s [ calls ]
+              do! eventually "Calls.fs published" (fun () -> hasVersion s calls 0)
+              do! s.Lsp.DidChange(calls, 1, append s calls "\nlet extraOne = 1\n")
+              do! eventually "the edit published" (fun () -> hasVersion s calls 1)
+
+              let mutable newer = struct (older, olderVersion, olderResults)
+              let mutable found = false
+              let clock = Stopwatch.StartNew()
+
+              while not found do
+                  let! struct (result, version, results) = read ()
+
+                  if not (obj.ReferenceEquals(result, older)) then
+                      Expect.equal version olderVersion "Program.fs has the same text version"
+                      newer <- struct (result, version, results)
+                      found <- true
+                  elif clock.Elapsed > TimeSpan.FromSeconds 60. then
+                      failtest "Program.fs was not checked again"
+                  else
+                      do! Task.Delay 50
+
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let uses = reactive.SlotUses
+              let graphBefore = reactive.GraphOf graph
+
+              // The older result's check results, offered as the hook would offer them: the job reads the newer result
+              hook program olderVersion older olderResults
+              do! idle reactive
+              Expect.equal reactive.SlotUses uses "an older result's entry is not read"
+
+              Expect.isFalse
+                  (match graphBefore, reactive.GraphOf graph with
+                   | ValueSome a, ValueSome b -> obj.ReferenceEquals(a, b)
+                   | _ -> true)
+                  "the job ran, on the newer result"
+
+              let struct (current, version, currentResults) = newer
+              hook program version current currentResults
+              do! idle reactive
+              Expect.equal reactive.SlotUses (uses + 1) "the entry of the result read is"
+          }
+
+          testTask "the hook's entry of the result a job reads is released when the job ends" {
+              let walks = new Threading.ManualResetEventSlim(false)
+
+              let! s =
+                  startSessionWith appDir [ appProject ] true (fun server ->
+                      server.EnableRanvierAnalysis()
+                      server.Reactive.Value.HoldWalks walks)
+                  |> within
+
+              use _ = disposing s
+              let reactive = serviceOf s
+              let graph = graphOf s
+              // Attached on the graph thread after the option goes on; Idle cannot tell while the walks are held
+              do! eventually "the whole-check hook is registered" (fun () -> (wholeCheckHookOf graph).IsSome)
+              let hook = (wholeCheckHookOf graph).Value
+
+              let! struct (result, version, results) =
+                  graph.ReadFile(
+                      basics,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              // Closed Basics.fs is the first job: it reads that result, checked again, and waits at its first walk
+              do! eventually "the Basics.fs job planned" (fun () -> obj.ReferenceEquals(reactive.RunningResult, box result))
+              hook basics version result results
+              walks.Set()
+              do! idle reactive
+              Expect.equal reactive.SlotCount 0 "the entry of the result the job read is gone"
+
+              // The slot still has room: a later entry is stored, and read
+              let uses = reactive.SlotUses
+              hook basics version result results
+              do! idle reactive
+              Expect.equal reactive.SlotUses (uses + 1) "a later entry is read"
+              Expect.equal reactive.SlotCount 0 "and released"
+          }
+
+          testTask "a job that cannot open its file still releases its slot entry" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+              let hook = Expect.wantSome (wholeCheckHookOf graph) "the whole-check hook is registered"
+
+              let! struct (result, version, results) =
+                  graph.ReadFile(
+                      basics,
+                      (fun (view: FileView) -> struct (view.Result, view.Version, view.Result.CheckResultsNotKept)),
+                      Threading.CancellationToken.None
+                  )
+
+              // Not a source file of the project: the job's ReadFile throws
+              hook (Path.Combine(appDir, "Missing.fs")) version result results
+              do! idle reactive
+              Expect.equal reactive.SlotCount 0 "the entry is released"
+          }
+
+          testTask "an edit of an open file wakes only the open files" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let runs = reactive.WatchRuns
+              let visits = reactive.WatchVisits
+
+              do! s.Lsp.DidChange(basics, 1, append s basics "\n// a comment\n")
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let runs = reactive.WatchRuns - runs
+              let visits = reactive.WatchVisits - visits
+
+              Expect.isGreaterThan runs 0 "the edit ran the effect"
+              Expect.isLessThanOrEqual visits runs "each run looks at the one open file, not every file of the project"
+          }
+
+          testTask "turning it off drops everything" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              let graph = graphOf s
+
+              Expect.isTrue reactive.WorkerAlive "the worker runs before"
+              Expect.isGreaterThan reactive.FragmentCount 0 "fragments before"
+
+              off s.Server
+
+              Expect.isNone s.Server.Reactive "the service is gone"
+              Expect.isFalse reactive.WorkerAlive "the worker was joined"
+              Expect.equal reactive.FragmentCount 0 "fragments are dropped"
+              Expect.isTrue (reactive.GraphOf graph).IsNone "project graphs are dropped"
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "the whole-check hook is cleared"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread is left"
+          }
+
+          testTask "toggling while jobs run leaves nothing behind" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              let services = Collections.Generic.List<ReactiveService>()
+
+              let on () =
+                  enable s.Server
+                  services.Add(serviceOf s)
+
+              on ()
+              do! s.Lsp.DidChange(basics, 1, append s basics "\nlet more = 1\n")
+              off s.Server
+              on ()
+              off s.Server
+
+              Expect.isNone s.Server.Reactive "the option is off"
+              Expect.equal services.Count 2 "two services were made"
+
+              for service in services do
+                  Expect.isFalse service.WorkerAlive "each worker was joined"
+                  Expect.equal service.FragmentCount 0 "each service dropped its fragments"
+
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Flushed()
+
+              for graph in s.Server.Workspace.Projects do
+                  Expect.isNone (wholeCheckHookOf graph) "no whole-check hook is left"
+
+              Expect.isFalse (ThreadNames.current () |> List.contains workerName) "no rfs-reactive thread is left"
+              Expect.isFalse (hasRanvierDiagnostic s) "no Ranvier-source diagnostic was published"
+          }
+
+          testTask "a write hint shows what it may run" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (hintText hint) "may run 1 effect · via 1 memo · at end of batch" "the text"
+              let effects = partsOf hint |> List.find (fun p -> (text [ "value" ] p).StartsWith "may run")
+              Expect.equal (text [ "command"; "command" ] effects) "fsharp.showReferences" "the command"
+              let arguments = (below [ "command"; "arguments" ] effects).AsArray()
+              Expect.equal (arguments.[0].GetValue<string>()) (Paths.toUri basics) "the uri"
+              let locations = locationsOf hint "may run"
+              Expect.equal locations.Length 1 "one effect"
+              Expect.equal (num [ "range"; "start"; "line" ] locations.[0]) (markerLine s basics "@logEffect") "at @logEffect"
+              Expect.equal (arguments.[1].["line"].GetValue<int>()) (markerLine s basics "@write2") "the write's line"
+
+              Expect.equal
+                  (arguments.[1].["character"].GetValue<int>())
+                  ((s.Lsp.Text basics).Split('\n').[markerLine s basics "@write2"].IndexOf "count.Value")
+                  "the write's start column"
+
+              Expect.equal (partsOf hint |> List.filter (fun p -> not (isNull (below [ "command" ] p)))).Length 1 "only the effects part links"
+              Expect.isTrue ((below [ "paddingLeft" ] hint).GetValue<bool>()) "padded on the left"
+              Expect.isNull (below [ "kind" ] hint) "no kind"
+              Expect.isNull (below [ "textEdits" ] hint) "no text edits"
+              Expect.isNull (below [ "tooltip" ] hint) "no tooltip"
+          }
+
+          testTask "a hint comes only for a write that ends inside the range" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let line = markerLine s basics "@write2"
+              let parameters = textDocument [ "uri", JsonValue.Create(Paths.toUri basics) ]
+
+              parameters["range"] <-
+                  JsonNode.Parse $"""{{"start":{{"line":%d{line},"character":0}},"end":{{"line":%d{line + 1},"character":0}}}}"""
+
+              let! (answer: JsonNode), _ = s.Lsp.Request("textDocument/inlayHint", parameters)
+
+              let ranvier =
+                  [ for (h: JsonNode) in answer.AsArray() do
+                        if below [ "label" ] h :? JsonArray then
+                            yield h ]
+
+              Expect.equal [ for h in ranvier -> num [ "position"; "line" ] h ] [ line ] "only the hint of the write on that line"
+          }
+
+          testTask "the hint sits at the end of its line" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! hint = hintAt s basics "@write2"
+              let line = (s.Lsp.Text basics).Split('\n').[markerLine s basics "@write2"].TrimEnd '\r'
+              Expect.equal (num [ "position"; "character" ] hint) line.Length "the character is the line's length"
+          }
+
+          testTask "several writes on one line get a hint each" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! hints = hintsAt s basics "@twoWrites"
+              Expect.equal (hints |> List.map hintText) [ "wakes nothing"; "may run 1 effect" ] "p's write, then q's, in column order"
+              let positions = hints |> List.map (fun h -> num [ "position"; "line" ] h, num [ "position"; "character" ] h)
+              Expect.equal (List.distinct positions).Length 1 "at one position"
+          }
+
+          testTask "no write lens is sent while on" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! lenses = lensesOf s basics
+              Expect.isTrue (lenses |> List.exists (fun l -> text [ "data"; "kind" ] l = "ranvierWake")) "the wake lenses are there"
+
+              for l in lenses do
+                  Expect.notEqual (text [ "data"; "kind" ] l) "ranvierWrite" "no write lens"
+          }
+
+          testTask "a write a binding reads links its binding" {
+              let! s = startSessionWith viewDir [ viewProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! hint = hintAt s views "@vlabelw"
+              Expect.equal (hintText hint) "updates 2 bindings · now" "the text"
+              let locations = locationsOf hint "updates"
+              Expect.equal [ for l in locations -> num [ "range"; "start"; "line" ] l ] [ markerLine s views "@bLabel"; markerLine s views "@bFrom" ] "the two bindings, in site order"
+          }
+
+          testTask "the analysis's hints come whatever the type and parameter hint settings" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let hintsOff = JObject(JProperty("TypeAnnotations", false), JProperty("ParameterNames", false))
+              let settings = JObject(JProperty("RanvierAnalysis", true), JProperty("InlayHints", hintsOff))
+              s.Server.UpdateConfig settings
+              Expect.isFalse (s.Server.Config.InlayHints.TypeAnnotations) "the type hints are off"
+              do! openAndSettle s [ basics ]
+              let! all = hintsOf s basics
+              Expect.isNonEmpty all "the Ranvier hints are there"
+              Expect.isTrue (all |> List.forall (fun h -> below [ "label" ] h :? JsonArray)) "and no others"
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (hintText hint) "may run 1 effect · via 1 memo · at end of batch" "the write's"
+          }
+
+          testTask "with the option off the hints are today's" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! served = hintsOf s basics
+              Expect.isNonEmpty served "today's hints are there"
+              let lines = (s.Lsp.Text basics).Split '\n'
+              let range: Ionide.LanguageServerProtocol.Types.Range =
+                  { Start = { Line = 0u; Character = 0u }
+                    End = { Line = uint32 (lines.Length + 1); Character = 0u } }
+              let graph = graphOf s
+
+              let! (direct: Ionide.LanguageServerProtocol.Types.InlayHint[] option) = InlayHints.provide (s.Server.Config).InlayHints graph basics range Threading.CancellationToken.None |> within
+              let today = Expect.wantSome direct "the provider answers"
+              let today = today |> Array.toList
+
+              let todayParts (h: Ionide.LanguageServerProtocol.Types.InlayHint) =
+                  match h.Label with
+                  | Ionide.LanguageServerProtocol.Types.U2.C1 text -> [ text ]
+                  | Ionide.LanguageServerProtocol.Types.U2.C2 parts -> [ for (p: Ionide.LanguageServerProtocol.Types.InlayHintLabelPart) in parts -> p.Value ]
+
+              let servedParts (h: JsonNode) =
+                  match below [ "label" ] h with
+                  | :? JsonArray as parts -> [ for p in parts -> text [ "value" ] p ]
+                  | label -> [ label.GetValue<string>() ]
+
+              Expect.equal (List.length served) (List.length today) "as many hints"
+
+              for served, (today: Ionide.LanguageServerProtocol.Types.InlayHint) in List.zip served today do
+                  Expect.equal
+                      (num [ "position"; "line" ] served, num [ "position"; "character" ] served)
+                      (int today.Position.Line, int today.Position.Character)
+                      "the position"
+
+                  Expect.equal (servedParts served) (todayParts today) "the label, part for part"
+          }
+
+          testTask "a wake lens lists its write sites" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! lens = lensAt s basics "ranvierWake" "@logEffect"
+              let! resolved = resolveLens s lens
+              Expect.equal (text [ "command"; "title" ] resolved) "woken by 1 signal · 2 write sites" "the title"
+              Expect.equal (text [ "command"; "command" ] resolved) "fsharp.showReferences" "the command"
+              let locations = (below [ "command"; "arguments" ] resolved).AsArray().[2].AsArray()
+              let lines = [ for l in locations -> num [ "range"; "start"; "line" ] l ] |> List.sort
+              let writes = [ markerLine s basics "@write1"; markerLine s basics "@write2" ]
+              Expect.equal lines writes "the write sites"
+          }
+
+          testTask "a hint with an empty list has no command" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! write = hintAt s calls "@writeD"
+              Expect.equal (hintText write) "wakes nothing" "the write hint"
+
+              for part in partsOf write do
+                  Expect.isNull (below [ "command" ] part) "no part has a command"
+          }
+
+          testTask "a lens with an empty list has a title and no command, as the references lens does" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+
+              let! wake = lensAt s calls "ranvierWake" "@iterReader"
+              let! resolvedWake = resolveLens s wake
+              Expect.stringContains (text [ "command"; "title" ] resolvedWake) "0 write sites" "the wake lens"
+              Expect.equal (text [ "command"; "command" ] resolvedWake) "" "it has no command"
+              Expect.isNull (below [ "command"; "arguments" ] resolvedWake) "and no arguments"
+          }
+
+          testTask "a line with a wake lens has no signature or references lens" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! kinds = lensKindsAt s calls "@iterReader"
+              Expect.equal kinds [ "ranvierWake" ] "the wake lens, and no other"
+          }
+
+          testTask "a named effect's line has only its wake lens" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let calls = Path.Combine(appDir, "Calls.fs")
+              do! openAndSettle s [ calls ]
+              let! kinds = lensKindsAt s calls "@watcher"
+              Expect.equal kinds [ "ranvierWake" ] "the wake lens, and no other"
+          }
+
+          testTask "other declarations keep their lenses" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! kinds = lensKindsAt s basics "@plain"
+              Expect.equal (List.sort kinds) [ "references"; "signature" ] "the function has both"
+          }
+
+          testTask "replaceCodeLens keeps the Ranvier lenses" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              s.Server.UpdateConfig(JObject(JProperty("LineLens", JObject(JProperty("Enabled", "replaceCodeLens")))))
+              let! lenses = lensesOf s basics
+              Expect.isNonEmpty lenses "there is at least one"
+
+              for l in lenses do
+                  Expect.equal (text [ "data"; "kind" ] l) "ranvierWake" "only Ranvier lenses"
+          }
+
+          testTask "with the option off replaceCodeLens sends no lens" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              s.Server.UpdateConfig(JObject(JProperty("LineLens", JObject(JProperty("Enabled", "replaceCodeLens")))))
+              let! lenses = lensesOf s basics
+              Expect.isEmpty lenses "no lens"
+          }
+
+          testTask "with the option off the lenses are today's" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! lenses = lensesOf s basics
+              // Taken with the analysis off, before this change: kind and 0-based line, in the order sent
+              let today =
+                  [ "signature", 22; "references", 22
+                    "signature", 5; "references", 5
+                    "signature", 27; "references", 27
+                    "signature", 29; "references", 29
+                    "signature", 14; "references", 14 ]
+
+              Expect.equal [ for l in lenses -> text [ "data"; "kind" ] l, num [ "data"; "line" ] l ] today "the lenses"
+          }
+
+          testTask "no Ranvier lens kinds while off" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ basics ]
+              do! eventually "Basics.fs published" (fun () -> hasVersion s basics 0)
+              do! s.Server.Publisher.Barrier()
+              let! lenses = lensesOf s basics
+              Expect.isNonEmpty lenses "the ordinary lenses are there"
+
+              for l in lenses do
+                  Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
+          }
+
+          testTask "a wake lens moves with its effect after an edit above it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let before = markerLine s basics "@logEffect"
+              let! lens = lensAt s basics "ranvierWake" "@logEffect"
+              Expect.equal (num [ "data"; "line" ] lens) before "the lens is on the effect"
+              // The refreshes after the first graphs, counted once they have all landed
+              let! sent = settledRefreshes s
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh" (fun () -> refreshes s > sent)
+
+              Expect.equal (markerLine s basics "@logEffect") (before + 1) "the effect moved down"
+              let! moved = lensAt s basics "ranvierWake" "@logEffect"
+              Expect.equal (num [ "data"; "line" ] moved) (before + 1) "the lens moved with it"
+          }
+
+          testTask "a hint moves with its write after an edit above it" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let before = markerLine s basics "@write2"
+              let! hint = hintAt s basics "@write2"
+              Expect.equal (num [ "position"; "line" ] hint) before "the hint is on the write"
+              let! sent = settledHintRefreshes s
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s > sent)
+
+              Expect.equal (markerLine s basics "@write2") (before + 1) "the write moved down"
+              let! moved = hintAt s basics "@write2"
+              Expect.equal (num [ "position"; "line" ] moved) (before + 1) "the hint moved with it"
+              Expect.equal (hintText moved) "may run 1 effect · via 1 memo · at end of batch" "and says the same"
+          }
+
+          testTask "the client is asked to refresh hints when a hint changes" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let! sent = settledHintRefreshes s
+              // The write's effect goes: its hint says it wakes nothing more than the memo
+              do! s.Lsp.DidChange(basics, 1, replace s basics "createEffect (fun () -> log.Add doubled.Value) |> ignore" "ignore log")
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s = sent + 1)
+              let! changed = hintAt s basics "@write2"
+              Expect.notEqual (hintText changed) "may run 1 effect · via 1 memo · at end of batch" "the hint changed"
+              // A refresh the text does not call for is not sent
+              do! Task.Delay 500
+              Expect.equal (hintRefreshes s) (sent + 1) "one more, and no more"
+          }
+
+          testTask "a client that declares no hint refresh support is sent none" {
+              let! s = startSessionDeclaring false appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ basics ]
+              let! sent = settledRefreshes s
+              let one = { Line = 1; Character = 0 }
+              do! s.Lsp.DidChange(basics, 1, { Range = { Start = one; End = one }; Text = "\n" })
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              // The lens refresh, sent in the same step as a hint refresh would be, has come
+              do! eventually "the lens refresh" (fun () -> refreshes s > sent)
+              do! s.Server.Host.Read ignore
+              off s.Server
+              do! eventually "the lens refresh after the off" (fun () -> refreshes s > sent + 1)
+              Expect.equal (hintRefreshes s) 0 "no hint refresh"
+          }
+
+          testTask "turning it off asks the client to refresh hints, and the hints are gone" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! before = hintsOf s basics
+              Expect.isTrue (before |> List.exists (fun h -> below [ "label" ] h :? JsonArray)) "Ranvier hints exist while on"
+              let! sent = settledHintRefreshes s
+              off s.Server
+              do! eventually "the client was asked to refresh hints after the off" (fun () -> hintRefreshes s > sent)
+              let! after = hintsOf s basics
+              Expect.isFalse (after |> List.exists (fun h -> below [ "label" ] h :? JsonArray)) "no Ranvier hint"
+              Expect.isNonEmpty after "the ordinary hints stay"
+          }
+
+          testTask "turning it off asks the client to refresh, and the lenses are gone" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! before = lensesOf s basics
+              Expect.isTrue (before |> List.exists (fun l -> (text [ "data"; "kind" ] l).StartsWith "ranvier")) "Ranvier lenses exist while on"
+              let! sent = settledRefreshes s
+              off s.Server
+              do! eventually "the client was asked to refresh after the off" (fun () -> refreshes s > sent)
+              let! after = lensesOf s basics
+              Expect.isNonEmpty after "the ordinary lenses stay"
+
+              for l in after do
+                  Expect.isFalse ((text [ "data"; "kind" ] l).StartsWith "ranvier") "no Ranvier kind"
+          }
+
+          testTask "a violated hazard is a warning on the write" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              do! s.Server.Publisher.Flushed()
+              do! eventually "the hazards are published" (fun () -> (ranvierOf s hazards).Length >= 2)
+              let found = ranvierOf s hazards
+
+              let at (code: string) (marker: string) =
+                  match found |> List.filter (fun d -> d.Code = code && d.Range.Start.Line = markerLine s hazards marker) with
+                  | [ d ] -> d
+                  | other -> failtest $"expected one %s{code} at %s{marker}, found %d{other.Length}"
+
+              let w2 = at "RVR002" "@w2"
+              let dead = at "RVR003" "@deadWrite"
+              Expect.equal w2.Severity 2 "a warning"
+              Expect.equal w2.Source "Ranvier" "its own source"
+              Expect.equal dead.Severity 2 "a warning"
+              Expect.equal dead.Source "Ranvier" "its own source"
+              Expect.isTrue (found |> List.forall (fun d -> d.Severity = 2)) "only warnings"
+          }
+
+          testTask "compiler diagnostics are not held for hazards" {
+              let walks = new Threading.ManualResetEventSlim(false)
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ hazards ]
+              reactive.HoldWalks walks
+
+              try
+                  do! s.Lsp.DidChange(hazards, 1, append s hazards "\nlet brokenOnPurpose : int = \"text\"\n")
+
+                  do!
+                      eventually "the compiler's diagnostic is published with the walks held" (fun () ->
+                          publishesOf s hazards
+                          |> Array.exists (fun (_, v, list) ->
+                              v = Some 1 && list |> List.exists (fun d -> d.Source <> "Ranvier" && d.Severity = 1)))
+              finally
+                  walks.Set()
+
+              do! idle reactive
+          }
+
+          testTask "a job that ends after the option is off publishes no hazards" {
+              let walks = new Threading.ManualResetEventSlim(false)
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ hazards ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s hazards).IsEmpty)
+              // The next job parks in its walk; the option goes off, and the job is let go as it does
+              reactive.HoldWalks walks
+              do! s.Lsp.DidChange(hazards, 1, append s hazards "\n// an edit\n")
+              do! eventually "the edit published" (fun () -> hasVersion s hazards 1)
+              let turnedOff = Task.Run(fun () -> off s.Server)
+              walks.Set()
+              do! turnedOff
+              do! s.Server.Publisher.Flushed()
+              do! s.Server.Host.Read(fun () -> ())
+              do! s.Server.Publisher.Flushed()
+
+              let _, _, list = publishesOf s hazards |> Array.last
+              Expect.isFalse (list |> List.exists (fun d -> d.Source = "Ranvier")) "no Ranvier diagnostic after the off"
+          }
+
+          testTask "unknown verdicts publish nothing" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ unknowns ]
+              do! s.Server.Publisher.Flushed()
+              let line = markerLine s unknowns "@writeO"
+              Expect.isEmpty (ranvierOf s unknowns |> List.filter (fun d -> d.Range.Start.Line = line)) "nothing at the unknown write"
+          }
+
+          testTask "a node a friend assembly may read is not dead" {
+              let project = Path.Combine(friendsDir, "ReactiveFriends.fsproj")
+              let! s = startSessionWith friendsDir [ project ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ friends ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s friends).IsEmpty)
+              let dead = ranvierOf s friends |> List.filter (fun d -> d.Code = "RVR003") |> List.map _.Range.Start.Line
+
+              Expect.contains dead (markerLine s friends "@touchAlone") "a private node nothing reads is dead"
+
+              Expect.isFalse
+                  (List.contains (markerLine s friends "@touchShared") dead)
+                  "InternalsVisibleTo lets Friend read the internal node"
+          }
+
+          testTask "an InternalsVisibleTo attribute in a source file opens the internal functions to friends" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              let w2 () = ranvierOf s hazards |> List.exists (fun d -> d.Code = "RVR002" && d.Range.Start.Line = markerLine s hazards "@w2")
+              do! eventually "RVR002 on @w2, where main is twoWrites' only caller" w2
+
+              let attribute = "\n[<assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Friend\")>]\ndo ()\n"
+              do! s.Lsp.DidChange(hazards, 1, append s hazards attribute)
+              do! eventually "the edit published" (fun () -> hasVersion s hazards 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle (serviceOf s)
+              do! s.Server.Host.Read ignore
+              do! s.Server.Publisher.Flushed()
+
+              Expect.isFalse (w2 ()) "Friend may call twoWrites, in a context the graph cannot see"
+          }
+
+          testTask "turning it off withdraws hazards" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s hazards).IsEmpty)
+              off s.Server
+              do! s.Server.Publisher.Flushed()
+              let _, _, list = publishesOf s hazards |> Array.last
+              Expect.isFalse (list |> List.exists (fun d -> d.Source = "Ranvier")) "the last publish has no Ranvier diagnostic"
+          } ]

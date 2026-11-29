@@ -1,0 +1,321 @@
+{
+  "server": "ranvier",
+  "scenario": "small-requests",
+  "commit": "76afc00027b10933606e733ff6258275c53224b3",
+  "startedAt": "2026-11-27T20:11:31.3372266Z",
+  "coldMs": 5712.4971,
+  "steps": [
+    {
+      "index": 0,
+      "step": "open src/FSharp.Data.Adaptive/Core/Transaction.fs",
+      "latencyMs": 116.226,
+      "publishes": 1,
+      "declsChecked": 0,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 1,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 128:34",
+      "latencyMs": 172.9286,
+      "answer": "1 5DA65538710A",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 2,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 274:11",
+      "latencyMs": 17.5147,
+      "answer": "1 7DB0FC930044",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 3,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 312:18",
+      "latencyMs": 10.102,
+      "answer": "1 9207D11CEC5B",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 4,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 227:36",
+      "latencyMs": 9.8562,
+      "answer": "1 6583D1A1C7F5",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 5,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 182:20",
+      "latencyMs": 44.8046,
+      "answer": "1 60411F02F415",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 6,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 113:30",
+      "latencyMs": 11.9815,
+      "answer": "1 8E77C6908E09",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 7,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 173:34",
+      "latencyMs": 31.099,
+      "answer": "1 0026865113D6",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 8,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 264:10",
+      "latencyMs": 17.0924,
+      "answer": "1 BC294BAA9176",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 9,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 244:28",
+      "latencyMs": 24.4023,
+      "answer": "1 7004651775E2",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 10,
+      "step": "hover src/FSharp.Data.Adaptive/Core/Transaction.fs 102:15",
+      "latencyMs": 5.5629,
+      "answer": "1 EFA3BFD97A73",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 11,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 168:20",
+      "latencyMs": 63.3388,
+      "answer": "6 0F32A6DA6B5F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 12,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 189:18",
+      "latencyMs": 6.1284,
+      "answer": "16 2E9B85154197",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 13,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 154:10",
+      "latencyMs": 6.4939,
+      "answer": "8 502C5190CD43",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 14,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 220:53",
+      "latencyMs": 5.8301,
+      "answer": "16 4EFC80A08C35",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 15,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 245:32",
+      "latencyMs": 4.2002,
+      "answer": "10 28EC996D16BF",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 16,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 285:24",
+      "latencyMs": 2.5319,
+      "answer": "4 30D1BC2B96F5",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 17,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 338:31",
+      "latencyMs": 7.4588,
+      "answer": "17 059FA4013108",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 18,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 334:35",
+      "latencyMs": 3.0636,
+      "answer": "11 F91FEF8D9BEA",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 19,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 313:10",
+      "latencyMs": 5.2355,
+      "answer": "11 3009F310500A",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 20,
+      "step": "completion src/FSharp.Data.Adaptive/Core/Transaction.fs 217:37",
+      "latencyMs": 3.8819,
+      "answer": "16 7B5F84405898",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 21,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 102:14",
+      "latencyMs": 18.3635,
+      "answer": "1 757E13623BF3",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 22,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 104:28",
+      "latencyMs": 2.8277,
+      "answer": "1 8BF5F8E49C9F",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 23,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 227:35",
+      "latencyMs": 3.1825,
+      "answer": "1 140F93FE3F20",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 24,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 312:17",
+      "latencyMs": 5.5385,
+      "answer": "1 F03039E94DCA",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 25,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 333:20",
+      "latencyMs": 3.8689,
+      "answer": "1 957F404D4DDD",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 26,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 181:19",
+      "latencyMs": 2.6015,
+      "answer": "1 5840239817EB",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 27,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 121:21",
+      "latencyMs": 52.8279,
+      "answer": "1 53364244069E",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 28,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 244:27",
+      "latencyMs": 3.8263,
+      "answer": "1 14A8B5140297",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 29,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 321:25",
+      "latencyMs": 4.1279,
+      "answer": "1 07293874C3BF",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    },
+    {
+      "index": 30,
+      "step": "definition src/FSharp.Data.Adaptive/Core/Transaction.fs 236:24",
+      "latencyMs": 4.3345,
+      "answer": "1 A00D6FA82812",
+      "publishes": 0,
+      "declsChecked": null,
+      "oracleDiff": null,
+      "error": null
+    }
+  ],
+  "peakWorkingSetMb": 264.5703125,
+  "allocatedMb": 2180.695442199707,
+  "gen2": 3
+}
