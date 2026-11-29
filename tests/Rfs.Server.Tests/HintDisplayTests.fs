@@ -86,6 +86,13 @@ let tests =
               let d = initial { cfg with Bindings = Hold } |> presses hold1 [ 1000L; 1400L ]
               Expect.equal (nextExpiry d) (Some 2100L) "capped"
 
+          testCase "a press at exactly the hide time is a first press"
+          <| fun () ->
+              // 1050 holds until 1250 (the floor); a press at 1250 that comes before the expiry holds for the delay,
+              // not for three 200 ms gaps
+              let d = initial { cfg with Bindings = Hold } |> presses hold1 [ 1000L; 1050L; 1250L ]
+              Expect.equal (nextExpiry d) (Some 1950L) "1250 + 700"
+
           testCase "a toggle flips on a press and back on the next"
           <| fun () ->
               let d = initial { cfg with Everything = Toggle } |> toggle1 1000L
@@ -123,6 +130,15 @@ let tests =
               let d = d |> configure { cfg with Everything = On } |> configure { cfg with Everything = Toggle }
               Expect.isFalse (shown d).Everything "cleared"
 
+          testCase "a change that keeps every mode keeps the toggles and holds"
+          <| fun () ->
+              let c = { cfg with Everything = Toggle; Bindings = Hold }
+              let d = initial c |> toggle1 1000L |> hold1 1000L
+              let kept = configure { c with HoldDelayMs = 400 } d
+              Expect.equal (shown kept) (shown d) "what shows"
+              Expect.equal (nextExpiry kept) (Some 1700L) "the hold's hide time"
+              Expect.isTrue (shown (toggle1 1300L kept)).Everything "the toggle's last arrival: a press 300 ms later does not flip"
+
           testCase "a held wake shows as hints, a steady one as lenses"
           <| fun () ->
               let d = initial { cfg with Wakes = Hold }
@@ -134,6 +150,10 @@ let tests =
               let e = shown (initial { cfg with Wakes = On; Everything = Hold } |> hold1 1000L)
               Expect.isTrue e.WakeLenses "steady wake keeps lenses"
               Expect.isFalse e.WakeHints "no hints"
+              let off = shown (initial { cfg with Wakes = Off; Everything = Hold } |> hold1 1000L)
+              Expect.isTrue off.Everything "everything held"
+              Expect.isFalse off.WakeLenses "wakes off: no lenses under a held everything"
+              Expect.isTrue off.WakeHints "wakes off: a held everything shows them as hints"
 
           testCase "everything shows every kind, off ones included"
           <| fun () ->
@@ -157,4 +177,12 @@ let tests =
                   "unknown dropped"
 
               Expect.equal (targets (Some [| JValue "nope" :> JToken |])) (Some []) "only unknown acts on nothing"
-              Expect.equal (targets (Some [| JObject() :> JToken |])) None "object" ]
+
+          testCase "an argument of another shape acts on nothing"
+          <| fun () ->
+              let switches = JObject(JProperty("switches", JArray("bindings"))) :> JToken
+              Expect.equal (targets (Some [| switches |])) (Some []) "an object"
+              Expect.equal (targets (Some [| JValue 3L :> JToken |])) (Some []) "a number"
+              Expect.equal (targets (Some [| switches; JValue "fields" :> JToken |])) (Some [ Fields ]) "beside a name"
+              let d = initial { cfg with Bindings = Hold }
+              Expect.equal (nextExpiry (hold 1000L (targets (Some [| switches |])) d)) None "no hold armed" ]

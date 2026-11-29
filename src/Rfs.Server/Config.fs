@@ -167,11 +167,21 @@ module private JsonConfigHelpers =
 
     let private ignoredSeen = System.Collections.Generic.HashSet<string>()
 
-    /// Reports a setting value that was ignored, once per process per distinct message.
-    let reportIgnored (key: string) (value: string) =
-        let message = sprintf "[ranvierautocomplete] FSharp.ranvierHints: ignored %s: %s" key value
+    let private reportOnce (message: string) =
         let fresh = lock ignoredSeen (fun () -> ignoredSeen.Add message)
         if fresh then eprintfn "%s" message
+
+    /// Reports a setting value that was ignored, once per process per distinct message.
+    let reportIgnored (key: string) (value: string) =
+        reportOnce (sprintf "[ranvierautocomplete] FSharp.ranvierHints: ignored %s: %s" key value)
+
+    /// Reports a setting value that was raised to the least the setting takes, once per process per distinct message.
+    let reportAdjusted (key: string) (value: string) (adjusted: string) =
+        reportOnce (sprintf "[ranvierautocomplete] FSharp.ranvierHints: adjusted %s: %s to %s" key value adjusted)
+
+    /// The least holdDelayMs: below it a tap flickers, and the toggle debounce no longer covers key repeat.
+    [<Literal>]
+    let MinHoldDelayMs = 250
 
     let private show (t: JToken) =
         if t.Type = JTokenType.String then t.Value<string>() else t.ToString(Newtonsoft.Json.Formatting.None)
@@ -210,10 +220,22 @@ module private JsonConfigHelpers =
                     | "fields" -> cfg <- { cfg with Fields = parseMode key p.Value cfg.Fields }
                     | "everything" -> cfg <- { cfg with Everything = parseMode key p.Value cfg.Everything }
                     | "holddelayms" ->
-                        if p.Value.Type = JTokenType.Integer && p.Value.Value<int64>() > 0L && p.Value.Value<int64>() <= int64 Int32.MaxValue then
-                            cfg <- { cfg with HoldDelayMs = p.Value.Value<int>() }
-                        else
-                            reportIgnored key (show p.Value)
+                        // A whole number past int64 is a BigInteger, which Value<int64> cannot read
+                        let whole =
+                            if p.Value.Type = JTokenType.Integer then
+                                try
+                                    Some(p.Value.Value<int64>())
+                                with _ ->
+                                    None
+                            else
+                                None
+
+                        match whole with
+                        | Some ms when ms > 0L && ms < int64 MinHoldDelayMs ->
+                            reportAdjusted key (string ms) (string MinHoldDelayMs)
+                            cfg <- { cfg with HoldDelayMs = MinHoldDelayMs }
+                        | Some ms when ms > 0L && ms <= int64 Int32.MaxValue -> cfg <- { cfg with HoldDelayMs = int ms }
+                        | _ -> reportIgnored key (show p.Value)
                     | _ -> reportIgnored key (show p.Value)
 
             cfg

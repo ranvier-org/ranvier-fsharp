@@ -136,6 +136,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     // computation that begins later reads a graph and a display at least as new.
     let mutable toldBegun = 0L
     let mutable toldLatest = 0L
+    // Graph thread: the display the latest told computation was made under; and whether a computation was dropped
+    // because the display moved on before it was told, while the client may have fetched under that display on its own
+    let mutable toldWith: HintDisplay.HintShown = Unchecked.defaultof<_>
+    let mutable toldStale = false
+    // Any thread: the gate each redraw waits on before it is told, for tests
+    let mutable redrawsHeld: ManualResetEventSlim = null
     // Graph thread: each project's hazard diagnostics, with the path they were found under; null until the analysis
     // publishes, and once it is off
     let mutable hazardsOf: System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list> = null
@@ -171,6 +177,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let withdrawLenses () =
         lensTitles <- Set.empty
         hintTexts <- Set.empty
+        toldStale <- false
 
         if canRefreshLenses && Volatile.Read &disposed = 0 then
             askForLenses ()
@@ -218,18 +225,43 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             if canRefreshHints then
                 askForHints ()
 
+    /// Graph thread: the client is asked for its lenses and hints again, whatever it was told last
+    let askForBoth () =
+        if canRefreshLenses then
+            askForLenses ()
+
+        if canRefreshHints then
+            askForHints ()
+
     /// Graph thread: the sets computation `ticket` made under `computedWith` are told, unless the display has moved on
-    /// since (the change's own computation follows: ruling 9) or one begun later was told already
+    /// since (the change's own computation follows: ruling 9) or one begun later was told already. A request reads the
+    /// display on arrival, so the client may hold what it fetched under a display that is dropped here: then the next
+    /// told sets go out even when they equal the told ones, or both refreshes go now when the told sets are current.
     let tell
         (ticket: int64)
         (computedWith: HintDisplay.HintShown)
         (titles: Set<string * int * string>)
         (texts: Set<string * int * string>)
         =
-        if obj.ReferenceEquals(Volatile.Read &shown, computedWith) && ticket > toldLatest then
+        let current = Volatile.Read &shown
+
+        if not (obj.ReferenceEquals(current, computedWith)) then
+            if obj.ReferenceEquals(toldWith, current) then
+                askForBoth ()
+            else
+                toldStale <- true
+        elif ticket > toldLatest then
             toldLatest <- ticket
-            refreshLenses titles
-            refreshHints texts
+            toldWith <- computedWith
+
+            if toldStale then
+                toldStale <- false
+                lensTitles <- titles
+                hintTexts <- texts
+                askForBoth ()
+            else
+                refreshLenses titles
+                refreshHints texts
 
     /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
     let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
@@ -283,6 +315,10 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             try
                 let titles = lensTitlesOf service computedWith
                 let texts = hintTextsOf service computedWith
+
+                match Volatile.Read &redrawsHeld with
+                | null -> ()
+                | gate -> gate.Wait()
 
                 host.Post(fun () ->
                     match Volatile.Read &reactive with
@@ -662,6 +698,8 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     member internal _.UpdateConfig(settings: JToken) : unit = updateConfig settings
     /// Whether the hold timer exists. For tests.
     member internal _.HasHoldTimer: bool = lock displayGate (fun () -> not (isNull holdTimer))
+    /// Makes every redraw wait on `gate` before it is told; null lets them go. For tests.
+    member internal _.HoldRedraws(gate: ManualResetEventSlim) : unit = Volatile.Write(&redrawsHeld, gate)
     member _.Host = host
     member _.Workspace = workspace
     member internal _.Documents = documents

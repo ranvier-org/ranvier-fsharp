@@ -289,6 +289,17 @@ let private named (switches: string list) : JsonNode =
 
 let private asArgs (switches: string list) : JsonNode = JsonArray([| named switches |])
 
+module private Sites =
+    open Rfs.Reactive
+
+    /// A one-character site of Views.fs on line 5, at `column`
+    let onLine5 (column: int) : Site =
+        { File = "Views.fs"
+          Line = 5
+          Column = column
+          EndLine = 5
+          EndColumn = column + 1 }
+
 /// Sends workspace/executeCommand with `arguments` (none when null) and returns the answer
 let private execute (lsp: LspClient) (command: string) (arguments: JsonNode) : Task<JsonNode> =
     task {
@@ -1437,6 +1448,28 @@ let tests =
               Expect.equal (hintText hints.[1]) "reads Count · woken by bump (:40)" "then the binding hint"
           }
 
+          testCase "hints sort by line, then kind, then column"
+          <| fun () ->
+              let at = Sites.onLine5
+              // Ranks: write 0, binding 1, wake 2, field 3, signal creation 4
+              Expect.isLessThan (RanvierHints.hintOrder 4 0 (at 20)) (RanvierHints.hintOrder 4 1 (at 2)) "a write before a binding that starts left of it"
+              Expect.isLessThan (RanvierHints.hintOrder 4 3 (at 9)) (RanvierHints.hintOrder 4 4 (at 0)) "a field before a signal creation"
+              Expect.isLessThan (RanvierHints.hintOrder 4 1 (at 2)) (RanvierHints.hintOrder 4 1 (at 10)) "within a kind, by column"
+              Expect.isLessThan (RanvierHints.hintOrder 3 4 (at 30)) (RanvierHints.hintOrder 4 0 (at 0)) "an earlier line first"
+
+          testTask "under everything a write hint's tooltip holds its text" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "everything", "toggle" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! before = hintAt s views "@vbump"
+              Expect.isNull (below [ "tooltip" ] before) "with everything hidden, no tooltip"
+              let! sent = settledHintRefreshes s
+              let! _ = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+              do! eventually "the toggle's refresh" (fun () -> hintRefreshes s > sent)
+              let! write = hintAt s views "@vbump"
+              Expect.equal (text [ "tooltip" ] write) (hintText write) "with everything shown, its full text"
+          }
+
           testTask "a toggle shows everything and hides it again" {
               let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "everything", "toggle" ]) |> within
               use _ = disposing s
@@ -1489,6 +1522,7 @@ let tests =
               let! before = hintsAt s views "@bText"
               Expect.isEmpty before "hidden until held"
               let! sent = settledHintRefreshes s
+              let! lensesSent = settledRefreshes s
               // A held key: presses 30 ms apart for 600 ms, and until the first press's refresh has come. The count is
               // taken right after a press once that refresh is in: the hold runs at least 200 ms past it, so the
               // release's refresh is not yet counted.
@@ -1513,10 +1547,48 @@ let tests =
               do! eventually "the release's refresh" (fun () -> hintRefreshes s > counted)
               let! after = hintsAt s views "@bText"
               Expect.isEmpty after "hidden a second after the last press"
+              Expect.isGreaterThanOrEqual (hintRefreshes s) (sent + 2) "the hold's show and its release each asked for hints"
+              Expect.equal (refreshes s) lensesSent "a hold of bindings alone asks for no lens refresh"
+          }
+
+          testTask "a display dropped before it was told is drawn again" {
+              let! s =
+                  startSessionWith viewDir [ viewProject ] true (fun server ->
+                      enable server
+                      setHints server [ "bindings", "hold"; "holdDelayMs", 5000 ])
+                  |> within
+
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! sent = settledHintRefreshes s
+              let gate = new Threading.ManualResetEventSlim(false)
+              s.Server.HoldRedraws gate
+
+              try
+                  // The hold's redraw waits. The client fetches on its own meanwhile, under the held display
+                  let! _ = execute s.Lsp "ranvier.hold" (named [ "bindings" ])
+                  let! held = hintAt s views "@bText"
+                  Expect.equal (hintText held) "reads Count · woken by bump (:40)" "the client has the held hint"
+                  // The hold ends before its redraw is told, so that one is dropped; the end's own sets are the ones
+                  // told before the hold
+                  setHints s.Server [ "bindings", "off" ]
+                  Expect.equal (hintRefreshes s) sent "nothing is told while the redraws wait"
+              finally
+                  s.Server.HoldRedraws null
+                  gate.Set()
+
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s > sent)
+              let! after = hintsAt s views "@bText"
+              Expect.isEmpty after "and its fetch has no binding hint"
           }
 
           testTask "held wakes show as hints and never as lenses" {
-              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "wakes", "hold" ]) |> within
+              let! s =
+                  startSessionWith viewDir [ viewProject ] true (fun server ->
+                      enable server
+                      setHints server [ "wakes", "hold"; "holdDelayMs", 5000 ])
+                  |> within
+
               use _ = disposing s
               do! openAndSettle s [ views ]
               let isWake (l: JsonNode) = text [ "data"; "kind" ] l = "ranvierWake"

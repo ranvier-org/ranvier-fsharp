@@ -1,5 +1,6 @@
 /// What the Ranvier hints show right now: the `RanvierHints` setting, plus the state the `ranvier.hold` and
-/// `ranvier.toggle` commands drive. Pure and clock-injected; it names no `Rfs.Reactive` type.
+/// `ranvier.toggle` commands drive. Pure and clock-injected, but for logging the command arguments it ignores; it names
+/// no `Rfs.Reactive` type.
 module Rfs.Server.HintDisplay
 
 open Newtonsoft.Json.Linq
@@ -64,9 +65,10 @@ let hold (now: int64) (names: HintSwitch list option) (display: HintDisplay) : H
     inMode Hold names display
     |> List.fold
         (fun d s ->
+            // A hide time counts only while it is ahead: a press at or after it, not yet expired, is a first press
             let until =
                 match d.HideAt.TryFind s, d.LastPress.TryFind s with
-                | Some _, Some last -> now + min delay (max RepeatFloorMs (3L * (now - last)))
+                | Some at, Some last when at > now -> now + min delay (max RepeatFloorMs (3L * (now - last)))
                 | _ -> now + delay
 
             { d with
@@ -145,21 +147,52 @@ let private tryName (name: string) : HintSwitch option =
     | "everything" -> Some Everything
     | _ -> None
 
-/// Every string argument is a switch name, and every array argument contributes its strings. None when there is no
-/// string at all (the command acts on every switch in its mode); unknown names are dropped.
-let targets (arguments: JToken[] option) : HintSwitch list option =
-    let strings =
-        match arguments with
-        | None -> []
-        | Some args ->
-            [ for a in args do
-                  if not (isNull a) then
-                      match a.Type with
-                      | JTokenType.String -> yield a.Value<string>()
-                      | JTokenType.Array ->
-                          for item in a do
-                              if not (isNull item) && item.Type = JTokenType.String then
-                                  yield item.Value<string>()
-                      | _ -> () ]
+let private ignoredSeen = System.Collections.Generic.HashSet<string>()
 
-    if strings.IsEmpty then None else Some(strings |> List.choose tryName)
+/// Reports a command argument that was ignored, once per process per distinct message.
+let private reportIgnored (what: string) (value: string) =
+    let message = sprintf "[ranvierautocomplete] ranvier.hold, ranvier.toggle: ignored %s: %s" what value
+    let fresh = lock ignoredSeen (fun () -> ignoredSeen.Add message)
+    if fresh then eprintfn "%s" message
+
+let private show (t: JToken) =
+    if isNull t then "null" else t.ToString(Newtonsoft.Json.Formatting.None)
+
+/// Every string argument is a switch name, and every array argument contributes its strings. None when there is no
+/// argument but strings and arrays, and no string at all (the command acts on every switch in its mode). An argument
+/// that is neither a string nor an array acts on nothing; it, an array's other items and unknown names are dropped
+/// and logged once.
+let targets (arguments: JToken[] option) : HintSwitch list option =
+    let args = defaultArg arguments [||]
+
+    let unrecognised =
+        args |> Array.filter (fun a -> isNull a || (a.Type <> JTokenType.String && a.Type <> JTokenType.Array))
+
+    for a in unrecognised do
+        reportIgnored "argument" (show a)
+
+    let strings =
+        [ for a in args do
+              if not (isNull a) then
+                  match a.Type with
+                  | JTokenType.String -> yield a.Value<string>()
+                  | JTokenType.Array ->
+                      for item in a do
+                          if not (isNull item) && item.Type = JTokenType.String then
+                              yield item.Value<string>()
+                          else
+                              reportIgnored "argument" (show item)
+                  | _ -> () ]
+
+    if strings.IsEmpty && unrecognised.Length = 0 then
+        None
+    else
+        Some(
+            strings
+            |> List.choose (fun name ->
+                match tryName name with
+                | Some s -> Some s
+                | None ->
+                    reportIgnored "switch" name
+                    None)
+        )

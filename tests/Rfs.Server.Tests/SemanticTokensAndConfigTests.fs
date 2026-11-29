@@ -294,7 +294,28 @@ let configUnitTests =
                       }"""
 
               let afterBad = FSharpConfig.UpdateFromJson baseCfg badFields
-              Expect.equal afterBad baseCfg "Malformed field types leave existing values intact" ]
+              Expect.equal afterBad baseCfg "Malformed field types leave existing values intact"
+
+          testCase "a holdDelayMs past int64 is ignored, and the rest of the update applies"
+          <| fun () ->
+              let json =
+                  JToken.Parse
+                      """{ "RanvierAnalysis": true, "RanvierHints": { "holdDelayMs": 99999999999999999999999, "bindings": "on" } }"""
+
+              let updated = FSharpConfig.UpdateFromJson FSharpConfig.Default json
+              Expect.isTrue updated.RanvierAnalysis "RanvierAnalysis, in the same update"
+              Expect.equal updated.RanvierHints { RanvierHintsConfig.Default with Bindings = HintMode.On } "bindings applies; holdDelayMs keeps 700"
+
+          testCase "a holdDelayMs below 250 is raised to 250"
+          <| fun () ->
+              let delay (ms: int) =
+                  (FSharpConfig.UpdateFromJson FSharpConfig.Default (JToken.Parse $"""{{ "RanvierHints": {{ "holdDelayMs": {ms} }} }}"""))
+                      .RanvierHints.HoldDelayMs
+
+              Expect.equal (delay 1) 250 "1 ms"
+              Expect.equal (delay 249) 250 "249 ms"
+              Expect.equal (delay 250) 250 "the floor itself"
+              Expect.equal (delay 251) 251 "above it, kept" ]
 
 [<Tests>]
 let encoderUnitTests =
