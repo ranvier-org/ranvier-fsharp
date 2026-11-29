@@ -1,7 +1,7 @@
 # Ranvier Analysis: Binding and Field Hints, and Hint Display Modes Design
 
 **Date:** 2026-11-29
-**Status:** Draft, for the owner's approval
+**Status:** Approved by the owner, 2026-11-30
 **Repository:** `ranvier-fsharp`, branch `feat/ranvier-hint-display` (base: a511cab, release 0.1.7)
 **Builds on:** `docs/specs/2026-11-27-ranvier-reactive-graph-design.md` (the *base spec*) and
 `docs/specs/2026-11-28-ranvier-records-and-view-bindings-design.md` (the *records spec*). Every constraint, invariant
@@ -303,7 +303,7 @@ Today's write hints and wake lenses keep their text, apart from the reasons.
 ## 7. Left to the Builder
 
 1. **Spike first, on the owner's machine:** a throwaway server build that logs each `ranvier.hold` arrival with a
-   timestamp. Hold `ctrl+alt+b` in VS Code with Ionide and read the gaps: the first repeat's delay and the repeat
+   timestamp. Hold `alt+b` in VS Code with Ionide and read the gaps: the first repeat's delay and the repeat
    interval. Confirm the commands appear in Ionide's command list. The timing in §5.2 is fixed from those numbers.
 2. How the display change reaches the graph thread (post to it, or reset the told sets and refresh at once), keeping
    the `hintTexts`/`lensTitles` thread rules.
