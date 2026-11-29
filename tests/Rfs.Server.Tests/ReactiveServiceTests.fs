@@ -278,6 +278,30 @@ let private viewDir = Path.Combine(Path.GetDirectoryName depsDir, "ReactiveView"
 let private viewProject = Path.Combine(viewDir, "ReactiveView.fsproj")
 let private views = Path.Combine(viewDir, "Views.fs")
 
+/// Sets FSharp.ranvierHints to `settings`, as workspace/didChangeConfiguration does
+let private setHints (server: RanvierServer) (settings: (string * obj) list) =
+    let hints = JObject([| for key, value in settings -> JProperty(key, value) :> obj |])
+    server.UpdateConfig(JObject(JProperty("RanvierHints", hints)))
+
+/// The switch names as one array argument, or the array as VS Code's `args` passes it: the first argument
+let private named (switches: string list) : JsonNode =
+    JsonArray([| for n in switches -> JsonValue.Create n :> JsonNode |])
+
+let private asArgs (switches: string list) : JsonNode = JsonArray([| named switches |])
+
+/// Sends workspace/executeCommand with `arguments` (none when null) and returns the answer
+let private execute (lsp: LspClient) (command: string) (arguments: JsonNode) : Task<JsonNode> =
+    task {
+        let parameters = JsonObject()
+        parameters["command"] <- JsonValue.Create command
+
+        if not (isNull arguments) then
+            parameters["arguments"] <- arguments
+
+        let! result, _ = lsp.Request("workspace/executeCommand", parameters)
+        return result
+    }
+
 [<Tests>]
 let tests =
     testSequenced
@@ -1338,4 +1362,244 @@ let tests =
               do! s.Server.Publisher.Flushed()
               let _, _, list = publishesOf s hazards |> Array.last
               Expect.isFalse (list |> List.exists (fun d -> d.Source = "Ranvier")) "the last publish has no Ranvier diagnostic"
+          }
+
+          testTask "the commands are advertised" {
+              let! (lsp: LspClient), (owner: IDisposable), _ = TestServer.startCapturing ()
+
+              try
+                  let parameters = JsonNode.Parse """{"processId":null,"rootUri":null,"capabilities":{}}"""
+                  let! (reply: JsonNode), _ = lsp.Request("initialize", parameters) |> within
+                  do! lsp.Notify("initialized", JsonObject())
+                  let advertised = below [ "capabilities"; "executeCommandProvider"; "commands" ] reply
+                  let commands = [ for c in advertised.AsArray() -> c.GetValue<string>() ]
+                  Expect.equal commands [ "ranvier.hold"; "ranvier.toggle" ] "both commands, in that order"
+
+                  // An advertised command is one the server routes: each is answered, with null
+                  for c in commands do
+                      let! answer = execute lsp c null |> within
+                      Expect.isNull answer $"%s{c} is answered with null"
+              finally
+                  owner.Dispose()
+          }
+
+          testTask "by default a binding line has no hint" {
+              let! s = startSessionWith viewDir [ viewProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! atBinding = hintsAt s views "@bText"
+              Expect.isEmpty atBinding "no binding hint"
+              let! write = hintAt s views "@vbump"
+              Expect.equal (hintText write) "updates 2 bindings · now" "the write hint"
+              Expect.isNull (below [ "tooltip" ] write) "with no tooltip"
+          }
+
+          testTask "bindings on gives binding hints with links and a tooltip" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "bindings", "on" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! hint = hintAt s views "@bText"
+              Expect.equal (hintText hint) "reads Count · woken by bump (:40)" "the text"
+              Expect.equal (text [ "tooltip" ] hint) "reads Count · woken by bump (:40)" "the tooltip has the text"
+              let count = locationsOf hint "Count"
+              Expect.equal [ for l in count -> num [ "range"; "start"; "line" ] l ] [ markerLine s views "@vcount" ] "Count links to its signal"
+              let bump = locationsOf hint "bump"
+              Expect.equal [ for l in bump -> num [ "range"; "start"; "line" ] l ] [ markerLine s views "@vbump" ] "bump links to its write"
+              let lineText = (s.Lsp.Text views).Split('\n').[markerLine s views "@bText"].TrimEnd '\r'
+              Expect.equal (num [ "position"; "character" ] hint) lineText.Length "at the end of the binding's line"
+          }
+
+          testTask "fields on gives field hints" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "fields", "on" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+
+              for marker, expected in
+                  [ "@fCount", "written in bump (:40) · read by 2 bindings"
+                    "@fHidden", "never written · read by 1 binding"
+                    "@fSpare", "written in spareWrite (:43) + unknown" ] do
+                  let! hint = hintAt s views marker
+                  Expect.equal (hintText hint) expected $"the hint at %s{marker}"
+                  Expect.equal (text [ "tooltip" ] hint) expected $"the tooltip at %s{marker}"
+
+              let! hidden = hintAt s views "@fHidden"
+              let readers = locationsOf hidden "1 binding"
+              Expect.equal [ for l in readers -> num [ "range"; "start"; "line" ] l ] [ markerLine s views "@bAttr" ] "the reader links to its binding"
+          }
+
+          testTask "one line's hints come in order" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "bindings", "on" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! (hints: JsonNode list) = hintsAt s views "@mirrorWrite"
+              Expect.equal hints.Length 2 "the write's hint and the binding's"
+              Expect.isNull (below [ "tooltip" ] hints.[0]) "the write hint, which has no tooltip, comes first"
+              Expect.equal (hintText hints.[1]) "reads Count · woken by bump (:40)" "then the binding hint"
+          }
+
+          testTask "a toggle shows everything and hides it again" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "everything", "toggle" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! before = hintsAt s views "@bAttr"
+              Expect.isEmpty before "hidden until toggled"
+              let! sent = settledHintRefreshes s
+              let! answer = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+              Expect.isNull answer "answered with null"
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s > sent)
+              let! binding = hintAt s views "@bAttr"
+              Expect.equal (hintText binding) "reads Hidden · nothing writes it" "the binding hint shows"
+              let! signal = hintAt s views "@vhidden"
+              Expect.equal (hintText signal) "read by 1 binding · never written" "and the signal's creation hint"
+              do! Task.Delay 800
+              let! shownSent = settledHintRefreshes s
+              let! _ = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+              do! eventually "the client was asked to refresh hints again" (fun () -> hintRefreshes s > shownSent)
+              let! after = hintsAt s views "@bAttr"
+              Expect.isEmpty after "hidden again"
+          }
+
+          testTask "a held toggle key flips once" {
+              let! s =
+                  startSessionWith viewDir [ viewProject ] true (fun server ->
+                      enable server
+                      setHints server [ "everything", "toggle"; "holdDelayMs", 300 ])
+                  |> within
+
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+
+              for _ in 1..20 do
+                  let! _ = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+                  do! Task.Delay 30
+
+              let! hint = hintAt s views "@bAttr"
+              Expect.equal (hintText hint) "reads Hidden · nothing writes it" "the first press flipped it and the 19 repeats did not"
+          }
+
+          testTask "a hold shows its switches until the presses stop" {
+              let! s =
+                  startSessionWith viewDir [ viewProject ] true (fun server ->
+                      enable server
+                      setHints server [ "bindings", "hold"; "holdDelayMs", 300 ])
+                  |> within
+
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! before = hintsAt s views "@bText"
+              Expect.isEmpty before "hidden until held"
+              let! sent = settledHintRefreshes s
+              // A held key: presses 30 ms apart for 600 ms, and until the first press's refresh has come
+              let held = Stopwatch.StartNew()
+
+              while held.ElapsedMilliseconds < 600L || hintRefreshes s = sent do
+                  if held.Elapsed > TimeSpan.FromSeconds 60. then
+                      failtest "timed out waiting for the hold's refresh"
+
+                  let! _ = execute s.Lsp "ranvier.hold" (asArgs [ "bindings" ])
+                  do! Task.Delay 30
+
+              let! during = hintAt s views "@bText"
+              Expect.equal (hintText during) "reads Count · woken by bump (:40)" "shown right after the last press"
+              let atLast = hintRefreshes s
+              do! Task.Delay 1000
+              do! eventually "the release's refresh" (fun () -> hintRefreshes s > atLast)
+              let! after = hintsAt s views "@bText"
+              Expect.isEmpty after "hidden a second after the last press"
+          }
+
+          testTask "held wakes show as hints and never as lenses" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "wakes", "hold" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let isWake (l: JsonNode) = text [ "data"; "kind" ] l = "ranvierWake"
+              let! lenses = lensesOf s views
+              Expect.isFalse (lenses |> List.exists isWake) "no wake lens before the hold"
+              let! _ = execute s.Lsp "ranvier.hold" null
+              let! atEffect = hintsAt s views "@mirrorEffect"
+              Expect.exists atEffect (fun h -> (hintText h).StartsWith "woken by") "the effect's wake shows as a hint"
+              let! held = lensesOf s views
+              Expect.isFalse (held |> List.exists isWake) "and not as a lens"
+          }
+
+          testTask "a command for a switch in another mode sends nothing" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "bindings", "on" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! hintsBefore = settledHintRefreshes s
+              let! lensesBefore = settledRefreshes s
+              let! _ = execute s.Lsp "ranvier.toggle" (named [ "bindings" ])
+              let! _ = execute s.Lsp "ranvier.hold" (named [ "bindings" ])
+              do! Task.Delay 500
+              let! hintsAfter = settledHintRefreshes s
+              Expect.equal hintsAfter hintsBefore "no hint refresh"
+              Expect.equal (refreshes s) lensesBefore "no lens refresh"
+              Expect.isFalse s.Server.HasHoldTimer "no hold timer"
+              let! hint = hintAt s views "@bText"
+              Expect.equal (hintText hint) "reads Count · woken by bump (:40)" "the binding hint still shows"
+          }
+
+          testTask "an edit after a toggle keeps the display" {
+              let! s = startSessionWith viewDir [ viewProject ] true (fun server -> enable server; setHints server [ "everything", "toggle" ]) |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ views ]
+              let! sent = settledHintRefreshes s
+              let! _ = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+              do! eventually "the toggle's refresh" (fun () -> hintRefreshes s > sent)
+              let! toggled = settledHintRefreshes s
+              do! s.Lsp.DidChange(views, 1, append s views "\nlet private appendedSignal = createSignal 0 // @appended\n")
+              do! eventually "the edit published" (fun () -> hasVersion s views 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              do! eventually "the client was asked to refresh hints" (fun () -> hintRefreshes s > toggled)
+              let! binding = hintAt s views "@bAttr"
+              Expect.equal (hintText binding) "reads Hidden · nothing writes it" "everything still shows"
+              let! added = hintAt s views "@appended"
+              Expect.equal (hintText added) "not read · never written" "and the new signal has its hint"
+          }
+
+          testTask "turning it off during a hold leaves no timer behind" {
+              let! s =
+                  startSessionWith viewDir [ viewProject ] true (fun server ->
+                      enable server
+                      setHints server [ "bindings", "hold"; "holdDelayMs", 300 ])
+                  |> within
+
+              use _ = disposing s
+              do! openAndSettle s [ views ]
+              let! _ = execute s.Lsp "ranvier.hold" (named [ "bindings" ])
+              Expect.isTrue s.Server.HasHoldTimer "the hold set the timer"
+              off s.Server
+              Expect.isFalse s.Server.HasHoldTimer "the off disposed it"
+              let! settled = settledHintRefreshes s
+              do! Task.Delay 1000
+              Expect.equal (hintRefreshes s) settled "no refresh after the withdrawal's"
+          }
+
+          testTask "with the analysis off the commands change nothing" {
+              let! s = startSessionWith viewDir [ viewProject ] true ignore |> within
+              use _ = disposing s
+              do! openAll s [ views ]
+              do! eventually "Views.fs published" (fun () -> hasVersion s views 0)
+              do! s.Server.Publisher.Barrier()
+              // Modes the commands would act on, were the analysis on
+              setHints s.Server [ "bindings", "hold"; "everything", "toggle" ]
+              let lensesBefore, hintsBefore = refreshes s, hintRefreshes s
+              let! hold = execute s.Lsp "ranvier.hold" null
+              let! toggle = execute s.Lsp "ranvier.toggle" (named [ "everything" ])
+              Expect.isNull hold "ranvier.hold is answered with null"
+              Expect.isNull toggle "ranvier.toggle is answered with null"
+              do! Task.Delay 500
+              Expect.equal (hintRefreshes s) hintsBefore "no hint refresh"
+              Expect.equal (refreshes s) lensesBefore "no lens refresh"
+              Expect.isFalse s.Server.HasHoldTimer "no hold timer"
+              Expect.isNone s.Server.Reactive "and no analysis"
+              // The toggle changed nothing: once the analysis is on, everything is still hidden
+              enable s.Server
+              do! idle (serviceOf s)
+              let! write = hintAt s views "@vbump"
+              Expect.equal (hintText write) "updates 2 bindings · now" "the analysis's hints are there"
+              let! binding = hintsAt s views "@bAttr"
+              Expect.isEmpty binding "but not everything's"
           } ]

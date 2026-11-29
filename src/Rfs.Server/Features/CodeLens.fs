@@ -119,32 +119,58 @@ let private siteRange (s: Site) : LspRange =
         { Line = uint32 (max 0 (s.EndLine - 1))
           Character = uint32 (max 0 s.EndColumn) } }
 
-/// The Ranvier lenses of `path` from the project's last graph: site, data kind and title. None while the project has no
-/// graph.
-let private ranvierTitled (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (Site * string * string) list =
-    match reactive.GraphOf graph with
-    | ValueSome g ->
-        [ for l in Queries.wakeLenses g path -> l.At, "ranvierWake", Queries.LensText.wake l ]
-    | ValueNone -> []
+/// The text of a wake lens: in full while everything shows
+let private wakeTitle (full: bool) (lens: Queries.WakeLens) : string =
+    Queries.LensText.wakeWith (if full then Queries.LensText.full else Queries.LensText.short) lens
 
-/// The (0-based line, title) of each Ranvier lens `path` has now: what a client shows, to tell whether it must ask again
-let internal ranvierTitles (reactive: ReactiveService) (graph: ProjectGraph) (path: string) : (int * string) list =
-    [ for site, _, title in ranvierTitled reactive graph path -> site.Line - 1, title ]
+/// The Ranvier lenses of `path` from the project's last graph that `shown` shows as lenses: site, data kind and title.
+/// None while the project has no graph.
+let private ranvierTitled
+    (reactive: ReactiveService)
+    (graph: ProjectGraph)
+    (path: string)
+    (shown: HintDisplay.HintShown)
+    : (Site * string * string) list =
+    if not shown.WakeLenses then
+        []
+    else
+        match reactive.GraphOf graph with
+        | ValueSome g ->
+            [ for l in Queries.wakeLenses g path -> l.At, "ranvierWake", wakeTitle shown.Everything l ]
+        | ValueNone -> []
+
+/// The (0-based line, title) of each Ranvier lens `path` has now under `shown`: what a client shows, to tell whether it
+/// must ask again
+[<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+let internal ranvierTitles
+    (reactive: ReactiveService)
+    (graph: ProjectGraph)
+    (path: string)
+    (shown: HintDisplay.HintShown)
+    : (int * string) list =
+    [ for site, _, title in ranvierTitled reactive graph path shown -> site.Line - 1, title ]
 
 /// The Ranvier lenses of `path`, unresolved. A method of its own, which `lenses` only calls while the analysis runs: the
 /// state machine of `lenses` names no Rfs.Reactive type, so with the option off the JIT loads no Rfs.Reactive.dll.
 [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
-let private ranvierLenses (reactive: ReactiveService) (graph: ProjectGraph) (path: string) (uri: string) : CodeLens[] =
-    [| for site, kind, _ in ranvierTitled reactive graph path ->
+let private ranvierLenses
+    (reactive: ReactiveService)
+    (graph: ProjectGraph)
+    (path: string)
+    (uri: string)
+    (shown: HintDisplay.HintShown)
+    : CodeLens[] =
+    [| for site, kind, _ in ranvierTitled reactive graph path shown ->
            { Range = siteRange site
              Command = None
              Data = Some(makeData uri kind (site.Line - 1) site.Column) } |]
 
 /// Non-blocking CodeLens generation over `ProjectGraph.LatestParse` for both `.fs` and `.fsi`, and the Ranvier lenses
-/// while the analysis runs.
+/// `shown` shows while the analysis runs.
 let internal lenses
     (config: FSharpConfig)
     (reactive: ReactiveService option)
+    (shown: HintDisplay.HintShown)
     (graph: ProjectGraph)
     (path: string)
     (ct: CancellationToken)
@@ -152,7 +178,7 @@ let internal lenses
     if String.Equals(config.LineLens.Enabled, "replaceCodeLens", StringComparison.OrdinalIgnoreCase) then
         match reactive with
         | None -> Task.FromResult(Some [||])
-        | Some service -> Task.FromResult(Some(ranvierLenses service graph path (Paths.toUri path)))
+        | Some service -> Task.FromResult(Some(ranvierLenses service graph path (Paths.toUri path) shown))
     elif not config.CodeLenses.SignatureEnabled && not config.CodeLenses.ReferencesEnabled && reactive.IsNone then
         Task.FromResult(Some [||])
     else
@@ -165,7 +191,7 @@ let internal lenses
             let ranvier =
                 match reactive with
                 | None -> [||]
-                | Some service -> ranvierLenses service graph path uri
+                | Some service -> ranvierLenses service graph path uri shown
 
             let ranvierLines = System.Collections.Generic.HashSet<int>()
 
@@ -511,12 +537,13 @@ let internal ranvierCommand (uri: string) (line: int) (char: int) (title: string
           Command = "fsharp.showReferences"
           Arguments = Some [| JValue uri :> JToken; posJson; locsJson |] }
 
-/// The command of the Ranvier wake lens at (line, char), from the project's last graph: an empty one when the
-/// analysis is off, the project has no graph, or the graph has no such lens. A method of its own, so the state machine
-/// of `resolve` names no Rfs.Reactive type.
+/// The command of the Ranvier wake lens at (line, char), from the project's last graph, with its text in full when
+/// `full`: an empty one when the analysis is off, the project has no graph, or the graph has no such lens. A method of
+/// its own, so the state machine of `resolve` names no Rfs.Reactive type.
 [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
 let private ranvierResolved
     (reactive: ReactiveService option)
+    (full: bool)
     (graph: ProjectGraph)
     (path: string)
     (uri: string)
@@ -532,14 +559,16 @@ let private ranvierResolved
         match service.GraphOf graph with
         | ValueSome g ->
             match Queries.wakeLenses g path |> List.tryFind (fun l -> at l.At) with
-            | Some l -> ranvierCommand uri line char (Queries.LensText.wake l) l.WriteSites
+            | Some l -> ranvierCommand uri line char (wakeTitle full l) l.WriteSites
             | None -> none
         | ValueNone -> none
 
+/// Resolves a lens; a Ranvier wake lens's title is in full when `full` (everything shows)
 let internal resolve
     (scope: References.Scope)
     (ownersOf: string -> ProjectGraph list)
     (reactive: ReactiveService option)
+    (full: bool)
     (lens: CodeLens)
     (ct: CancellationToken)
     : Task<CodeLens> =
@@ -585,7 +614,7 @@ let internal resolve
                 elif kind = "ranvierWake" then
                     return
                         { lens with
-                            Command = Some(ranvierResolved reactive graph path uri line char) }
+                            Command = Some(ranvierResolved reactive full graph path uri line char) }
                 else
                     return
                         { lens with

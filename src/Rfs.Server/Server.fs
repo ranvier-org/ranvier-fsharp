@@ -36,6 +36,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let notices = new RestartNotices(host, workspace, publisher, client)
     // While FSharpConfig.RanvierAnalysis is on: switched under configGate, read anywhere
     let mutable reactive: ReactiveService option = None
+    // The Ranvier hint display: the RanvierHints setting and what ranvier.hold and ranvier.toggle made of it. displayGate
+    // owns display and holdTimer, and is taken inside configGate, never around it; shown is written under it and read
+    // anywhere, and is a new object only when what shows changes.
+    let displayGate = obj ()
+    let mutable display = HintDisplay.initial FSharpConfig.Default.RanvierHints
+    let mutable shown: HintDisplay.HintShown = HintDisplay.shown display
+    // Made by the first hold and set to the next hide time; disposed when the analysis goes off
+    let mutable holdTimer: Timer = null
 
     do
         workspace.OnLoaded(fun graph ->
@@ -124,6 +132,10 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable lensTitles: Set<string * int * string> = Set.empty
     // Graph thread: the (path, line, text) of every Ranvier hint the client was last told about
     let mutable hintTexts: Set<string * int * string> = Set.empty
+    // Any thread: how many computations of the told sets have begun; graph thread: the latest begun that was told. A
+    // computation that begins later reads a graph and a display at least as new.
+    let mutable toldBegun = 0L
+    let mutable toldLatest = 0L
     // Graph thread: each project's hazard diagnostics, with the path they were found under; null until the analysis
     // publishes, and once it is off
     let mutable hazardsOf: System.Collections.Generic.Dictionary<ProjectGraph, (string * Rfs.Lsp.Diagnostic) list> = null
@@ -166,14 +178,15 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         if canRefreshHints && Volatile.Read &disposed = 0 then
             askForHints ()
 
-    /// The (path, line, title) of every Ranvier lens of the open documents, from each project's last graph. Any thread:
-    /// the reactive worker computes them.
-    let lensTitlesOf (service: ReactiveService) : Set<string * int * string> =
+    /// The (path, line, title) of every Ranvier lens of the open documents that `showing` shows, from each project's last
+    /// graph. Any thread: the reactive worker and a display change compute them.
+    let lensTitlesOf (service: ReactiveService) (showing: HintDisplay.HintShown) : Set<string * int * string> =
         set
             [ for d in documents.All do
                   match workspace.OwnersOf d.Path with
                   | graph :: _ ->
-                      for line, title in CodeLens.ranvierTitles service graph d.Path -> d.Path.ToUpperInvariant(), line, title
+                      for line, title in CodeLens.ranvierTitles service graph d.Path showing ->
+                          d.Path.ToUpperInvariant(), line, title
                   | [] -> () ]
 
     /// Graph thread: asks the client for its lenses again when the open documents' Ranvier lenses are not the ones it
@@ -185,14 +198,15 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             if canRefreshLenses then
                 askForLenses ()
 
-    /// The (path, line, text) of every Ranvier hint of the open documents, from each project's last graph. Any thread:
-    /// the reactive worker computes them.
-    let hintTextsOf (service: ReactiveService) : Set<string * int * string> =
+    /// The (path, line, text) of every Ranvier hint of the open documents that `showing` shows, from each project's last
+    /// graph. Any thread: the reactive worker and a display change compute them.
+    let hintTextsOf (service: ReactiveService) (showing: HintDisplay.HintShown) : Set<string * int * string> =
         set
             [ for d in documents.All do
                   match workspace.OwnersOf d.Path with
                   | graph :: _ when not (d.Path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase)) ->
-                      for line, text in RanvierHints.hintTexts service graph d.Path -> d.Path.ToUpperInvariant(), line, text
+                      for line, text in RanvierHints.hintTexts service graph d.Path showing ->
+                          d.Path.ToUpperInvariant(), line, text
                   | _ -> () ]
 
     /// Graph thread: asks the client for its hints again when the open documents' Ranvier hints are not the ones it last
@@ -203,6 +217,19 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
             if canRefreshHints then
                 askForHints ()
+
+    /// Graph thread: the sets computation `ticket` made under `computedWith` are told, unless the display has moved on
+    /// since (the change's own computation follows: ruling 9) or one begun later was told already
+    let tell
+        (ticket: int64)
+        (computedWith: HintDisplay.HintShown)
+        (titles: Set<string * int * string>)
+        (texts: Set<string * int * string>)
+        =
+        if obj.ReferenceEquals(Volatile.Read &shown, computedWith) && ticket > toldLatest then
+            toldLatest <- ticket
+            refreshLenses titles
+            refreshHints texts
 
     /// Graph thread: a project's hazards replace its last, and the publisher gets what every project has
     let publishHazards (graph: ProjectGraph) (hazards: (string * Rfs.Lsp.Diagnostic) list) =
@@ -226,12 +253,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
 
         publisher.SetRanvierDiagnosticsNow merged
 
-    /// On the reactive worker, after a project's graph is rebuilt: its hazards and the open documents' lens titles are
-    /// computed here, and only the results go to the graph thread
+    /// On the reactive worker, after a project's graph is rebuilt: its hazards and the open documents' lens titles and
+    /// hint texts under the display now are computed here, and only the results go to the graph thread
     let onGraph (owner: ReactiveService ref) (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
         let hazards = RanvierDiagnostics.ofGraph built
-        let titles = lensTitlesOf owner.Value
-        let texts = hintTextsOf owner.Value
+        let ticket = Interlocked.Increment &toldBegun
+        let computedWith = Volatile.Read &shown
+        let titles = lensTitlesOf owner.Value computedWith
+        let texts = hintTextsOf owner.Value computedWith
 
         try
             host.Post(fun () ->
@@ -240,11 +269,98 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 match Volatile.Read &reactive with
                 | Some current when obj.ReferenceEquals(current, owner.Value) ->
                     publishHazards graph hazards
-                    refreshLenses titles
-                    refreshHints texts
+                    tell ticket computedWith titles texts
                 | _ -> ())
         with :? ObjectDisposedException ->
             ()
+
+    /// After a display change: the open documents' lens titles and hint texts under `computedWith`, computed off the
+    /// graph thread, then told on it (ruling 9)
+    let redraw (service: ReactiveService) (computedWith: HintDisplay.HintShown) =
+        let ticket = Interlocked.Increment &toldBegun
+
+        Task.Run(fun () ->
+            try
+                let titles = lensTitlesOf service computedWith
+                let texts = hintTextsOf service computedWith
+
+                host.Post(fun () ->
+                    match Volatile.Read &reactive with
+                    | Some current when obj.ReferenceEquals(current, service) -> tell ticket computedWith titles texts
+                    | _ -> ())
+            with
+            | :? ObjectDisposedException -> ()
+            | ex -> eprintfn "[ranvierautocomplete] redrawing the Ranvier hints failed: %O" ex)
+        |> ignore
+
+    /// Under displayGate: sets the hold timer to the next hide time, making it at the first, or disarms it when no switch
+    /// is held
+    let rec armHoldTimer (now: int64) =
+        match HintDisplay.nextExpiry display with
+        | Some hideAt ->
+            if isNull holdTimer then
+                holdTimer <- new Timer(TimerCallback(fun _ -> holdTimerFired ()), null, Timeout.Infinite, Timeout.Infinite)
+
+            holdTimer.Change(max 0L (hideAt - now), int64 Timeout.Infinite) |> ignore
+        | None ->
+            if not (isNull holdTimer) then
+                holdTimer.Change(Timeout.Infinite, Timeout.Infinite) |> ignore
+
+    /// Under displayGate: `next` becomes the display. When what shows changes while the analysis runs, the open documents'
+    /// lenses and hints are drawn again; then the hold timer is set.
+    and showDisplay (next: HintDisplay.HintDisplay) (now: int64) =
+        display <- next
+        let nextShown = HintDisplay.shown next
+
+        if nextShown <> Volatile.Read &shown then
+            Volatile.Write(&shown, nextShown)
+
+            match Volatile.Read &reactive with
+            | Some service -> redraw service nextShown
+            | None -> ()
+
+        armHoldTimer now
+
+    /// The hold timer's callback: the holds whose time is up end. A call that comes after the timer was disposed finds
+    /// none.
+    and holdTimerFired () =
+        try
+            lock displayGate (fun () ->
+                if not (isNull holdTimer) then
+                    let now = Environment.TickCount64
+                    showDisplay (HintDisplay.expire now display) now)
+        with ex ->
+            eprintfn "[ranvierautocomplete] the Ranvier hint hold timer failed: %O" ex
+
+    /// A ranvier.hold or ranvier.toggle press, applied at once. Nothing happens once the analysis is off: switchReactive
+    /// clears reactive before it takes displayGate, so a press that gets the gate after the reset makes no timer.
+    let press (command: string) (arguments: JToken[] option) =
+        lock displayGate (fun () ->
+            if (Volatile.Read &reactive).IsSome then
+                let now = Environment.TickCount64
+                let names = HintDisplay.targets arguments
+                let current = HintDisplay.expire now display
+
+                let next =
+                    if command = "ranvier.hold" then
+                        HintDisplay.hold now names current
+                    else
+                        HintDisplay.toggle now names current
+
+                showDisplay next now)
+
+    /// Under configGate, as the analysis goes off: the hold timer goes, and the display starts again from the setting
+    let resetDisplay () =
+        lock displayGate (fun () ->
+            if not (isNull holdTimer) then
+                holdTimer.Dispose()
+                holdTimer <- null
+
+            display <- HintDisplay.initial (Volatile.Read &config).RanvierHints
+            let reset = HintDisplay.shown display
+
+            if reset <> Volatile.Read &shown then
+                Volatile.Write(&shown, reset))
 
     /// Under configGate: starts the Ranvier analysis, which queues every settled file. A method of its own: the consumer
     /// it gives the service names Rfs.Reactive's types, which switchReactive, run at every shutdown, does not.
@@ -266,6 +382,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         | None when on && Volatile.Read &disposed = 0 -> startReactive ()
         | Some service when not on ->
             Volatile.Write(&reactive, None)
+            resetDisplay ()
             // Before the disposal: the hazards are withdrawn whatever the service is doing
             publisher.ClearRanvierDiagnostics()
 
@@ -288,6 +405,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             let previous = Volatile.Read &config
             let updated = FSharpConfig.UpdateFromJson previous token
             Volatile.Write(&config, updated)
+
+            // Every change, a holdDelayMs one included: a switch whose mode stays keeps its toggle and its hold
+            if updated.RanvierHints <> previous.RanvierHints then
+                lock displayGate (fun () ->
+                    let now = Environment.TickCount64
+                    showDisplay (HintDisplay.configure updated.RanvierHints display |> HintDisplay.expire now) now)
 
             if updated.RanvierAnalysis <> previous.RanvierAnalysis then
                 switchReactive updated.RanvierAnalysis)
@@ -537,6 +660,8 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     member internal _.Reactive: ReactiveService option = Volatile.Read &reactive
     /// Applies a settings object as workspace/didChangeConfiguration does. For tests.
     member internal _.UpdateConfig(settings: JToken) : unit = updateConfig settings
+    /// Whether the hold timer exists. For tests.
+    member internal _.HasHoldTimer: bool = lock displayGate (fun () -> not (isNull holdTimer))
     member _.Host = host
     member _.Workspace = workspace
     member internal _.Documents = documents
@@ -867,6 +992,10 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                             Some
                                 { ResolveProvider = Some true
                                   WorkDoneProgress = None }
+                        ExecuteCommandProvider =
+                            Some
+                                { Commands = [| "ranvier.hold"; "ranvier.toggle" |]
+                                  WorkDoneProgress = None }
                         InlineValueProvider = inlineValueCap
                         ColorProvider = Some(U3.C1 true)
                         SignatureHelpProvider =
@@ -1027,7 +1156,11 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 try
                     do! publisher.Barrier().WaitAsync(TimeSpan.FromMinutes 10., ct) |> Async.AwaitTask
                     let scope = makeScope ()
-                    let! resolved = CodeLens.resolve scope workspace.OwnersOf (Volatile.Read &reactive) lens ct |> Async.AwaitTask
+                    let full = (Volatile.Read &shown).Everything
+
+                    let! resolved =
+                        CodeLens.resolve scope workspace.OwnersOf (Volatile.Read &reactive) full lens ct |> Async.AwaitTask
+
                     return Ok resolved
                 with ex ->
                     return handleReadExn "codeLens/resolve" lens ex
@@ -1055,8 +1188,11 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                     p
                     ct)
         member _.TextDocumentCodeLens(p: CodeLensParams) =
+            // What shows when the request arrives
+            let showing = Volatile.Read &shown
+
             readingAny "codeLens" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
-                CodeLens.lenses (Volatile.Read &config) (Volatile.Read &reactive) graph path ct)
+                CodeLens.lenses (Volatile.Read &config) (Volatile.Read &reactive) showing graph path ct)
         member _.TextDocumentColorPresentation(p: ColorPresentationParams) =
             readingSyntax
                 "colorPresentation"
@@ -1224,6 +1360,9 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 readingAny "inlayHint" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
                     InlayHints.provide (Volatile.Read &config).InlayHints graph path p.Range ct)
             | Some service ->
+                // What shows when the request arrives: a hold that ends while the hints are made does not cut them short
+                let showing = Volatile.Read &shown
+
                 readingAny "inlayHint" None (fun () -> Paths.ofUri p.TextDocument.Uri) (fun graph path ct ->
                     task {
                         let! own = InlayHints.provide (Volatile.Read &config).InlayHints graph path p.Range ct
@@ -1236,7 +1375,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                             | Some hints ->
                                 let! text = graph.LatestParse(path, ct)
                                 let lines = text.Text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')
-                                return Some(Array.append hints (RanvierHints.hints service graph path lines p.Range))
+                                return Some(Array.append hints (RanvierHints.hints service graph path lines p.Range showing))
                     })
 
         member _.TextDocumentInlineValue(p: InlineValueParams) =
@@ -1396,7 +1535,21 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         member _.WorkspaceDidCreateFiles(_) = ignoreNotification
         member _.WorkspaceDidDeleteFiles(_) = ignoreNotification
         member _.WorkspaceDidRenameFiles(_) = ignoreNotification
-        member _.WorkspaceExecuteCommand(_) = notImplemented
+        /// ranvier.hold and ranvier.toggle, answered at once with null: the redraw a press calls for runs on its own. With
+        /// the analysis off every command is answered so and changes nothing.
+        member _.WorkspaceExecuteCommand(p: ExecuteCommandParams) =
+            match Volatile.Read &reactive with
+            | None -> async.Return(Ok None)
+            | Some _ ->
+                try
+                    match p.Command with
+                    | "ranvier.hold"
+                    | "ranvier.toggle" -> press p.Command p.Arguments
+                    | _ -> ()
+                with ex ->
+                    eprintfn "[ranvierautocomplete] workspace/executeCommand failed: %O" ex
+
+                async.Return(Ok None)
 
         member _.WorkspaceSymbol(p: WorkspaceSymbolParams) =
             async {
@@ -1529,6 +1682,7 @@ module Server =
               "textDocument/didSave"
               "workspace/didChangeConfiguration"
               "workspace/didChangeWatchedFiles"
+              "workspace/executeCommand"
               "textDocument/hover"
               "textDocument/definition"
               "textDocument/declaration"
