@@ -267,6 +267,17 @@ let tests =
                   "woken by 0 signals · 0 write sites"
                   "untrack (fun () -> selector.Get 2) reads nothing tracked"
 
+              // The lambda is walked below host's untrack, but it runs where spawn applies it: in spawned's effect.
+              Expect.equal
+                  (wakeText "Unknowns.fs" "spawned")
+                  "woken by 0 signals · 0 write sites + unknown"
+                  "spawn (fun () -> selector.Get 3)"
+
+              Expect.equal
+                  (wakeText "Unknowns.fs" "spawnHost")
+                  "woken by 0 signals · 0 write sites"
+                  "host runs the lambda nowhere: it hands it on"
+
           testCase "Graph.Current reads no node, and a dispatch builder's members stay unknown"
           <| fun () ->
               Expect.equal (wakeText "Ces.fs" "graphE") "woken by 1 signal · 0 write sites" "Graph.Current { return c.Value }"

@@ -28,3 +28,7 @@ let private picked = createSignal 0 // @picked
 let private selector = createSelector (fun () -> picked.Value) // @selector
 let private selectorRead = createEffect (fun () -> selector.Get 1 |> ignore) // @selectorRead
 let private selectorUntracked = createEffect (fun () -> untrack (fun () -> selector.Get 2) |> ignore) // @selectorUntracked
+
+// The same member in a lambda handed, from an untracked body, to a function that runs it in an effect of its own.
+let private spawn (f: unit -> bool) = createEffect (fun () -> f () |> ignore) // @spawned
+let private host = createEffect (fun () -> untrack (fun () -> spawn (fun () -> selector.Get 3)) |> ignore) // @spawnHost
