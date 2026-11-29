@@ -255,6 +255,18 @@ let tests =
               Expect.isTrue lens.Unknown "the helper's binding is out of sight"
               Expect.isFalse lens.WakesNothing "not dead"
 
+          testCase "a Ranvier member the model does not list, called in a tracked body, makes the lens unknown"
+          <| fun () ->
+              Expect.equal
+                  (wakeText "Unknowns.fs" "selectorRead")
+                  "woken by 0 signals · 0 write sites + unknown"
+                  "selector.Get 1 may read anything"
+
+              Expect.equal
+                  (wakeText "Unknowns.fs" "selectorUntracked")
+                  "woken by 0 signals · 0 write sites"
+                  "untrack (fun () -> selector.Get 2) reads nothing tracked"
+
           testCase "no wake lens on a binding"
           <| fun () ->
               let g = viewGraph.Force()

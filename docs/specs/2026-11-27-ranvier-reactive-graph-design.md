@@ -263,7 +263,8 @@ builder (section 6.3.2); its other changes are internal.
 - **Stays opaque.** `dispatch` bodies (they run inline or on a later drain), and any CE with a timing header
   (`debounce`, `throttle`, `throttleFirst`, `throttleLast`, `clock`) or a `debounced*`/`throttled*` source, since a timer
   sits between the write and the node. The same goes for a node-builder member outside the `Run(Delay …)` shape, and
-  any member or overload the model does not list.
+  any member or overload the model does not list. Such a member, called where tracking may be on, is also an unknown
+  read of the computation it runs in, so that computation's lens says `+ unknown`.
 - **Node-carrying structs.** In 0.2.4 the `and!` carriers, `withComparer`/`tryRead` wrappers and the
   `Editable`/`Projection`/`Lookup` descriptors are .NET structs that hold a node. A Ranvier type that implements
   `IReactive<'T>` or `ITryReactive<'T>` can hold a node, value type or not.

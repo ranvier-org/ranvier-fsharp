@@ -670,6 +670,13 @@ let private merge (ctx: Ctx) (taints: Taint list) =
       Fresh = taints |> List.exists (fun t -> t.Fresh)
       Run = runOf ctx }
 
+/// Code in these frames may run in a computation's tracking: no Untracked frame comes before the innermost Tracked one.
+/// A function body's or a lambda's tracking is its callers', which Join resolves.
+let private mayTrack (frames: Frame list) =
+    match frames |> List.tryFind (fun f -> f.IsTracked || f = Untracked) with
+    | Some Untracked -> false
+    | _ -> true
+
 let private lambdaParts (e: FSharpExpr) =
     match e with
     | Lambda(p, b) -> Some(p, b)
@@ -2428,8 +2435,14 @@ type private Walker(model: ApiModel, file: string) =
         | SetsComparer
         | Fallback _
         | RunsInNode _
-        | TimerGated
-        | Opaque -> w.OpaqueCall(ctx, at, obj, args)
+        | TimerGated -> w.OpaqueCall(ctx, at, obj, args)
+        | Opaque ->
+            // A Ranvier member the model does not list may read a node, tracked, in the computation it runs in: that
+            // computation reads something unknown. An untracked frame records no read.
+            if mayTrack ctx.Frames then
+                emit (Read(Unknown "a Ranvier member the model does not list", at, May, ctx.Frames))
+
+            w.OpaqueCall(ctx, at, obj, args)
 
     /// Runs each lambda argument in its slot, from slotCtx, and escapes each other argument. Its value is the lambdas'.
     member w.RunSlots(ctx: Ctx, slotCtx: Ctx, at: Site, slots: (int * Slot) list, args: FSharpExpr list) : Flow =

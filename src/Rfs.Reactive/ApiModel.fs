@@ -103,7 +103,8 @@ type Role =
     /// withComparer and tryRead: the value is the argument's at that index. Comparer: withComparer, which gives the CE
     /// that binds it a custom key comparer; outside a node CE it is Opaque.
     | Wraps of source: int * comparer: bool
-    /// A Ranvier member this release does not model.
+    /// A Ranvier member this release does not model. Called where tracking may be on, it is an unknown read of the
+    /// computation it runs in.
     | Opaque
 
 /// Roles of the Ranvier core API, keyed by DeclaringEntity.FullName + "." + CompiledName. A CE builder member is keyed

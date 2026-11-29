@@ -22,3 +22,9 @@ let bump () =
 let upd () =
     let u = createSignal 0 // @u
     Signal.update u (fun v -> v + 1) // @update
+
+// A Ranvier member the model does not list (a selector's Get), called in a tracked body and in an untracked one.
+let private picked = createSignal 0 // @picked
+let private selector = createSelector (fun () -> picked.Value) // @selector
+let private selectorRead = createEffect (fun () -> selector.Get 1 |> ignore) // @selectorRead
+let private selectorUntracked = createEffect (fun () -> untrack (fun () -> selector.Get 2) |> ignore) // @selectorUntracked
