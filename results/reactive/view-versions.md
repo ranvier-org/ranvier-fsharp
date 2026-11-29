@@ -17,11 +17,11 @@ The view assemblies report `Version=0.0.0.0`, so a release is known only from th
 
 | Assembly | Package id that carries the dll | Candidate versions it carries | Versions the local cache holds (measured) |
 |---|---|---|---|
-| `Ranvier.View` | `Ranvier.View` | 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0, 0.7.0 | 0.1.0-alpha.3, 0.1.1-alpha.1, 0.1.1, 0.1.44, 0.1.45, 0.1.49 (+rc.1 to rc.5, one `rc.3.local.1`), 0.1.50, 0.1.99-test, 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0 (restored from nuget.org for the 0.1.6 release task), 0.7.0 |
+| `Ranvier.View` | `Ranvier.View` | 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0, 0.7.0 | 0.1.0-alpha.3, 0.1.1-alpha.1, 0.1.1, 0.1.44, 0.1.45, 0.1.49 (+rc.1 to rc.5, one `rc.3.local.1`), 0.1.50, 0.1.99-test, 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0 (restored from nuget.org for the 0.1.7 release task), 0.7.0 |
 | `Ranvier.View.Dom` | `Ranvier.View.Dom` | 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0, 0.7.0 (each pins `Ranvier.View [same version]` exactly, documentation: nuspec) | the same list as `Ranvier.View` |
 | `Ranvier.Css` | **`Ranvier.Css.Core`** (source project `src/Ranvier.Css`). The package `Ranvier.Css` (`src/Ranvier.Css.Package`) is a metapackage from 0.1.1 on: no `lib` folder, it depends on `Ranvier.Css.Core` and `Ranvier.Css.Bindings`. | 0.1.1, 0.2.0, 0.3.0, 0.3.1 (the `Ranvier.Css.Core` version equals the `Ranvier.Css` version) | `ranvier.css.core`: 0.1.1-alpha.4, 0.1.1, 0.2.0, 0.3.0, 0.3.1. `ranvier.css`: 0.1.0-alpha.3 to 0.1.1-alpha.3 carry a dll, 0.1.1-alpha.4, 0.1.1, 0.2.0, 0.3.0, 0.3.1 do not |
 | `Ranvier.Css.View` | `Ranvier.Css.View` | 0.1.1, 0.2.0, 0.3.0, 0.3.1, 0.3.2 | 0.1.1-alpha.1, 0.1.1, 0.2.0, 0.3.0, 0.3.1, 0.3.2 |
-| `Ranvier.View.WebCore.Hmr` | `Ranvier.View.WebCore.Hmr` (`lib\net10.0` only) | 0.1.3 to 0.1.8 | 0.1.1 to 0.1.8 (0.1.6, 0.1.7 and 0.1.8 restored from nuget.org for the 0.1.6 release task) |
+| `Ranvier.View.WebCore.Hmr` | `Ranvier.View.WebCore.Hmr` (`lib\net10.0` only) | 0.1.3 to 0.1.8 | 0.1.1 to 0.1.8 (0.1.6, 0.1.7 and 0.1.8 restored from nuget.org for the 0.1.7 release task) |
 
 Dependency floors of the carrying packages (documentation: nuspec in the cache):
 
@@ -187,7 +187,7 @@ relies on the callers above (root build, arm remount). I did not trace every pat
 `Element.For` runs at template build: `member _.For (items, body) = items |> Seq.collect body |> Array.ofSeq`
 (HtmlDsl.fs:7123-7124, identical in all six; doc "the result is static structure", TemplateSugar.fs:83).
 
-**The reconcile and arm paths, read by hand (the 0.1.6 release task).** Lines are Mounting.fs at eb5c51b, then at 2ecd89e after
+**The reconcile and arm paths, read by hand (the 0.1.7 release task).** Lines are Mounting.fs at eb5c51b, then at 2ecd89e after
 the semicolon. `ListRegion` (:3825-4359; :3651-4130) and `ArmRegion` (:4372-4610; :4143-4362) were diffed whole, ignoring
 whitespace, and every hunk was read. Both, with `RegionSite`, `sameArm` and `Post`, are the same text at 86baf3a, and Mounting.fs
 and Placement.fs at a82fc82 are the same blobs as at eb5c51b, so the reading holds for 0.3.0 to 0.7.0. The helpers they call
@@ -249,7 +249,7 @@ with a function-typed (or delegate-typed) parameter, sorted: the role is what `V
 types. The test `every view member of the fixture's releases classifies as the committed table says` re-derives the files of the
 fixture's three releases (Ranvier.View 0.7.0, Ranvier.Css 0.3.1, Ranvier.Css.View 0.3.2) from its references, and
 `every checked release's committed table is its baseline's` checks each checked release's file against its baseline's. For
-the 0.1.6 release every table was regenerated (after the 0.1.5 `ApiModel` change): each committed table came out the same,
+the 0.1.7 release every table was regenerated (after the 0.1.5 `ApiModel` change): each committed table came out the same,
 after `.gitattributes`' `eol=lf` (the tool writes CRLF).
 
 - **The surface `classify` covers** (`ViewModel.surface`, ruling X7), and so what each table lists: Ranvier.View entities under
@@ -274,7 +274,7 @@ after `.gitattributes`' `eol=lf` (the tool writes CRLF).
   | Ranvier.View.WebCore.Hmr | 0.1.4 to 0.1.8 | None (202 lines each). |
 
   0.6.0 equals 0.5.0, and 0.7.0 adds to 0.6.0 only the 86 lines of the SVG types, one type line and one constructor line each
-  (measured: the FULL listings of the 0.1.6 run).
+  (measured: the FULL listings of the 0.1.7 run).
 
 - **Ruling X8** (it replaces X4's "a release enters only when its column reads **same**"). A release R of a view assembly A
   enters `ViewModel.checkedVersions` when **all** of 1 to 5 hold, each recorded in this file with commit and file:line:
@@ -410,7 +410,7 @@ requires `Ranvier.View` 0.2.0 or higher (documentation: nuspec). I did not read 
 H is therefore **modelled**: `RunWith`'s component and props-factory arguments are props positions on the checked-list terms, at 0.1.3 only.
 Section 3.1 extends this to 0.1.8.
 
-### 3.1 Hmr 0.1.4 to 0.1.8 (the 0.1.6 release task)
+### 3.1 Hmr 0.1.4 to 0.1.8 (the 0.1.7 release task)
 
 Read with `gh api` from the Ranvier.View repository: `git/trees/<commit>:src/Ranvier.View.WebCore.Hmr` at each commit, and the
 files at a82fc82 (measured); the floors are the nuspecs in the package cache (documentation).
