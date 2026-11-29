@@ -276,6 +276,14 @@ let private pair (graph: ReactiveGraph) (w1: WriteInfo) (w2: WriteInfo) : Hazard
                 Some e
             | _, None, None -> None, None
 
+        // A post off the owning graph's thread is queued, and coalesces with later posts into one drain: the graph
+        // cannot see the thread, so it cannot prove the writes flush apart.
+        let verdict =
+            match verdict with
+            | Some Verdict.Violated when w1.Posted || w2.Posted ->
+                Some(Verdict.Unknown "a post off the graph's thread is queued, and may flush with the other write")
+            | v -> v
+
         match verdict, effect with
         | Some v, Some e ->
             Some

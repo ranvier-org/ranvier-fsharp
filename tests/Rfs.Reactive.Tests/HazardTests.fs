@@ -74,7 +74,8 @@ let private doubleRunGraph () : ReactiveGraph =
               EndColumn = 1 }
           MayRepeat = false
           MayRunUnseen = false
-          ReadBefore = [] }
+          ReadBefore = []
+          Posted = false }
 
     { Nodes =
         readOnlyDict [ a, node Signal false; b, node Signal false; binding, node Binding true ]

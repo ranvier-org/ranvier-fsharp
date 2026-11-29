@@ -96,6 +96,22 @@ let private byValue =
           "System.Int32"; "System.UInt32"; "System.Int64"; "System.UInt64"; "System.IntPtr"; "System.UIntPtr"
           "System.String"; "Microsoft.FSharp.Core.Unit" ]
 
+/// The 'T of a Signal<'T>, SignalPort<'T> or BridgeBuilder<'T>: the type of the values posted to it.
+let private postedType (t: FSharpType) : FSharpType option =
+    attempt None (fun () ->
+        let t = stripAbbrev t
+
+        if t.HasTypeDefinition && t.GenericArguments.Count = 1 then
+            Some t.GenericArguments[0]
+        else
+            None)
+
+/// A float: NaN over NaN wakes the readers, so a value of it may never settle, whatever it reads.
+let private isFloat (t: FSharpType) =
+    match fullNameOf t with
+    | Some("System.Double" | "System.Single") -> true
+    | _ -> false
+
 /// Types whose FSharp.Core equality, hashing, comparison and formatting run no code the walk cannot see and read no
 /// mutable state. Their generic arguments are checked on their own.
 let private plainData =
@@ -2339,6 +2355,67 @@ type private Walker(model: ApiModel, file: string) =
             | None -> w.Writes(ctx, at, target, Computed([], true))
 
             Refs []
+        | Posts index ->
+            // A write of the target, the receiver or the argument at index, whose value is the other argument.
+            let target, rest =
+                match index with
+                | None -> receiver (), args
+                | Some i ->
+                    w.EscapeRefs(ctx, at, receiver ())
+
+                    let target =
+                        match List.tryItem i args with
+                        | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
+                        | None -> []
+
+                    target, [ for j, a in List.indexed args do if j <> i then yield a ]
+
+            match List.tryLast rest with
+            | Some value -> w.WriteTo(ctx, at, target, value, None)
+            | None -> w.Writes(ctx, at, target, Computed([], true))
+
+            emit (Posted at)
+            Refs []
+        | Bridges certainty ->
+            emit (Create(at, Effect, false, ctx.Certainty, ctx.Frames))
+            callsOpaque ()
+            w.EscapeRefs(ctx, at, receiver ())
+
+            let refsAt (i: int) =
+                match List.tryItem i args with
+                | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
+                | None -> []
+
+            let source = refsAt 0
+            let target = refsAt 1
+
+            for a in List.skip (min 2 args.Length) args do
+                w.Escape(ctx, at, w.Walk(ctx, a))
+
+            // Each run of the bridge reads the source, then posts the source's value: the same reference, so only a
+            // float may not settle.
+            let run =
+                { ctx with
+                    Frames = Tracked(at, true) :: ctx.Frames
+                    Certainty = Must
+                    Block = at }
+
+            w.Reads(run, at, run.Frames, source)
+
+            let unsettled =
+                match List.tryItem 1 args |> Option.bind (fun a -> postedType a.Type) with
+                | Some t -> isFloat t
+                | None -> true
+
+            w.Writes({ run with Certainty = certainty }, at, target, Computed(source, unsettled))
+            emit (Posted at)
+            Refs []
+        | WrapsReceiver ->
+            others None
+
+            match obj with
+            | Some o -> w.Walk(ctx, o)
+            | None -> Refs []
         | Updates ->
             match args with
             | [ s; f ] ->
@@ -2529,8 +2606,8 @@ type private Walker(model: ApiModel, file: string) =
                 )
 
             // The CE's value is kept in its node. Run's value is the node, unless Run returns unit, or, when a probe
-            // ends on return! m, m.
-            let create (kind: NodeKind) (walks: unit -> Flow list) =
+            // ends on return! m, m. posts: the targets a bridge's node posts the body's value to.
+            let create (kind: NodeKind) (posts: NodeRef list option) (walks: unit -> Flow list) =
                 let created = events.Count
                 emit (Create(at, kind, false, ctx.Certainty, ctx.Frames))
 
@@ -2542,10 +2619,47 @@ type private Walker(model: ApiModel, file: string) =
                 for h in Option.toList header do
                     w.Escape(ctx, at, w.Walk({ ctx with Env = ctx.Env.SetItem(b, LCe(scope (Some at) false)) }, h))
 
-                for result in walks () do
+                // What a bridge posts is computed from what its body reads.
+                let posted = ValueScope()
+
+                if posts.IsSome then
+                    values.Push posted
+
+                let results =
+                    try
+                        walks ()
+                    finally
+                        if posts.IsSome then
+                            values.Pop() |> ignore
+
+                for result in results do
                     w.Escape(ctx, at, result)
 
                 mayInRun (created + 1) at
+
+                match posts with
+                | Some targets ->
+                    // The node's act posts the body's value when it differs from the last one posted. A value that is not
+                    // by value may be a new reference on each run.
+                    let unsettled =
+                        match obj |> Option.bind (fun o -> postedType o.Type) with
+                        | Some t ->
+                            attempt true (fun () ->
+                                not (
+                                    (fullNameOf t |> Option.exists byValue.Contains)
+                                    || (stripAbbrev t).TypeDefinition.IsEnum
+                                ))
+                        | None -> true
+
+                    let run =
+                        { ctx with
+                            Frames = Tracked(at, false) :: ctx.Frames
+                            Certainty = May
+                            Block = site body.Range }
+
+                    w.Writes(run, at, targets, Computed(List.distinct posted.Reads, posted.Opaque || unsettled))
+                    emit (Posted at)
+                | None -> ()
 
                 if state.Custom then
                     events[created] <- Create(at, kind, true, ctx.Certainty, ctx.Frames)
@@ -2555,15 +2669,9 @@ type private Walker(model: ApiModel, file: string) =
                 else
                     Refs(Node at :: List.distinct state.Tails)
 
-            match ce with
-            // The reader runs where it is called, or, given to code the walk cannot see, as an opaque lambda.
-            | Ce.Reader -> Fn(lambda, ctx.Env.SetItem(b, LCe(scope None false)), w.NextFn())
-            // Its result is the initial value, not a write.
-            | Ce.Signal ->
-                create NodeKind.Signal (fun () -> [ walk (scope (Some at) false) ctx.Frames ctx.Certainty ctx.Block ])
-            | Ce.Node(kind, slot) ->
-                // The node's evaluations. A bind's read is Must at the top of the body; the rest of a body that runs on
-                // some evaluations only is made May by mayInRun.
+            // A node and its evaluations. A bind's read is Must at the top of the body; the rest of a body that runs on
+            // some evaluations only is made May by mayInRun.
+            let node (kind: NodeKind) (slot: Slot) (posts: NodeRef list option) =
                 let inNode every =
                     match slot with
                     | Slot.Untracked -> Untracked :: Tracked(at, false) :: ctx.Frames
@@ -2583,7 +2691,23 @@ type private Walker(model: ApiModel, file: string) =
                         // A cold body may still reach a let!, through a member that leaves the phase open (Combine).
                         [ evaluation true ]
 
-                create kind walks
+                create kind posts walks
+
+            match ce with
+            // The reader runs where it is called, or, given to code the walk cannot see, as an opaque lambda.
+            | Ce.Reader -> Fn(lambda, ctx.Env.SetItem(b, LCe(scope None false)), w.NextFn())
+            // Its result is the initial value, not a write.
+            | Ce.Signal ->
+                create NodeKind.Signal None (fun () -> [ walk (scope (Some at) false) ctx.Frames ctx.Certainty ctx.Block ])
+            | Ce.Node(kind, slot) -> node kind slot None
+            // An effect whose act posts to the builder's target: the builder is its target's port (ApiModel.ports).
+            | Ce.Bridge ->
+                let target =
+                    match obj with
+                    | Some o -> w.RefsOf(ctx, w.Walk(ctx, o)) |> List.distinct
+                    | None -> []
+
+                node Effect Slot.Tracked (Some target)
         // A CE shape, delayed type or body the model does not classify.
         | _ -> w.Unmodelled(ctx, at, obj, args)
 
