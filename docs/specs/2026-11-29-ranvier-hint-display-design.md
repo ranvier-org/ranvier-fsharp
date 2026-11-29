@@ -142,12 +142,13 @@ The server advertises `executeCommandProvider.commands = [ "ranvier.hold"; "ranv
 - **The answer** comes at once, with `null`. The command never waits for the graph.
 - **Hold timing,** per switch, with the time of each press:
   - a press while the switch is not held shows it and sets its hide time to `holdDelayMs` after the press;
-  - a press while it is held (a repeat) sets its hide time to `max(150 ms, 3 × the gap since the previous press)`
+  - a press while it is held (a repeat) sets its hide time to `max(200 ms, 3 × the gap since the previous press)`
     after the press, capped at `holdDelayMs`;
   - at the hide time, with no newer press, the switch hides.
 
-  So a held key hides about 150 ms after release once it has started to repeat, and a quick tap shows for about
-  `holdDelayMs`. One timer serves all switches, set to the nearest hide time.
+  So a held key hides about 200 ms after release once it has started to repeat, and a quick tap shows for about
+  `holdDelayMs`. One timer serves all switches, set to the nearest hide time. The 700 ms and 200 ms come from the
+  spike (`results/reactive/hold-spike.md`): first repeats at 489–511 ms, repeat gaps up to 61 ms.
 - **Toggle** flips the switch's shown state on each press.
 - **Redraw.** When the set of shown switches changes, the server sends `workspace/inlayHint/refresh`, and
   `workspace/codeLens/refresh` when wake lenses are affected, through the existing `askForHints`/`askForLenses`, and
@@ -287,7 +288,7 @@ Today's write hints and wake lenses keep their text, apart from the reasons.
 
 - Wakes show as end-of-line hints while only a hold shows them, so code does not move.
 - The setting is one object, `FSharp.ranvierHints`; its defaults are today's display.
-- The hold timing in §5.2, and `holdDelayMs` = 700, pending the spike's numbers.
+- The hold timing in §5.2: `holdDelayMs` = 700 and a 200 ms repeat floor, fixed from the spike's numbers.
 - Toggles start hidden and are not kept across restarts.
 - `everything` shows kinds that are `off` too.
 - Field hints cover class fields as well as record fields (the same holder rule as the records spec).

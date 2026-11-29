@@ -26,7 +26,7 @@
 - Setting `RanvierHints` (`"FSharp.ranvierHints"`), an object with keys `writes`, `wakes`, `bindings`, `fields`, `everything`, `holdDelayMs`. Keys and modes are read case-insensitively.
 - Modes `off`, `on`, `hold`, `toggle`. Defaults: writes `on`, wakes `on`, bindings `off`, fields `off`, everything `off`, holdDelayMs `700`.
 - Commands `ranvier.hold` and `ranvier.toggle`, advertised in `executeCommandProvider.commands` in that order.
-- Hold: a first press holds until `holdDelayMs` after it; a repeat holds until `min(holdDelayMs, max(150, 3 × gap))` after it.
+- Hold: a first press holds until `holdDelayMs` after it; a repeat holds until `min(holdDelayMs, max(200, 3 × gap))` after it (200 from Task 1's spike; the design first had 150).
 - Toggle: a press flips only when it comes more than `holdDelayMs` after the previous `ranvier.toggle` arrival for that switch.
 - Order of hints on one line: write, binding, wake, field, signal creation; then by column.
 
@@ -181,8 +181,8 @@ val targets: arguments: Newtonsoft.Json.Linq.JToken[] option -> HintSwitch list 
   - `the setting parses, case-insensitively`: `UpdateFromJson Default {"FSharp":{"ranvierHints":{"Bindings":"HOLD","holdDelayMs":400}}}` gives `Bindings = Hold`, `HoldDelayMs = 400`, the rest default.
   - `an absent key keeps its value, an unknown key or mode is ignored`: after `{"RanvierHints":{"bindings":"on"}}` then `{"RanvierHints":{"fields":"sometimes","colour":"on"}}`, `Bindings = On`, `Fields = Off`.
   - `a first press holds for the hold delay`: bindings `Hold`; `hold 1000 None` → `Bindings` shown; `expire 1699` → shown; `expire 1700` → hidden; `nextExpiry` after the press = `Some 1700`.
-  - `repeats hold until three gaps after the last`: presses at 1000, 1500, 1533, 1566; `nextExpiry` = `Some(1566 + 150)` (3 × 33 = 99 < 150); `expire 1715` shown, `expire 1716` hidden.
-  - `a late repeat within three gaps keeps the hold` (Review Focus 1): presses at 1000, 1500, 1560, 1620; `expire 1789` → still shown (the 150 ms floor alone would have hidden it at 1770); a press at 1790 (gap 170 < 3 × 60) → `nextExpiry = Some 2300`.
+  - `repeats hold until three gaps after the last`: presses at 1000, 1500, 1533, 1566; `nextExpiry` = `Some(1566 + 200)` (3 × 33 = 99 < 200); `expire 1765` shown, `expire 1766` hidden.
+  - `a late repeat within three gaps keeps the hold` (Review Focus 1): presses at 1000, 1500, 1580, 1660; `expire 1889` → still shown (the 200 ms floor alone would have hidden it at 1860); a press at 1890 (gap 230 < 3 × 80) → `nextExpiry = Some 2580`.
   - `a repeat's hold is capped at the hold delay`: presses at 1000 and 1400 (gap 400, 3 × 400 = 1200); `nextExpiry = Some 2100`.
   - `a toggle flips on a press and back on the next`: everything `Toggle`; `toggle 1000 None` → `Everything`; `toggle 2000 None` → not.
   - `a held toggle key flips once` (Review Focus 2): everything `Toggle`; toggles at 1000 then every 33 ms to 3000 → `Everything` shown; a toggle at 3800 → hidden.
@@ -247,7 +247,7 @@ let private localOnly () =
   - ExtractTests `rebase moves a local name and a definition's span`: rebase a fragment by +3; the `Named` site and the `Span` move by 3.
 - [ ] **Step 3: Run them.** Expected: they do not compile.
 - [ ] **Step 4: Implement.**
-  - `Extract`: `Define` sets `Span = site body.Range`, and for a constructor `Name` from `v.DeclaringEntity`'s `DisplayName`. `BindLocal` emits `Named(n, v.DisplayName)` for each `Node n` in the flow.
+  - `Extract`: `Define` sets `Span` to the body's extent (its range joined with every same-file subexpression's: FCS gives a `Let` only its binding's range, so `body.Range` alone misses the rest of a let-led body), and for a constructor `Name` from `v.DeclaringEntity`'s `DisplayName`. `BindLocal` emits `Named(n, v.DisplayName)` for each `Node n` in the flow.
   - `Join`: labels in the order of the `Label` doc comment. The field source is the `Store` events sorted by their `at` (file, line, column), each value resolved with `p.Resolve`. `In` comes from the definitions of the write's file (ruling 1).
 - [ ] **Step 5: Run** the Reactive suite unfiltered. Expected: all pass, `the model holds no compiler objects` included.
 - [ ] **Step 6: Commit** `feat(reactive): label nodes and name the definition each write sits in`.
