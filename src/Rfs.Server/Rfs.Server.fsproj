@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="Client.fs" />
     <Compile Include="Config.fs" />
+    <Compile Include="HintDisplay.fs" />
     <Compile Include="Paths.fs" />
     <Compile Include="StackGuard.fs" />
     <Compile Include="Workspace.fs" />
