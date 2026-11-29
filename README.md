@@ -194,6 +194,12 @@ For code that uses the Ranvier reactive library, the server can read the graph t
   - With `"FSharp.lineLens.enabled": "replaceCodeLens"`, the Ranvier lenses are kept.
 - Either text ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
 - Signals held in record and class fields are followed by the field's type. A write through `s.Count` names the signal stored in that field of that type, and says `+ unknown` where the record may come from code the graph cannot see, for example a public function's parameter.
+- Ranvier 0.2.5's `MemoTable` is modelled, `memoTable { }` included. A table is one memo node for all its keys:
+  - its compute body, `weigh` and `stampOf` are its reads, and `onCycle` runs untracked;
+  - `Get`, `TryGet`, `TryGetExisting`, `MemoTable.get`, `MemoTable.tryGet` and the `MemoTable.at`/`tryAt` descriptors read it, each as a "may" read, since a key's slot reads only what the body reads for that key and compares what it computes;
+  - a table's read of itself through `let rec` adds nothing, and `let! k = memoTable.key` followed by `return` runs the return untracked, as Ranvier does.
+
+  A `memoTable` without a budget does not compile, and the builder's members called by hand stay unknown.
 - Ranvier.View bindings (the lambdas of a template that read signals), handlers, setup functions and props are modelled for these releases only:
   - Ranvier.View and Ranvier.View.Dom 0.2.0;
   - Ranvier.Css 0.1.1, 0.2.0, 0.3.0 and 0.3.1;

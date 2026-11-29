@@ -507,7 +507,8 @@ let private framesOf (e: Event) =
     | Bind _
     | Store _
     | Exposes _
-    | Extends _ -> []
+    | Extends _
+    | Table _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
 /// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or
@@ -633,6 +634,16 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
     let readsUnknown = HashSet<Site>()
     let edges = Dictionary<Site, Dictionary<Site, Certainty>>()
 
+    // The MemoTable nodes (Event.Table): a read of one is a may edge, and its own body's read of it is none.
+    let tables =
+        HashSet<Site>(
+            p.Events
+            |> List.choose (fun e ->
+                match e with
+                | Table s -> Some s
+                | _ -> None)
+        )
+
     let addEdge (n: Site) (c: Site) (certainty: Certainty) =
         let readers =
             match edges.TryGetValue n with
@@ -700,8 +711,14 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
 
                 for n in v.Nodes do
                     match env.Tracker with
+                    | Some c when c = n && tables.Contains n -> ()
                     | Some c ->
-                        let edge = both certainty (both env.Certainty one)
+                        let edge =
+                            if tables.Contains n then
+                                May
+                            else
+                                both certainty (both env.Certainty one)
+
                         addEdge n c edge
 
                         if edge = Must then

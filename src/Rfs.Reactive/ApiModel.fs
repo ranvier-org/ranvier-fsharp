@@ -51,6 +51,9 @@ type HeaderRuns =
 type Role =
     | Creates of NodeKind * lambdaSlots: (int * Slot) list * customComparer: bool
     | ReadsTracked
+    /// A tracked read of the node at that argument index, not the receiver: MemoTable.get key table and
+    /// MemoTable.tryGet key table, whose table is argument 1.
+    | ReadsTrackedArg of source: int
     | ReadsUntracked
     | WritesValue
     /// Signal.update: an untracked read then a write.
@@ -62,10 +65,11 @@ type Role =
     /// A builder member that runs its lambda arguments before it returns, each in its slot (Combine, While, For,
     /// TryWith, TryFinally, Using). Its value is what they return; its other arguments escape, as a Scope's do.
     | Runs of lambdaSlots: (int * Slot) list
-    /// A bind on a token that reads nothing (root.owner; in a node CE previous, previousOr and cancellationToken). The
-    /// continuation at that index runs now, in the caller's frames (in a node CE, where the bind runs), and its
-    /// parameter, the token's value, is not a node.
-    | BindsToken of continuation: int
+    /// A bind on a token that reads nothing (root.owner; in a node CE previous, previousOr, cancellationToken and
+    /// memoTable.key). The continuation at that index runs now, in the caller's frames (in a node CE, where the bind
+    /// runs), and its parameter, the token's value, is not a node. Closed: the continuation runs after tracking closes,
+    /// as a reactive bind's does (memoTable's BindReturn on the key, TableRunner.RunClosed).
+    | BindsToken of continuation: int * closed: bool
     /// getOwner, tryGetOwner, a CE builder value, a builder's Zero and Yield, root.owner, a token's value
     /// (memo.previous), and the custom operations that change no read (owning, policy, node).
     | NoNodeEffect
@@ -90,6 +94,9 @@ type Role =
     | SetsComparer
     /// In boundary: pending and failed, whose lambda at that index the node runs, tracked, on some runs.
     | Fallback of lambda: int
+    /// In memoTable: a header operation whose lambda at that index the CE's node runs, in that slot: maxWeight's weigh
+    /// and stamp's stampOf (Tracked), onCycle's recover (Untracked). Comparer: the operation sets the node's cutoff.
+    | RunsInNode of lambda: int * slot: Slot * comparer: bool
     /// debounced, throttled and their kin: a timer stands between the source and the readers of the node they make.
     /// Opaque, and so is any CE that uses one.
     | TimerGated
@@ -112,6 +119,12 @@ module ApiModel =
     /// Opaque (spec §6.3.1).
     let timedHeader = "Ranvier.Internal.TimedSpec`1"
 
+    /// A MemoTable: one memo node for all its keys (Event.Table).
+    let tableType = "Ranvier.MemoTable`2"
+
+    /// memoTable.key's type: a part of an and! carrier of this type is no node and reads nothing.
+    let tableKeyToken = "Ranvier.Internal.MemoTableKeyToken"
+
     /// Every node type with a value accessor, by full name.
     let private nodeTypes =
         [ "Ranvier.Signal`1"
@@ -123,8 +136,8 @@ module ApiModel =
           "Ranvier.StreamMemo`1"
           "Ranvier.Timed`1" ]
 
-    /// Full names of the Ranvier types whose values are graph nodes: the types above, Effect, INode, and the projection
-    /// and collection nodes. Any other Ranvier type (an owner, a journal, an exception) is not a node.
+    /// Full names of the Ranvier types whose values are graph nodes: the types above, Effect, INode, the projection and
+    /// collection nodes, and MemoTable. Any other Ranvier type (an owner, a journal, an exception) is not a node.
     let nodeTypeNames: Set<string> =
         set (
             nodeTypes
@@ -133,7 +146,8 @@ module ApiModel =
                 "Ranvier.Projection`2"
                 "Ranvier.Lookup`2"
                 "Ranvier.KeyedCollection`2"
-                "Ranvier.Grouping`3" ]
+                "Ranvier.Grouping`3"
+                tableType ]
         )
 
     let private table: (string * Role) list =
@@ -151,11 +165,11 @@ module ApiModel =
                   yield t + ".get_Peek", ReadsUntracked ]
             @ [ for t in [ "Ranvier.Signal`1"; "Ranvier.Editable`1" ] -> t + ".set_Value", WritesValue ]
 
-        // The fourteen Ranvier.CE builder values; dispatch takes the graph. What a CE does is in its builder's members.
+        // The fifteen Ranvier.CE builder values; dispatch takes the graph. What a CE does is in its builder's members.
         let builderValues =
             [ for b in
-                  [ "signal"; "memo"; "effect"; "asyncMemo"; "stream"; "editable"; "draft"; "boundary"; "row"
-                    "cleanup"; "batched"; "untracked"; "root"; "dispatch" ] ->
+                  [ "signal"; "memo"; "memoTable"; "effect"; "asyncMemo"; "stream"; "editable"; "draft"; "boundary"
+                    "row"; "cleanup"; "batched"; "untracked"; "root"; "dispatch" ] ->
                   "Ranvier.CE.Builders." + b, NoNodeEffect ]
 
         // A scope builder's members, keyed by overload. A CE is Run(Delay(fun () -> body)): Run is the scope, over the
@@ -191,8 +205,8 @@ module ApiModel =
                 Slot.RunsNow
                 [ "Return('T)", PassesThrough 0
                   "get_owner()", NoNodeEffect
-                  "Bind(Ranvier.Internal.RootOwnerToken)", BindsToken 1
-                  "BindReturn(Ranvier.Internal.RootOwnerToken)", BindsToken 1 ]
+                  "Bind(Ranvier.Internal.RootOwnerToken)", BindsToken(1, false)
+                  "BindReturn(Ranvier.Internal.RootOwnerToken)", BindsToken(1, false) ]
             @ scopeBuilder "GraphCeExtensions.Graph" unitStep "Ranvier.Internal.GraphDelayed`1" Slot.RunsNow returns
             @ scopeBuilder "GraphCeExtensions.Owner" unitStep "Ranvier.Internal.OwnerDelayed`1" Slot.RunsNow returns
 
@@ -240,8 +254,8 @@ module ApiModel =
         // walks it.
         let tokens (getters: string list) (types: string list) =
             [ for g in getters -> g, NoNodeEffect ]
-            @ overloads "Bind" types (BindsToken 1)
-            @ overloads "BindReturn" types (BindsToken 1)
+            @ overloads "Bind" types (BindsToken(1, false))
+            @ overloads "BindReturn" types (BindsToken(1, false))
 
         let task = [ "System.Threading.Tasks.Task`1"; "System.Threading.Tasks.ValueTask`1" ]
         let plainTask = [ "System.Threading.Tasks.Task"; "System.Threading.Tasks.ValueTask" ]
@@ -383,6 +397,84 @@ module ApiModel =
                 false
                 []
 
+        // memoTable (0.2.5), in Ranvier's MemoTableBuilder (Builders.fs:5961-6356). Run calls d () itself, which runs
+        // the header, and TableRunner.ResolveGraph probes the body up to its first let! (2987-3000), in the caller's
+        // frames; each key's slot then runs all of the body (EvalSlot, 3002-3020). The builder has no extension Run, so
+        // its own Run is the bound one. A let! of the key keeps tracking (BindKey, 2927-2935); a let! of the key and
+        // return runs the return closed (BindReturnKey, RunClosed, 2917-2925), as a reactive bind's continuation runs.
+        let tableBuilder =
+            let name = "Ranvier.CE.MemoTableBuilder."
+            let header = "(Ranvier.Internal.MemoTableHeader`8)"
+            let sources = [ "Ranvier.IReactive`1"; "Ranvier.Internal.TableInput`2" ]
+
+            let members =
+                [ "Delay(fun)", PassesThrough 0
+                  "Zero()", NoNodeEffect
+                  "Yield()", NoNodeEffect
+                  "Return('T)", PassesThrough 0
+                  "For" + header, Configures
+                  "MaxEntries" + header, NoNodeEffect
+                  "MaxWeight" + header, RunsInNode(2, Slot.Tracked, false)
+                  "Comparer" + header, SetsComparer
+                  "Stamp" + header, RunsInNode(1, Slot.Tracked, true)
+                  "StampComparer" + header, SetsComparer
+                  // A key comparer is an object, called on lookups in the reader's context: it sets no cutoff.
+                  "KeyComparer" + header, NoNodeEffect
+                  "MaxDormant" + header, NoNodeEffect
+                  "OnCycle" + header, RunsInNode(1, Slot.Untracked, false)
+                  "Graph" + header, NoNodeEffect ]
+                @ runNow "Ranvier.Internal.TableStep`3"
+                @ overloads "Bind" [ tableKeyToken ] (BindsToken(1, false))
+                @ overloads "BindReturn" [ tableKeyToken ] (BindsToken(1, true))
+                @ overloads "Bind" sources BindsSource
+                @ overloads "BindReturn" sources BindsSource
+                @ overloads "MergeSources" (tableKeyToken :: sources) Merges
+
+            // memoTable.key is read on the builder value, not on the CE's builder: the token bind walks it.
+            [ name + "Run(fun)", RunsCe(Ce.Node(Memo, Slot.Tracked), true)
+              name + "get_key()", NoNodeEffect ]
+            @ [ for m, role in members -> name + m, InCe role ]
+
+        // MemoTable's functions and members (MemoTable.fs, Api.fs:1074-1146 and 1791-2125). compute runs hosted in the
+        // key's slot (runHostedCompute, MemoTable.fs:1243-1286). weigh and stampOf run after it, in the caller's
+        // context, which on a pull is the table's reader (1499, 1750, 1758, 1865, 1869): the table reads them.
+        // onCycle runs untracked (RunUntrackedHostedArg, 659). A comparer or key comparer is an object, not a lambda.
+        // Get, TryGet and TryGetExisting read the table tracked; the counts, PeekResident, ContainsKey, SlotRuns and the
+        // passive Evict, Trim and Dispose read nothing tracked and wake nothing.
+        let memoTables =
+            let instance = tableType + "."
+            let factory = "Ranvier.MemoTable."
+            let tracked (indices: int list) = [ for i in indices -> i, Slot.Tracked ]
+            let onCycle (index: int) = [ index, Slot.Untracked ]
+
+            creates [ "createMemoTable" ] Memo (tracked [ 1 ]) false
+            @ creates [ "createMemoTableWithComparer" ] Memo (tracked [ 2 ]) true
+            @ creates [ "createMemoTableWeighted" ] Memo (tracked [ 1; 2 ]) false
+            @ creates [ "createMemoTableByStamp" ] Memo (tracked [ 1; 2 ]) true
+            @ creates [ "createMemoTableByStampWeighted" ] Memo (tracked [ 1; 2; 3 ]) true
+            // Each factory takes a comparer or a stamp: optional for Create and CreateWeighted.
+            @ [ factory + "Create", Creates(Memo, tracked [ 1 ] @ onCycle 5, true)
+                factory + "CreateWeighted", Creates(Memo, tracked [ 1; 2 ] @ onCycle 6, true)
+                factory + "CreateByStamp", Creates(Memo, tracked [ 1; 2 ] @ onCycle 6, true)
+                factory + "CreateByStampWeighted", Creates(Memo, tracked [ 1; 2; 3 ] @ onCycle 7, true)
+                instance + "Get", ReadsTracked
+                instance + "TryGet", ReadsTracked
+                // Get, when the key has a live slot.
+                instance + "TryGetExisting", ReadsTracked
+                factory + "get", ReadsTrackedArg 1
+                factory + "tryGet", ReadsTrackedArg 1
+                // A pointwise descriptor: its ReadTracked and ReadTryTracked read the table.
+                factory + "at", Wraps(1, false)
+                factory + "tryAt", Wraps(1, false)
+                "Ranvier.MemoTableAt`2..ctor", Wraps(1, false)
+                "Ranvier.MemoTableTryAt`2..ctor", Wraps(1, false) ]
+            @ [ for m in
+                    [ "PeekResident"; "ContainsKey"; "SlotRuns"; "Evict"; "Trim"; "Dispose"; "get_SlotCount"
+                      "get_ResidentCount"; "get_TotalWeight"; "get_IsDisposed"; "get_MaxWeight"; "set_MaxWeight"
+                      "get_MaxDormantNodes"; "set_MaxDormantNodes" ] ->
+                    instance + m, NoNodeEffect ]
+            @ [ for m in [ "evict"; "trim"; "dispose" ] -> factory + m, NoNodeEffect ]
+
         let wrappers =
             [ "Ranvier.CE.Builders.withComparer", Wraps(1, true)
               "Ranvier.CE.Builders.tryRead", Wraps(0, false) ]
@@ -444,6 +536,8 @@ module ApiModel =
         @ builderValues
         @ scopeBuilders
         @ nodeBuilders
+        @ tableBuilder
+        @ memoTables
         @ wrappers
 
     /// The roles of Ranvier core.
@@ -494,7 +588,10 @@ module ApiModel =
           yield internal' "ConfiguredAsync`6", Some(1, internal' "DefaultPolicy"), HeaderRuns.InNode
           yield internal' "ConfiguredStream`5", Some(0, internal' "FoldMode`2"), HeaderRuns.AtRun
           yield internal' "ConfiguredStream`5", Some(0, internal' "LatestMode"), HeaderRuns.InNode
-          yield internal' "ConfiguredSignal`2", Some(0, internal' "WithCmp`1"), HeaderRuns.AtRun ]
+          yield internal' "ConfiguredSignal`2", Some(0, internal' "WithCmp`1"), HeaderRuns.AtRun
+          // memoTable's three Run overloads with a budget call d () at Run (Builders.fs:6335-6346). Without one, Run is
+          // a compile error (FS10402), and so is a body with no header.
+          yield internal' "ConfiguredMemoTable`9", Some(0, internal' "HasTableBudget"), HeaderRuns.AtRun ]
 
     /// Every type the header table names: each must be a type of Ranvier.
     let headerTypes: string list =

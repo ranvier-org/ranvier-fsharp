@@ -30,4 +30,17 @@ let main _ =
     Stores.lazyValue ()
     Stores.optionMap ()
     Stores.arrayCreate ()
+    MemoTables.manage ()
+    MemoTables.writeKr ()
+    MemoTables.writeCcy ()
+    MemoTables.localFib () |> ignore
+    MemoTables.hintWrite ()
+    MemoTables.twoTableWrites ()
+    MemoTables.batchedTableWrites ()
+    MemoTables.writeS1 ()
+    MemoTables.writeW3 ()
+    MemoTables.writeKb ()
+    MemoTables.writeC7 ()
+    MemoTables.writeUs ()
+    MemoTables.writeUms ()
     0

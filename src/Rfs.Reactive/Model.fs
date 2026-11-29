@@ -121,6 +121,10 @@ type Event =
     /// Holder type sub is a project class with the project class baseType among its bases: `this` in the constructor and
     /// members of baseType may be a sub, so when baseType escapes, sub escapes with it.
     | Extends of sub: string * baseType: string
+    /// The node created at that site is a MemoTable: one memo node for all its keys. Each key's slot compares the values
+    /// it computes and reads what the body reads for that key only, so a read of the table is a may edge. A read by the
+    /// table's own body is no edge: the union of its keys' reads already covers it.
+    | Table of node: Site
 
 type Definition =
     { Key: SymbolKey
@@ -214,6 +218,7 @@ module Fragment =
                 | Hands(view, value, at, fs) -> Hands(nodeRef view, nodeRef value, site at, frames fs)
                 | Lends(fn, value, at, fs) -> Lends(nodeRef fn, nodeRef value, site at, frames fs)
                 | Extends _ -> e
+                | Table n -> Table(site n)
 
             let definition (d: Definition) =
                 { d with

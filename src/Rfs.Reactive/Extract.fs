@@ -71,6 +71,9 @@ let private fullNameOf (t: FSharpType) =
         let t = stripAbbrev t
         if t.HasTypeDefinition then t.TypeDefinition.TryFullName else None)
 
+/// A MemoTable: one memo node for all its keys.
+let private isTable (t: FSharpType) = fullNameOf t = Some ApiModel.tableType
+
 /// The type names an entity the predicate holds for, through abbreviations, generic arguments, functions and tuples.
 /// A type parameter counts as such an entity when orParameter is true; fallback is the answer when the compiler throws.
 let rec private mentionsOr (fallback: bool) (holds: FSharpEntity -> bool) (orParameter: bool) (t: FSharpType) : bool =
@@ -626,6 +629,9 @@ and private CeScope =
       Probe: bool
       /// row: the frames its bind sources are read in, inside a continuation, where the reader was called.
       Resume: Frame list option
+      /// memoTable: its probe runs no let! continuation and no structural member's lambda (TableRunner builds each
+      /// outside an evaluation as a thunk), and each key's slot runs all of the body.
+      Table: bool
       State: CeState }
 
 /// What the walks of one node CE find.
@@ -727,6 +733,41 @@ let rec private strip (e: FSharpExpr) =
     match e with
     | DebugPoint(_, x) -> strip x
     | _ -> e
+
+let private lazyCreate = "Microsoft.FSharp.Control.LazyExtensions.Create"
+let private lazyForce = "Microsoft.FSharp.Control.LazyExtensions.Force"
+
+/// F# makes three bindings of a recursive value v (let rec v = e, v not a function): a thunk f of e, its lazy
+/// lz = Lazy.Create f, and v = lz.Force(); e reads v as lz.Force(). Given the right-hand side of each binding, each such
+/// (f, f's right-hand side, lz, v). In a function, f's right-hand side is fun () -> e; at module level, f is a function
+/// whose body is e.
+let private recursiveValues
+    (binds: (FSharpMemberOrFunctionOrValue * FSharpExpr) list)
+    : (FSharpMemberOrFunctionOrValue * FSharpExpr * FSharpMemberOrFunctionOrValue * FSharpMemberOrFunctionOrValue) list =
+    let isCore name (m: FSharpMemberOrFunctionOrValue) = isFSharpCore m && coreKey m = name
+
+    let named (u: FSharpMemberOrFunctionOrValue) (x: FSharpExpr) =
+        match strip x with
+        | Value named' -> named'.Equals u
+        | _ -> false
+
+    attempt [] (fun () ->
+        [ for lz, e in binds do
+              match strip e with
+              | Call(None, m, _, _, [ Value f ]) when isCore lazyCreate m ->
+                  let thunk = binds |> List.tryFind (fun (u, _) -> u.Equals f)
+
+                  let forced =
+                      binds
+                      |> List.tryFind (fun (_, x) ->
+                          match strip x with
+                          | Call(Some o, m, _, _, _) -> isCore lazyForce m && named lz o
+                          | _ -> false)
+
+                  match thunk, forced with
+                  | Some(_, made), Some(v, _) -> yield f, made, lz, v
+                  | _ -> ()
+              | _ -> () ])
 
 let private isNonzeroInt (e: FSharpExpr) =
     match strip e with
@@ -907,6 +948,8 @@ type private Walker(model: ApiModel, file: string) =
     let chosen = Dictionary<SymbolKey, Frame option>()
     /// The parameters of the declarations walked: a name of one carries exactly what the declaration's callers give it.
     let declParams = HashSet<FSharpMemberOrFunctionOrValue>(HashIdentity.Structural)
+    /// The lazies of the recursive values walked (recursiveValues): forcing one gives the value.
+    let recursiveLazies = HashSet<FSharpMemberOrFunctionOrValue>(HashIdentity.Structural)
 
     let site = siteIn file
 
@@ -1077,8 +1120,12 @@ type private Walker(model: ApiModel, file: string) =
             let flow, taint = w.Tainted(ctx, b)
             w.Walk(w.BindLocal(ctx, v, flow, taint, isEnvValue ctx b), body)
         | LetRec(binds, body) ->
-            let inner = w.BindRec(ctx, [ for v, _, _ in binds -> v ], [ for _, b, _ in binds -> b ])
-            w.Walk(inner, body)
+            match recursiveValues [ for v, b, _ in binds -> v, b ] with
+            | [ f, thunk, lz, v ] when binds.Length = 3 && (lambdaParts thunk).IsSome ->
+                w.Walk(w.RecursiveValue(ctx, f, snd (lambdaParts thunk).Value, lz, v), body)
+            | _ ->
+                let inner = w.BindRec(ctx, [ for v, _, _ in binds -> v ], [ for _, b, _ in binds -> b ])
+                w.Walk(inner, body)
         | Sequential(a, b) ->
             discard a
             w.Walk(ctx, b)
@@ -1110,7 +1157,9 @@ type private Walker(model: ApiModel, file: string) =
                 // constructor returns: a holder of its class, or unknown when it has no Definition.
                 w.ProjectCall(ctx, at (), None, ctor, args, false, true)
             | None when inProject ctor -> w.ProjectCall(ctx, at (), None, ctor, args, true, false)
-            | _ -> w.OpaqueCall(ctx, at (), None, args)
+            // A Ranvier constructor the model lists (MemoTableAt, MemoTableTryAt); any other is Opaque.
+            | Some role -> w.Ranvier(ctx, e, at (), None, args, role)
+            | None -> w.OpaqueCall(ctx, at (), None, args)
         | Application(f, _, args) ->
             let ff = w.Walk(ctx, f)
             w.Apply(ctx, at (), ff, args |> List.map (fun a -> w.Argument(ctx, a)))
@@ -1370,6 +1419,30 @@ type private Walker(model: ApiModel, file: string) =
             | None -> w.Escape(inner, site b.Range, w.Walk(inner, b))
 
         inner
+
+    /// A recursive value in a function (recursiveValues): its binding forces the lazy, which runs the thunk's body made
+    /// now, here, once. Inside made, the lazy is the value's name. Gives the context with the value bound.
+    member w.RecursiveValue
+        (
+            ctx: Ctx,
+            f: FSharpMemberOrFunctionOrValue,
+            made: FSharpExpr,
+            lz: FSharpMemberOrFunctionOrValue,
+            v: FSharpMemberOrFunctionOrValue
+        ) : Ctx =
+        let key = Local(site (attempt Range.range0 (fun () -> v.DeclarationLocation)))
+        recursiveLazies.Add lz |> ignore
+        let env = ctx.Env.SetItem(f, LRecFn).SetItem(lz, LFlow(Refs [ Bound key ], untainted ctx))
+        let flow, taint = w.Tainted({ ctx with Env = env }, made)
+        let refs = w.RefsOf(ctx, flow) |> List.distinct
+
+        for r in refs do
+            emit (Bind(key, r))
+
+        if refs.IsEmpty && attempt true (fun () -> mayHold v.FullType) then
+            emit (Bind(key, Unknown("the value " + attempt "" (fun () -> v.DisplayName))))
+
+        { ctx with Env = env.SetItem(v, LBound(key, taint)) }
 
     member _.NextFn() =
         nextFn <- nextFn + 1
@@ -1977,6 +2050,14 @@ type private Walker(model: ApiModel, file: string) =
             w.Walk(ctx, a) |> ignore
             w.Walk({ ctx with Certainty = May }, b) |> ignore
             Refs []
+        // A recursive value's lazy, forced: the value, made when its binding forced it (RecursiveValue).
+        | k, _ when
+            k = lazyForce
+            && (match Option.map strip obj with
+                | Some(Value lz) -> recursiveLazies.Contains lz
+                | _ -> false)
+            ->
+            w.Walk(ctx, obj.Value)
         | _ ->
             // An FSharp.Core call runs what it is given: equality, hashing, comparison and ToString dispatch to a
             // value, and a function value is applied. It is plain only when every type is plain data (a type parameter
@@ -2197,9 +2278,19 @@ type private Walker(model: ApiModel, file: string) =
                 if Some i <> skip then
                     w.Escape(ctx, at, w.Walk(ctx, a)))
 
+        // An optional argument left out: None, no lambda.
+        let omitted (a: FSharpExpr) =
+            match strip a with
+            | NewUnionCase(t, _, []) -> isOption t
+            | _ -> false
+
         match role with
         | Creates(kind, slots, custom) ->
             emit (Create(at, kind, custom, ctx.Certainty, ctx.Frames))
+
+            if isTable e.Type then
+                emit (Table at)
+
             callsOpaque ()
             w.EscapeRefs(ctx, at, receiver ())
 
@@ -2207,8 +2298,8 @@ type private Walker(model: ApiModel, file: string) =
             |> List.iteri (fun i a ->
                 match slots |> List.tryFind (fun (j, _) -> j = i) with
                 // The computation's value is kept in the node.
-                | Some(_, slot) -> w.Escape(ctx, at, w.Slot(ctx, at, true, slot, a))
-                | None -> w.Escape(ctx, at, w.Walk(ctx, a)))
+                | Some(_, slot) when not (omitted a) -> w.Escape(ctx, at, w.Slot(ctx, at, true, slot, a))
+                | _ -> w.Escape(ctx, at, w.Walk(ctx, a)))
 
             if fullNameOf e.Type = Some "Microsoft.FSharp.Core.Unit" then
                 Refs []
@@ -2220,6 +2311,17 @@ type private Walker(model: ApiModel, file: string) =
             others None
             let frames = if role = ReadsUntracked then Untracked :: ctx.Frames else ctx.Frames
             w.Reads(ctx, at, frames, target)
+            Refs []
+        | ReadsTrackedArg index ->
+            w.EscapeRefs(ctx, at, receiver ())
+
+            let target =
+                match List.tryItem index args with
+                | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
+                | None -> []
+
+            others (Some index)
+            w.Reads(ctx, at, ctx.Frames, target)
             Refs []
         | WritesValue ->
             let target = receiver ()
@@ -2280,7 +2382,7 @@ type private Walker(model: ApiModel, file: string) =
         | Runs slots ->
             w.EscapeRefs(ctx, at, receiver ())
             w.RunSlots(ctx, ctx, at, slots, args)
-        | BindsToken index ->
+        | BindsToken(index, _) ->
             w.EscapeRefs(ctx, at, receiver ())
             others (Some index)
 
@@ -2325,6 +2427,7 @@ type private Walker(model: ApiModel, file: string) =
         | Configures
         | SetsComparer
         | Fallback _
+        | RunsInNode _
         | TimerGated
         | Opaque -> w.OpaqueCall(ctx, at, obj, args)
 
@@ -2395,6 +2498,9 @@ type private Walker(model: ApiModel, file: string) =
         match parts with
         | Some(b, lambda, header, body) ->
             let state = CeState()
+            // memoTable: Run probes the body up to its first let! (TableRunner.ResolveGraph), and each key's slot runs
+            // all of it (EvalSlot).
+            let table = isTable e.Type
 
             let scope node probe =
                 { Builder = b
@@ -2402,6 +2508,7 @@ type private Walker(model: ApiModel, file: string) =
                   Outer = ctx.Frames
                   Probe = probe
                   Resume = None
+                  Table = table
                   State = state }
 
             let walk (s: CeScope) (frames: Frame list) (certainty: Certainty) (block: Site) =
@@ -2418,6 +2525,10 @@ type private Walker(model: ApiModel, file: string) =
             let create (kind: NodeKind) (walks: unit -> Flow list) =
                 let created = events.Count
                 emit (Create(at, kind, false, ctx.Certainty, ctx.Frames))
+
+                if table then
+                    emit (Table at)
+
                 callsOpaque ()
 
                 for h in Option.toList header do
@@ -2457,8 +2568,9 @@ type private Walker(model: ApiModel, file: string) =
                 let walks () =
                     if bound then
                         // Run probes the body now, in the caller's frames, up to the first reactive bind; a dynamic
-                        // node runs all of it again in each evaluation. A probe cannot tell which the node is.
-                        [ walk (scope (Some at) true) ctx.Frames ctx.Certainty ctx.Block; evaluation false ]
+                        // node runs all of it again in each evaluation. A probe cannot tell which the node is. A
+                        // table's slot always runs all of it.
+                        [ walk (scope (Some at) true) ctx.Frames ctx.Certainty ctx.Block; evaluation table ]
                     else
                         // A cold body may still reach a let!, through a member that leaves the phase open (Combine).
                         [ evaluation true ]
@@ -2493,6 +2605,33 @@ type private Walker(model: ApiModel, file: string) =
                 w.Reads({ ctx with Certainty = May }, site x.Range, Lambda l :: Tracked(n, false) :: scope.Outer, refs)
             | None, _ -> w.Reads(ctx, site x.Range, defaultArg scope.Resume ctx.Frames, refs)
 
+        // A bind's continuation after tracking closes, and row resumes its reads where the reader was called. Its
+        // parameter is the value bound, which the walk does not follow.
+        let afterClose (continuation: FSharpExpr) =
+            let after, inner =
+                match scope.Node, detached with
+                | Some n, None -> Untracked :: Tracked(n, false) :: scope.Outer, scope
+                | Some n, Some l -> Untracked :: Lambda l :: Tracked(n, false) :: scope.Outer, scope
+                | None, _ ->
+                    let frames = defaultArg scope.Resume ctx.Frames
+                    Untracked :: frames, { scope with Resume = Some frames }
+
+            match w.Walk(ctx, continuation) with
+            | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
+                let _, body = (lambdaParts lambda).Value
+
+                w.Walk(
+                    { Frames = after
+                      Certainty = May
+                      Block = site body.Range
+                      Env = env.SetItem(scope.Builder, LCe inner) },
+                    body
+                )
+            | other ->
+                callsOpaque ()
+                w.Escape(ctx, at, other)
+                Refs []
+
         match role, args with
         | PassesThrough index, _ ->
             others index
@@ -2505,10 +2644,18 @@ type private Walker(model: ApiModel, file: string) =
                 w.Walk(ctx, a) |> ignore
 
             Refs []
+        // A table's probe builds each structural step as a thunk (TableRunner): their lambdas run in the slots only.
+        | Runs slots, _ when scope.Probe && scope.Table ->
+            args
+            |> List.iteri (fun i a ->
+                if not (slots |> List.exists (fun (j, _) -> j = i)) then
+                    w.Escape(ctx, at, w.Walk(ctx, a)))
+
+            Refs []
         // The probe builds the step only, and a structural member runs its lambdas in the node's evaluations. Such a
         // member leaves the step's phase open, so a probe meets one only in a branch or a token's continuation.
         | Runs slots, _ -> w.RunSlots(ctx, (if scope.Probe then { ctx with Certainty = May } else ctx), at, slots, args)
-        | BindsToken index, _ ->
+        | BindsToken(index, closed), _ ->
             args
             |> List.iteri (fun i a ->
                 if i <> index then
@@ -2520,10 +2667,15 @@ type private Walker(model: ApiModel, file: string) =
                     | _ -> w.Escape(ctx, at, w.Walk(ctx, a)))
 
             match List.tryItem index args with
+            // A table's probe does not run the key's continuation: TableRunner.BindKey and BindReturnKey build a thunk
+            // outside an evaluation.
+            | Some _ when scope.Probe && scope.Table -> Refs []
+            | Some k when closed -> afterClose k
             | Some k ->
                 // With an ambient graph, a probe does not run a memo token's continuation.
                 let slot = if scope.Probe then Slot.MayRunNow else Slot.RunsNow
-                w.Slot(ctx, at, false, slot, k, (Refs [], { untainted ctx with Fresh = true }))
+                // A table's key is data from the reader that asked for it.
+                w.Slot(ctx, at, false, slot, k, (Refs [], { untainted ctx with Fresh = true; Opaque = scope.Table }))
             | None -> Refs []
         | BindsSource, [ source; continuation ] ->
             let flow = w.Walk(ctx, source)
@@ -2539,33 +2691,16 @@ type private Walker(model: ApiModel, file: string) =
                     | f -> readByNode source (w.RefsOf(ctx, f) |> List.distinct)
 
                 read flow
-
-                // After the read, tracking closes, and row resumes its reads where the reader was called.
-                let after, inner =
-                    match scope.Node, detached with
-                    | Some n, None -> Untracked :: Tracked(n, false) :: scope.Outer, scope
-                    | Some n, Some l -> Untracked :: Lambda l :: Tracked(n, false) :: scope.Outer, scope
-                    | None, _ ->
-                        let frames = defaultArg scope.Resume ctx.Frames
-                        Untracked :: frames, { scope with Resume = Some frames }
-
-                match w.Walk(ctx, continuation) with
-                | Fn(lambda, env, _) when (lambdaParts lambda).IsSome ->
-                    // Its parameter is the value read, which the walk does not follow.
-                    let _, body = (lambdaParts lambda).Value
-
-                    w.Walk(
-                        { Frames = after
-                          Certainty = May
-                          Block = site body.Range
-                          Env = env.SetItem(scope.Builder, LCe inner) },
-                        body
-                    )
-                | other ->
-                    callsOpaque ()
-                    w.Escape(ctx, at, other)
-                    Refs []
-        | Merges, _ -> Tup [ for a in args -> w.Walk(ctx, a) ]
+                afterClose continuation
+        // memoTable.key in an and! carrier is no node, and reading the carrier reads nothing for it.
+        | Merges, _ ->
+            Tup
+                [ for a in args ->
+                      if fullNameOf a.Type = Some ApiModel.tableKeyToken then
+                          w.Walk(ctx, a) |> ignore
+                          Tup []
+                      else
+                          w.Walk(ctx, a) ]
         | ReturnsMemo, [ m ] ->
             let refs = w.RefsOf(ctx, w.Walk(ctx, m)) |> List.distinct
 
@@ -2593,6 +2728,19 @@ type private Walker(model: ApiModel, file: string) =
             // The node runs it, on some runs: Tracked(node, false), outside the CE's own frames.
             | Some a, Some n ->
                 w.Escape(ctx, at, w.Slot({ ctx with Frames = scope.Outer }, n, true, Slot.TrackedMay, a))
+            | Some a, None -> w.Escape(ctx, at, w.Walk(ctx, a))
+            | None, _ -> ()
+
+            Refs []
+        | RunsInNode(index, slot, comparer), _ ->
+            if comparer then
+                scope.State.Custom <- true
+
+            others index
+
+            match List.tryItem index args, scope.Node with
+            // The node runs it, in its slot, outside the CE's own frames.
+            | Some a, Some n -> w.Escape(ctx, at, w.Slot({ ctx with Frames = scope.Outer }, n, true, slot, a))
             | Some a, None -> w.Escape(ctx, at, w.Walk(ctx, a))
             | None, _ -> ()
 
@@ -2744,10 +2892,15 @@ type private Walker(model: ApiModel, file: string) =
             | _ -> false)
 
     /// A top-level member, function or value: its body under Body, ModuleInit (a module value) or EntryPoint (the
-    /// [<EntryPoint>] function), and its Definition. A member's `this` is its parameter 0.
+    /// [<EntryPoint>] function), and its Definition. A member's `this` is its parameter 0. lazy': the body is a recursive
+    /// value's thunk body (recursiveValues), which reads the value through this lazy.
     member w.Declaration
-        (v: FSharpMemberOrFunctionOrValue, curried: FSharpMemberOrFunctionOrValue list list, body: FSharpExpr)
-        : Definition =
+        (
+            v: FSharpMemberOrFunctionOrValue,
+            curried: FSharpMemberOrFunctionOrValue list list,
+            body: FSharpExpr,
+            ?lazy': FSharpMemberOrFunctionOrValue
+        ) : Definition =
         let key = keyOf file v
         let ps = List.concat curried
         let isFunction = not ps.IsEmpty || attempt false (fun () -> v.IsMember)
@@ -2780,6 +2933,23 @@ type private Walker(model: ApiModel, file: string) =
                     else
                         env)
                 noLocals
+
+        let env =
+            match lazy' with
+            | Some lz ->
+                recursiveLazies.Add lz |> ignore
+
+                env.SetItem(
+                    lz,
+                    LFlow(
+                        Refs [ Bound key ],
+                        { Reads = []
+                          Opaque = false
+                          Fresh = false
+                          Run = None }
+                    )
+                )
+            | None -> env
 
         // An unreadable attribute list counts as an ordinary function: its callers then include unknown ones.
         let frames =
@@ -2872,19 +3042,42 @@ let extract (model: ApiModel) (file: string) (startLine: int) (leaves: FSharpImp
     // callers outside it are what FieldRead's settable stands for.
     let notWalked (v: FSharpMemberOrFunctionOrValue) = generatedEquality v || (autoProperty v).IsSome
 
-    let rec leaf (d: FSharpImplementationFileDeclaration) =
-        try
-            match d with
-            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) when notWalked v ->
-                defines.Add(w.Define(v, curried, body))
-            | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) ->
-                defines.Add(w.Declaration(v, curried, body))
-            | FSharpImplementationFileDeclaration.InitAction action -> w.Init action
-            | FSharpImplementationFileDeclaration.Entity(_, subs) -> List.iter leaf subs
-        with _ ->
-            w.Opaque <- true
+    let rec level (ds: FSharpImplementationFileDeclaration list) =
+        // A module-level recursive value (recursiveValues): the value is walked as a module value whose initializer is
+        // its thunk's body, which its initialization forces; the thunk and the lazy, which F# generates, are not.
+        let recursive =
+            attempt [] (fun () ->
+                recursiveValues
+                    [ for d in ds do
+                          match d with
+                          | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, body) -> yield v, body
+                          | _ -> () ])
 
-    List.iter leaf leaves
+        let generated (v: FSharpMemberOrFunctionOrValue) =
+            recursive |> List.exists (fun (f, _, lz, _) -> f.Equals v || lz.Equals v)
+
+        let recursiveOf (v: FSharpMemberOrFunctionOrValue) =
+            recursive |> List.tryFind (fun (_, _, _, value) -> value.Equals v)
+
+        let leaf (d: FSharpImplementationFileDeclaration) =
+            try
+                match d with
+                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, _) when generated v -> ()
+                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, _) when (recursiveOf v).IsSome ->
+                    let _, made, lz, _ = (recursiveOf v).Value
+                    defines.Add(w.Declaration(v, curried, made, lz))
+                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) when notWalked v ->
+                    defines.Add(w.Define(v, curried, body))
+                | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) ->
+                    defines.Add(w.Declaration(v, curried, body))
+                | FSharpImplementationFileDeclaration.InitAction action -> w.Init action
+                | FSharpImplementationFileDeclaration.Entity(_, subs) -> level subs
+            with _ ->
+                w.Opaque <- true
+
+        List.iter leaf ds
+
+    level leaves
 
     { File = file
       StartLine = startLine

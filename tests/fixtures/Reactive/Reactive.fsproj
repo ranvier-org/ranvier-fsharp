@@ -12,6 +12,7 @@
     <Compile Include="Hazards.fs" />
     <Compile Include="Stores.fs" />
     <Compile Include="Records.fs" />
+    <Compile Include="MemoTables.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

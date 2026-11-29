@@ -239,10 +239,12 @@ for these and must not decide them.
 
 #### 6.3.1 Computation expressions (added 2026-11-27, owner: "use newest ranvier too; check compatibility with CEs")
 
-The analysis targets Ranvier 0.2.4, the newest on nuget.org (measured here, 2026-11-27). It adds the `Ranvier.CE`
-builders `signal`, `memo`, `effect`, `asyncMemo`, `stream`, `editable`, `draft`, `boundary`, `row`, `cleanup`,
-`batched`, `untracked`, `root` and `dispatch`. The facts below are from source at ranvier-org/Ranvier `74a3479` and
-from probes run against the package. The research note is `docs/research/2026-11-27-ranvier-0.2.4-ce-semantics.md`.
+The analysis targets Ranvier 0.2.5. It was written against 0.2.4, the newest on nuget.org on 2026-11-27, which adds the
+`Ranvier.CE` builders `signal`, `memo`, `effect`, `asyncMemo`, `stream`, `editable`, `draft`, `boundary`, `row`,
+`cleanup`, `batched`, `untracked`, `root` and `dispatch`. The facts below are from source at ranvier-org/Ranvier
+`74a3479` and from probes run against the package. The research note is
+`docs/research/2026-11-27-ranvier-0.2.4-ce-semantics.md`. 0.2.5 adds one public API, `MemoTable` and its `memoTable`
+builder (section 6.3.2); its other changes are internal.
 
 - **Shape.** FCS's unoptimised typed tree keeps every builder member as a call. A CE is an applied lambda over the
   builder value, `Run(Delay(fun () -> body))`, with the builder keyword's range. A CE whose top step is a reactive
@@ -268,6 +270,27 @@ from probes run against the package. The research note is `docs/research/2026-11
 - **Every other CE** (`seq`, `task`, `async`, Ranvier.View and Ranvier.Css builders) is an ordinary call into code the
   analysis does not model: its lambdas are opaque. A project-defined builder is project code and is followed like any
   project function. No CE shape may make the walk fail.
+
+#### 6.3.2 MemoTable (added 2026-11-29, Ranvier 0.2.5)
+
+The facts below are from source at ranvier-org/Ranvier `ab22233` (`MemoTable.fs`, `Api.fs`, `Builders.fs`).
+
+- **One node.** A `MemoTable<'K, 'V>` is one memo node for all its keys, made by the five `createMemoTable*`
+  functions, the four `MemoTable.Create*` factories and `memoTable { }`. Its key is data, not a node.
+- **Its reads.** The compute lambda (or the CE body) runs hosted in the key's slot: the table reads what it reads.
+  `weigh` and `stampOf` run after it, in the caller's context, which on a pull is the table's reader; the analysis gives
+  their reads to the table too. `onCycle` runs untracked. A key or value comparer is an object, not a lambda.
+- **Its readers.** `Get`, `TryGet`, `TryGetExisting`, `MemoTable.get` and `MemoTable.tryGet` read the table, and so does
+  reading a `MemoTable.at`/`tryAt` (or `MemoTableAt`/`MemoTableTryAt`) descriptor, which stands for the table. Each such
+  read is a may edge: a key's slot compares the values it computes, and reads what the body reads for that key only.
+  The table's read of itself (through `let rec`) adds no edge. The counts, `PeekResident`, `ContainsKey`, `SlotRuns`,
+  `Evict`, `Trim` and `Dispose` read nothing and wake nothing.
+- **memoTable { }.** `Run` runs the header (`maxEntries`, `maxWeight`, `comparer`, `stamp`, `stampComparer`,
+  `keyComparer`, `maxDormant`, `onCycle`, `graph`) at `Run`, then probes the body in the caller's tracking up to its first
+  `let!`; each slot then runs all of it. `let! k = memoTable.key` keeps tracking up to the next `let!`, but followed by
+  `return` it runs the return untracked (`TableRunner.RunClosed`), as a reactive bind's continuation runs.
+- **Stays opaque.** A `memoTable` with no budget, or with no header, which does not compile (`FS10402`); the builder's
+  members called by hand; and a table disposed through `IDisposable` (a `use` binding), where the table escapes.
 
 ### 6.4 Scheduling and priority
 
