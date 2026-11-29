@@ -67,6 +67,27 @@ let private isUnknownBecause (text: string) (h: Hazard) =
     | Verdict.Unknown why -> why.Contains text
     | _ -> false
 
+/// The reads the walk extracts on the marked line: each one's target and frames, innermost first.
+let private extractedReads (marker: string) : (NodeRef * Frame list) list =
+    Fixture.fragments ()
+    |> List.collect (fun f -> f.Events)
+    |> List.choose (fun e ->
+        match e with
+        | Read(target, at, _, frames) when onLine marker at -> Some(target, frames)
+        | _ -> None)
+
+/// The innermost frame that decides tracking (Tracked or Untracked), and the computation of the innermost Tracked one.
+let private tracking (frames: Frame list) =
+    frames |> List.tryFind (fun f -> f.IsTracked || f = Untracked),
+    frames
+    |> List.tryPick (fun f ->
+        match f with
+        | Tracked(c, _) -> Some c
+        | _ -> None)
+
+/// A read of the module value of that name: Bound to its key.
+let private ofValue (name: string) (target: NodeRef) = target = Bound(Global("P:MemoTables." + name))
+
 /// The Ranvier assembly the fixture references.
 let private ranvier () : FSharpAssembly =
     (snd (Fixture.checkResults file)).ProjectContext.GetReferencedAssemblies()
@@ -187,6 +208,13 @@ let tests =
               Expect.isEmpty (readersOf "mtC7") "onCycle = (fun _ -> c7.Value)"
               Expect.isEmpty (readersOf "ceCy") "onCycle (fun _ -> ccy.Value)"
 
+              // The lambda is walked: its read of c7 is there, untracked, inside the table's run.
+              let c7Reads = extractedReads "mtT7" |> List.filter (fst >> ofValue "c7")
+              Expect.isNonEmpty c7Reads "onCycle's body is walked"
+
+              for _, frames in c7Reads do
+                  Expect.equal (tracking frames) (Some Untracked, Some(nodeAt "mtT7")) "untracked, in t7's run"
+
           testCase "every reader of a table reads it, as a may edge"
           <| fun () ->
               let readers =
@@ -214,6 +242,14 @@ let tests =
           testCase "a let! of the key followed by return runs the return untracked"
           <| fun () ->
               Expect.isEmpty (readersOf "ceKr") "return k + kr.Value"
+
+              // The return is walked: its read of kr is there, untracked, inside the table's run.
+              let krReads = extractedReads "ceReturn" |> List.filter (fst >> ofValue "kr")
+              Expect.isNonEmpty krReads "the return expression is walked"
+
+              for _, frames in krReads do
+                  Expect.equal (tracking frames) (Some Untracked, Some(nodeAt "ceReturn")) "untracked, in the table's run"
+
               Expect.equal (wakeText "ceReturn") "woken by 0 signals · 0 write sites" "the table's lens"
               Expect.equal (writeText "ceKrWrite") "wakes nothing" "the write's hint names no table"
               Expect.equal (hazard "RVR003" "ceKrWrite").Verdict Verdict.Violated "nothing reads kr"
@@ -232,6 +268,23 @@ let tests =
               Expect.contains (readersOf "cePost") (nodeAt "prefixTable", Must) "let q = post.Value, after the key"
               Expect.isFalse (reads "cePost" "prefixE") "the probe stops at let! k = memoTable.key"
 
+          testCase "a structural member in a table's body runs in the slots, not in the probe"
+          <| fun () ->
+              Expect.contains (readersOf "ceTf") (nodeAt "forTable", May) "for _ in [ 1; 2 ] do ignore tf.Value"
+              Expect.isFalse (reads "ceTf" "forE") "Run's probe builds the loop as a thunk"
+              Expect.isFalse (infoAt "forTable").ReadsUnknown "For and Combine are modelled"
+
+          testCase "a let rec over a value that is no table is walked where it is bound"
+          <| fun () ->
+              // The effect node is made once, when selfStopping forces it; its read of itself resolves, and disposing it
+              // through IDisposable hands it to code the walk cannot see.
+              let info = infoAt "mtSelfStop"
+              Expect.equal info.Kind NodeKind.Effect "createEffectNode"
+              Expect.isFalse info.Many "made once, not in a lambda the walk cannot see"
+              Expect.isTrue info.Escapes "node.Dispose () through IDisposable"
+              Expect.isFalse info.ReadsUnknown "its reads resolve"
+              Expect.contains (readersOf "mtStop") (nodeAt "mtSelfStop", Must) "stop.Value on every run"
+
           testCase "a table in a record field is followed"
           <| fun () ->
               Expect.contains (readersOf "mtRec") (nodeAt "mtRecRead", May) "holder.Main.Get 0"
@@ -242,14 +295,27 @@ let tests =
 
           testCase "a table's read of itself adds no edge"
           <| fun () ->
-              for table, seed in [ "mtFib", "mtFseed"; "mtLocalFib", "mtLseed" ] do
-                  Expect.isFalse (reads table table) $"@{table} reads itself through let rec"
+              for table, self, seed in [ "mtFib", "mtFibSelf", "mtFseed"; "mtLocalFib", "mtLocalSelf", "mtLseed" ] do
+                  // The walk does extract the tracked read of the table by its own run: Join drops that edge.
+                  let selfReads =
+                      extractedReads self
+                      |> List.filter (fun (_, frames) -> tracking frames = (Some(Tracked(nodeAt table, true)), Some(nodeAt table)))
+
+                  Expect.isNonEmpty selfReads $"@{table}'s body reads it, tracked, through let rec"
+                  Expect.isFalse (reads table table) $"@{table}'s read of itself is no edge"
                   Expect.isFalse (infoAt table).ReadsUnknown $"@{table}'s read of itself resolves"
                   Expect.isTrue (reads seed table) $"@{table} reads its seed"
 
               Expect.contains (readersOf "mtFib") (nodeAt "mtFibWrite", May) "fibE reads fib"
               Expect.equal (wakeText "mtFibWrite") "woken by 1 signal · 0 write sites" "fibE's lens"
-              noHazard "RVR001" "mtFibWrite"
+
+          testCase "a write in a table that reads itself is no feedback"
+          <| fun () ->
+              // logged writes flog, which nothing reads. Its read of itself resolves, so no unknown read makes the
+              // write a possible feedback.
+              Expect.isFalse (reads "mtLogged" "mtLogged") "logged.Get (k - 1) is no edge"
+              Expect.isFalse (infoAt "mtLogged").ReadsUnknown "logged's read of itself resolves"
+              noHazard "RVR001" "mtLogWrite"
 
           testCase "the write lens on a signal a table reads"
           <| fun () -> Expect.equal (writeText "mtHintWrite") "may run 1 effect · via 1 memo · now" "hs.Value <- 1"
@@ -280,6 +346,10 @@ let tests =
 
               Expect.isFalse (reads "mtSrt" "mtQueryEffect") "and adds no edge"
 
+          testCase "a feedback write of a constant through a table settles"
+          <| fun () ->
+              Expect.equal (hazard "RVR001" "mtSettleWrite").Verdict Verdict.Proven "ps.Value <- 3, which pt reads"
+
           testCase "a write the loop through a table does not read is no feedback"
           <| fun () -> noHazard "RVR001" "mtQuietWrite"
 
@@ -288,8 +358,12 @@ let tests =
               let h = hazard "RVR002" "mtDw2"
               Expect.isTrue (isUnknownBecause "conditional" h) $"the table may not wake the effect (%A{h.Verdict})"
 
-          testCase "the same writes batched are not reported"
-          <| fun () -> noHazard "RVR002" "mtBw2"
+          testCase "an unbatched pair of which only one write reaches the table's effect is not reported"
+          <| fun () ->
+              // ob is read only by ot's onCycle, which runs untracked: it does not reach oe.
+              Expect.equal (writeText "mtOw1") "may run 1 effect · via 1 memo · now" "oa reaches oe through ot"
+              Expect.equal (writeText "mtOw2") "wakes nothing" "ob reaches nothing"
+              noHazard "RVR002" "mtOw2"
 
           testCase "a write to a signal only an untracked part of a table reads is dead"
           <| fun () ->

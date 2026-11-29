@@ -35,6 +35,8 @@ let main _ =
     MemoTables.writeCcy ()
     MemoTables.localFib () |> ignore
     MemoTables.hintWrite ()
+    MemoTables.selfStopping ()
+    MemoTables.oneReaches ()
     MemoTables.twoTableWrites ()
     MemoTables.batchedTableWrites ()
     MemoTables.writeS1 ()

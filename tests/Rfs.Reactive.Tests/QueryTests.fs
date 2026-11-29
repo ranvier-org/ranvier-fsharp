@@ -278,6 +278,13 @@ let tests =
                   "woken by 0 signals · 0 write sites"
                   "host runs the lambda nowhere: it hands it on"
 
+          testCase "a Ranvier constructor the model does not list, called in a tracked body, makes the lens unknown"
+          <| fun () ->
+              Expect.equal
+                  (wakeText "Unknowns.fs" "ctorE")
+                  "woken by 0 signals · 0 write sites + unknown"
+                  "CycleDetectedException(box 0) in an effect"
+
           testCase "a node builder's members called by hand in a tracked body make the lens unknown"
           <| fun () ->
               Expect.equal

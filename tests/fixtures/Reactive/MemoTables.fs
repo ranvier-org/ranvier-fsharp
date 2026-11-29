@@ -149,6 +149,22 @@ let private prefixE =
         }
         |> ignore)
 
+// A structural member before the key: the probe builds the for loop as a thunk, and each slot runs it.
+let private tf = createSignal 0 // @ceTf
+
+let private forE =
+    createEffect (fun () -> // @forE
+        memoTable { // @forTable
+            maxEntries 2
+
+            for _ in [ 1; 2 ] do
+                ignore tf.Value
+
+            let! (k: int) = memoTable.key
+            return k
+        }
+        |> ignore)
+
 // A table in a record field, and one passed to a function.
 type private Tables = { Main: MemoTable<int, int> }
 
@@ -166,7 +182,7 @@ let rec private fib: MemoTable<int, int> =
         maxEntries 16
         onCycle (fun _ -> 0)
         let! k = memoTable.key
-        let prev = if k < 2 then k else fib.Get(k - 1) + fib.Get(k - 2)
+        let prev = if k < 2 then k else fib.Get(k - 1) + fib.Get(k - 2) // @mtFibSelf
         let! seed = fseed
         return prev + seed
     }
@@ -181,12 +197,31 @@ let internal localFib () =
             maxEntries 16
             onCycle (fun _ -> 0)
             let! k = memoTable.key
-            let prev = if k < 2 then k else table.Get(k - 1) + table.Get(k - 2)
+            let prev = if k < 2 then k else table.Get(k - 1) + table.Get(k - 2) // @mtLocalSelf
             let! seed = lseed
             return prev + seed
         }
 
     table
+
+// A table whose body reads itself and writes a node nothing reads: with its read of itself resolved, the write feeds
+// nothing back into it.
+let private flog = createSignal 0 // @mtFlog
+
+let rec private logged: MemoTable<int, int> =
+    createMemoTable 8 (fun (k: int) -> // @mtLogged
+        flog.Value <- k // @mtLogWrite
+        if k = 0 then 0 else logged.Get(k - 1))
+
+// A let rec over a value that is no table: an effect node that disposes itself.
+let private stop = createSignal false // @mtStop
+
+let internal selfStopping () =
+    let rec node: INode =
+        createEffectNode (fun () -> // @mtSelfStop
+            if stop.Value then (node :?> System.IDisposable).Dispose())
+
+    ()
 
 // A table that reads another table.
 let private outer = createMemoTable 4 (fun (k: int) -> t1.Get k * 2) // @mtOuter
@@ -208,6 +243,9 @@ let private qs = createSignal 0 // @mtQs
 let private qo = createSignal 0 // @mtQo
 let private qt = createMemoTable 4 (fun (k: int) -> k + qs.Value) // @mtQt
 let private qf = createEffect (fun () -> qo.Value <- qt.Get 0) // @mtQuietWrite
+let private ps = createSignal 0 // @mtPs
+let private pt = createMemoTable 4 (fun (k: int) -> k + ps.Value) // @mtPt
+let private pf = createEffect (fun () -> ignore (pt.Get 0); ps.Value <- 3) // @mtSettleWrite
 
 // RVR001: an effect writes, from the table's counts, the signal the table reads. A count comes from the table.
 let private sr = createSignal 0 // @mtSr
@@ -218,6 +256,16 @@ let private qv = createSignal 0 // @mtQv
 let private qvE =
     createEffect (fun () -> // @mtQueryEffect
         qv.Value <- (if MemoTable.evict 1 srt then 1 else 0) + ValueOption.defaultValue 0 (srt.PeekResident 0) + srt.ResidentCount) // @mtQueryWrite
+
+// RVR002: an unbatched pair of which only one write reaches the table's effect, since onCycle reads the other.
+let private oa = createSignal 0 // @mtOa
+let private ob = createSignal 0 // @mtOb
+let private ot = MemoTable.Create(4, (fun (k: int) -> k + oa.Value), onCycle = (fun _ -> ob.Value)) // @mtOt
+let private oe = createEffect (fun () -> ot.Get 0 |> ignore) // @mtOe
+
+let internal oneReaches () =
+    oa.Value <- 1 // @mtOw1
+    ob.Value <- 2 // @mtOw2
 
 // RVR002: two unbatched writes whose effect reads them through a table, and the same writes batched.
 let private da = createSignal 0 // @mtDa

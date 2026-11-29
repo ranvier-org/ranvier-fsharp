@@ -32,3 +32,6 @@ let private selectorUntracked = createEffect (fun () -> untrack (fun () -> selec
 // The same member in a lambda handed, from an untracked body, to a function that runs it in an effect of its own.
 let private spawn (f: unit -> bool) = createEffect (fun () -> f () |> ignore) // @spawned
 let private host = createEffect (fun () -> untrack (fun () -> spawn (fun () -> selector.Get 3)) |> ignore) // @spawnHost
+
+// A Ranvier constructor the model does not list, called in a tracked body.
+let private ctorE = createEffect (fun () -> CycleDetectedException(box 0) |> ignore) // @ctorE
