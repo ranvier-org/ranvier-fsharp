@@ -110,7 +110,7 @@ let tests =
               let expected =
                   [ "Ranvier.Signal`1", "CreatePort", WrapsReceiver
                     "Ranvier.Signal`1", "Post", Posts None
-                    "Ranvier.ISignalTarget`1", "ResolvePort", WrapsReceiver
+                    "Ranvier.ISignalTarget`1", "ResolvePort", ResolvesPort None
                     "Ranvier.SignalModule", "createPort", Wraps(0, false)
                     "Ranvier.SignalModule", "post", Posts(Some 1)
                     "Ranvier.SignalPort`1", "get_Signal", WrapsReceiver
@@ -122,7 +122,7 @@ let tests =
                     "Ranvier.SignalPortModule", "bindMemo", Bridges May
                     "Ranvier.Api", "bindSignalTo", Bridges Must
                     "Ranvier.Api", "bindMemoTo", Bridges May
-                    ce + "Builders", "bridge", Wraps(0, false)
+                    ce + "Builders", "bridge", ResolvesPort(Some 0)
                     ce + "BridgeBuilder`1", ".ctor", Wraps(0, false)
                     ce + "BridgeBuilder`1", "get_Port", WrapsReceiver
                     // Five ColdPhase overloads and the FS10401 one; the nine BoundPhase ones are extensions.
@@ -206,10 +206,16 @@ let tests =
           testCase "a post to a signal nothing reads is a dead write"
           <| fun () -> Expect.equal (hazard "RVR003" "deadPost").Verdict Verdict.Violated "dead.Post 1"
 
-          testCase "each bridge is an effect that reads its source on every run"
+          testCase "each bridge is a binding that reads its source on every run"
           <| fun () ->
               for bind, source in [ "bind1", "bSrc"; "bind2", "bMemo"; "bind3", "bSrc"; "bind4", "bMemo" ] do
-                  Expect.equal (infoAt bind).Kind NodeKind.Effect $"@{bind} is an effect"
+                  // Ranvier makes a Binding<SignalPort<'T>, 'T>: no wake lens, and a write to its source updates it.
+                  Expect.equal (infoAt bind).Kind NodeKind.Binding $"@{bind} is a binding"
+
+                  Expect.isEmpty
+                      (wakeLenses (graph.Force()) (Fixture.path file) |> List.filter (fun l -> onLine bind l.At))
+                      $"@{bind} has no wake lens"
+
                   Expect.contains (readersOf source) (nodeAt bind, Must) $"@{bind} reads @{source}"
                   Expect.isFalse (infoAt bind).ReadsUnknown $"@{bind} reads only its source"
                   Expect.isFalse (infoAt source).Escapes $"@{source} is read, not given to code the graph cannot see"
@@ -294,6 +300,18 @@ let tests =
               Expect.isEmpty created "debounce: a timer stands between cts and the bridge"
               Expect.isTrue (infoAt "cTimedSrc").Escapes "the CE's body is given to code the graph cannot see"
               Expect.isTrue (infoAt "cTimedDst").Escapes "and so is its target"
+
+          testCase "a post or a bridge through a target typed ISignalTarget writes a node the graph cannot name"
+          <| fun () ->
+              // send, sendLater and bridgeTo are given a signal nothing reads, and Relay, whose ResolvePort gives relayed's
+              // port: ResolvePort is a signal's or a port's only when the target is one. sendLater's effect and
+              // bridgeTo's bridge are one node for both calls, so their write's target is resolved over both.
+              for write in [ "sendPost"; "sendLaterPost"; "bridgeTo" ] do
+                  Expect.isTrue (writeAt write).TargetUnknown $"@{write} may write a node the graph cannot name"
+                  Expect.notEqual (writeText write) "wakes nothing" $"@{write} may wake relayRead"
+
+                  for h in hazardsOn "RVR003" write do
+                      Expect.notEqual h.Verdict Verdict.Violated $"@{write}: %A{h.Verdict}"
 
           testCase "ports compare by reference, so comparing records of ports keeps neither"
           <| fun () ->

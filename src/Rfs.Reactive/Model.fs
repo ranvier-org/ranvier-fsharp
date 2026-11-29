@@ -18,7 +18,9 @@ type NodeKind =
     | AsyncValue
     | Boundary
     | Editable
-    /// A Ranvier.View binding lambda: Ranvier.View runs it in a tracked computation of each mounted instance.
+    /// A Ranvier.View binding lambda: Ranvier.View runs it in a tracked computation of each mounted instance. Or a bridge
+    /// of Ranvier 0.2.6 (bindSignalTo, bindMemoTo, SignalPort.bindSignal, SignalPort.bindMemo), a Ranvier Binding that
+    /// reads its source and posts its value to its target in each flush.
     | Binding
 
 /// Whether an event happens on every run of its code (Must) or only on some paths (May).

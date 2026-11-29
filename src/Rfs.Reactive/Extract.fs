@@ -112,6 +112,18 @@ let private isFloat (t: FSharpType) =
     | Some("System.Double" | "System.Single") -> true
     | _ -> false
 
+/// The static type of x, under any upcast, is Signal`1 or SignalPort`1. False when it cannot be read.
+let private isSignalOrPort (x: FSharpExpr) =
+    let rec inner (e: FSharpExpr) =
+        match e with
+        | DebugPoint(_, y)
+        | Coerce(_, y) -> inner y
+        | _ -> e
+
+    match attempt None (fun () -> fullNameOf (inner x).Type) with
+    | Some("Ranvier.Signal`1" | "Ranvier.SignalPort`1") -> true
+    | _ -> false
+
 /// Types whose FSharp.Core equality, hashing, comparison and formatting run no code the walk cannot see and read no
 /// mutable state. Their generic arguments are checked on their own.
 let private plainData =
@@ -2302,6 +2314,18 @@ type private Walker(model: ApiModel, file: string) =
                 if Some i <> skip then
                     w.Escape(ctx, at, w.Walk(ctx, a)))
 
+        // The nodes the argument at index i may be.
+        let refsAt (i: int) =
+            match List.tryItem i args with
+            | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
+            | None -> []
+
+        // A write of target whose value is the last of values.
+        let writeLast (target: NodeRef list) (values: FSharpExpr list) =
+            match List.tryLast values with
+            | Some value -> w.WriteTo(ctx, at, target, value, None)
+            | None -> w.Writes(ctx, at, target, Computed([], true))
+
         // An optional argument left out: None, no lambda.
         let omitted (a: FSharpExpr) =
             match strip a with
@@ -2338,54 +2362,28 @@ type private Walker(model: ApiModel, file: string) =
             Refs []
         | ReadsArg(index, tracked) ->
             w.EscapeRefs(ctx, at, receiver ())
-
-            let target =
-                match List.tryItem index args with
-                | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
-                | None -> []
-
+            let target = refsAt index
             others (Some index)
             w.Reads(ctx, at, (if tracked then ctx.Frames else Untracked :: ctx.Frames), target)
             Refs []
         | WritesValue ->
-            let target = receiver ()
-
-            match List.tryLast args with
-            | Some value -> w.WriteTo(ctx, at, target, value, None)
-            | None -> w.Writes(ctx, at, target, Computed([], true))
-
+            writeLast (receiver ()) args
             Refs []
         | Posts index ->
             // A write of the target, the receiver or the argument at index, whose value is the other argument.
-            let target, rest =
-                match index with
-                | None -> receiver (), args
-                | Some i ->
-                    w.EscapeRefs(ctx, at, receiver ())
-
-                    let target =
-                        match List.tryItem i args with
-                        | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
-                        | None -> []
-
-                    target, [ for j, a in List.indexed args do if j <> i then yield a ]
-
-            match List.tryLast rest with
-            | Some value -> w.WriteTo(ctx, at, target, value, None)
-            | None -> w.Writes(ctx, at, target, Computed([], true))
+            match index with
+            | None -> writeLast (receiver ()) args
+            | Some i ->
+                w.EscapeRefs(ctx, at, receiver ())
+                let target = refsAt i
+                writeLast target [ for j, a in List.indexed args do if j <> i then yield a ]
 
             emit (Posted at)
             Refs []
         | Bridges certainty ->
-            emit (Create(at, Effect, false, ctx.Certainty, ctx.Frames))
+            emit (Create(at, NodeKind.Binding, false, ctx.Certainty, ctx.Frames))
             callsOpaque ()
             w.EscapeRefs(ctx, at, receiver ())
-
-            let refsAt (i: int) =
-                match List.tryItem i args with
-                | Some a -> w.RefsOf(ctx, w.Walk(ctx, a)) |> List.distinct
-                | None -> []
-
             let source = refsAt 0
             let target = refsAt 1
 
@@ -2393,7 +2391,7 @@ type private Walker(model: ApiModel, file: string) =
                 w.Escape(ctx, at, w.Walk(ctx, a))
 
             // Each run of the bridge reads the source, then posts the source's value: the same reference, so only a
-            // float may not settle.
+            // float may not settle. A source the walk cannot resolve may be anything.
             let run =
                 { ctx with
                     Frames = Tracked(at, true) :: ctx.Frames
@@ -2407,7 +2405,7 @@ type private Walker(model: ApiModel, file: string) =
                 | Some t -> isFloat t
                 | None -> true
 
-            w.Writes({ run with Certainty = certainty }, at, target, Computed(source, unsettled))
+            w.Writes({ run with Certainty = certainty }, at, target, Computed(source, unsettled || source.IsEmpty))
             emit (Posted at)
             Refs []
         | WrapsReceiver ->
@@ -2416,6 +2414,17 @@ type private Walker(model: ApiModel, file: string) =
             match obj with
             | Some o -> w.Walk(ctx, o)
             | None -> Refs []
+        | ResolvesPort index ->
+            // The target's port is the target only when the target is a Signal or a SignalPort: a project class may
+            // implement ISignalTarget with a ResolvePort of its own.
+            match (match index with
+                   | None -> obj
+                   | Some i -> List.tryItem i args)
+                with
+            | Some target when isSignalOrPort target ->
+                others index
+                w.Walk(ctx, target)
+            | _ -> w.Unmodelled(ctx, at, obj, args)
         | Updates ->
             match args with
             | [ s; f ] ->
@@ -2968,7 +2977,7 @@ type private Walker(model: ApiModel, file: string) =
                 match fullNameOf valueExpr.Type with
                 | Some name when byValue.Contains name -> false
                 | _ when (stripAbbrev valueExpr.Type).TypeDefinition.IsEnum -> false
-                | Some("System.Double" | "System.Single") -> true
+                | _ when isFloat valueExpr.Type -> true
                 | _ -> fresh ctx [] valueExpr)
 
         let value =

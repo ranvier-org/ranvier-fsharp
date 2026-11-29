@@ -105,15 +105,19 @@ type Role =
     /// withComparer and tryRead: the value is the argument's at that index. Comparer: withComparer, which gives the CE
     /// that binds it a custom key comparer; outside a node CE it is Opaque.
     | Wraps of source: int * comparer: bool
-    /// The value is the receiver's: a port is its signal (Signal.CreatePort, ISignalTarget.ResolvePort,
-    /// SignalPort.Signal), and a bridge builder is its target's port (BridgeBuilder.Port).
+    /// The value is the receiver's: a port is its signal (Signal.CreatePort, SignalPort.Signal), and a bridge builder is
+    /// its target's port (BridgeBuilder.Port).
     | WrapsReceiver
+    /// ISignalTarget.ResolvePort (None: the receiver) and bridge (Some 0): the target's port, which is the target when
+    /// its static type is Signal or SignalPort. A project class may implement ISignalTarget with a ResolvePort of its own:
+    /// with any other target the call is Opaque.
+    | ResolvesPort of target: int option
     /// Signal.Post and SignalPort.Post (None: the receiver), Signal.post and SignalPort.post (Some 1): a write of the
     /// target through its port, whose value is the other argument (Event.Posted).
     | Posts of target: int option
-    /// bindSignalTo, bindMemoTo, SignalPort.bindSignal and SignalPort.bindMemo: an effect created at the call, which reads
-    /// argument 0 and posts its value to argument 1 on every run. A memo's write is May: nothing is posted while the
-    /// memo is pending or failed.
+    /// bindSignalTo, bindMemoTo, SignalPort.bindSignal and SignalPort.bindMemo: a Binding created at the call, as Ranvier
+    /// makes, which reads argument 0 and posts its value to argument 1 on every run. A memo's write is May: nothing is
+    /// posted while the memo is pending or failed.
     | Bridges of write: Certainty
     /// A Ranvier member this release does not model. Called where tracking may be on, it is an unknown read of the
     /// computation it runs in.
@@ -435,15 +439,17 @@ module ApiModel =
 
         // SignalPort and the bridges (0.2.6, Core.fs:10891-11638, Api.fs:553-599 and 1320-1449). A port is its signal:
         // a write through it is a write of the signal, and its Graph reads nothing. A bridge is a Binding owned by the
-        // source's graph, which reads the source and posts each settled value to the target's port. The analysis assumes
-        // one graph, so a bridge to another graph is a dependency in this one.
+        // source's graph (Binding<SignalPort<'T>, 'T>, Api.fs:569, 597, 1426, 1448), which reads the source and posts each
+        // settled value to the target's port. The analysis assumes one graph, so a bridge to another graph is a
+        // dependency in this one. ISignalTarget is a public interface: ResolvePort gives a signal's port only when the
+        // target is a Signal or a SignalPort.
         let ports =
             let port = "Ranvier.SignalPort`1."
             let portFns = "Ranvier.SignalPortModule."
 
             [ "Ranvier.Signal`1.CreatePort", WrapsReceiver
               "Ranvier.Signal`1.Post", Posts None
-              "Ranvier.ISignalTarget`1.ResolvePort", WrapsReceiver
+              "Ranvier.ISignalTarget`1.ResolvePort", ResolvesPort None
               "Ranvier.SignalModule.createPort", Wraps(0, false)
               "Ranvier.SignalModule.post", Posts(Some 1)
               port + "get_Signal", WrapsReceiver
@@ -455,8 +461,8 @@ module ApiModel =
               portFns + "bindMemo", Bridges May
               api "bindSignalTo", Bridges Must
               api "bindMemoTo", Bridges May
-              // bridge target is BridgeBuilder(target's port): the builder is its target, as the port is.
-              "Ranvier.CE.Builders.bridge", Wraps(0, false)
+              // bridge target is BridgeBuilder(target.ResolvePort ()): the builder is its target, as the port is.
+              "Ranvier.CE.Builders.bridge", ResolvesPort(Some 0)
               "Ranvier.CE.BridgeBuilder`1..ctor", Wraps(0, false)
               "Ranvier.CE.BridgeBuilder`1.get_Port", WrapsReceiver ]
 

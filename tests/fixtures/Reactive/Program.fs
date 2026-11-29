@@ -52,5 +52,6 @@ let main _ =
     Ports.writeThenPost ()
     Ports.deadPost ()
     Ports.postThenWrite ()
+    Ports.throughTargets ()
     Ports.sameMailbox () |> ignore
     0

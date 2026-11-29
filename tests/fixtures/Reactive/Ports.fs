@@ -128,6 +128,34 @@ let private cts = createSignal 0 // @cTimedSrc
 let private ctt = createSignal 0 // @cTimedDst
 do bridge ctt { debounce (TimeSpan.FromMilliseconds 10.0); let! x = cts in return x } // @ceTimed
 
+// A project class may implement ISignalTarget with a ResolvePort of its own, so a target typed ISignalTarget may be a
+// node the graph cannot name: Relay posts to relayed, which an effect reads, while sent, sentLater and bridged have no
+// reader. sendLater's effect and bridgeTo's bridge are one node for both calls.
+let private relayed = createSignal 0 // @relayedS
+let private relayRead = createEffect (fun () -> ignore relayed.Value) // @relayRead
+
+type private Relay(target: Signal<int>) =
+    member val Target = target
+
+    interface ISignalTarget<int> with
+        member this.ResolvePort() = this.Target.CreatePort()
+
+let private relay = Relay relayed
+let private sent = createSignal 0 // @sentS
+let private send (t: ISignalTarget<int>) = t.ResolvePort().Post 1 // @sendPost
+let private sentLater = createSignal 0 // @sentLaterS
+let private sendLater (t: ISignalTarget<int>) = createEffect (fun () -> t.ResolvePort().Post 2) // @sendLaterPost
+let private bridged = createSignal 0 // @bridgedS
+let private bridgeTo (t: ISignalTarget<int>) = bridge t { return 3 } // @bridgeTo
+
+let internal throughTargets () =
+    send sent
+    send relay
+    sendLater sentLater
+    sendLater relay
+    bridgeTo bridged
+    bridgeTo relay
+
 // Ports compare by reference: comparing two records of ports gives neither to code the graph cannot see.
 type private Mailbox = { Box: SignalPort<obj> }
 
