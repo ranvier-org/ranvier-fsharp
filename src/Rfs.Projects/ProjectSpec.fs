@@ -193,6 +193,8 @@ module ProjectSpec =
 
     let private installedSdks () =
         let psi = ProcessStartInfo("dotnet", "--list-sdks")
+        psi.UseShellExecute <- false
+        psi.CreateNoWindow <- true
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
         psi.WorkingDirectory <- Path.GetTempPath()

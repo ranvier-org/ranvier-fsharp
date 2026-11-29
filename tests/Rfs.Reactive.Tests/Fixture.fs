@@ -27,6 +27,8 @@ let private fsproj = Path.Combine(dir, "Reactive.fsproj")
 let private ensureRestoredAt (dir: string) (fsproj: string) =
     if not (File.Exists(Path.Combine(dir, "obj", "project.assets.json"))) then
         let psi = ProcessStartInfo("dotnet", $"restore \"{fsproj}\"")
+        psi.UseShellExecute <- false
+        psi.CreateNoWindow <- true
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
         use p = Process.Start psi

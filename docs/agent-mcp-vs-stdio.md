@@ -37,7 +37,7 @@ Agent / User
   │      rename | status                     ▼
   │                                  Named Pipe Client (`rfs-daemon-<stateHash>-<wsHash>`)
   └──▶ `rfs mcp` (MCP stdio proxy) ──────────┤   auto-spawns via Win32 CreateProcessW
-         6 tools (`rfs_*`) over JSON-RPC     │   (`bInheritHandles = false`, `0x08000008`)
+         6 tools (`rfs_*`) over JSON-RPC     │   (`bInheritHandles = false`, `0x08000200`)
                                              ▼
                                   Detached Daemon (`rfs daemon run`)
                                     ├─ SemanticEngine (Ranvier GraphHost + Workspace + PositionResolver)
@@ -55,7 +55,7 @@ Agent / User
 
 2. **Detached Daemon & Windows Pipe Fix** ([`Daemon.fs`](../src/Rfs.Agent/Daemon.fs)):
    - Both CLI and MCP frontends route requests to one per-workspace `NamedPipeServerStream` identified by `rfs-daemon-<stateHash>-<wsHash>` under `RFS_STATE_DIR` (default `%LOCALAPPDATA%\ranvier-fsharp`).
-   - On Windows, standard .NET `Process.Start` with redirected streams enables `bInheritHandles = TRUE`, causing detached daemons to inherit parent stdout/stderr pipes and block CLI wrappers. `Win32Spawn.startDetached` calls `CreateProcessW` directly with `bInheritHandles = false` and `CREATE_NO_WINDOW | DETACHED_PROCESS` (`0x08000008u`).
+   - On Windows, standard .NET `Process.Start` with redirected streams enables `bInheritHandles = TRUE`, causing detached daemons to inherit parent stdout/stderr pipes and block CLI wrappers. `Win32Spawn.startDetached` calls `CreateProcessW` directly with `bInheritHandles = false` and `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` (`0x08000200u`), detaching from the caller's console while keeping a private headless console inherited by child processes.
    - Startup uses a named startup lock and immediate `ping` readiness before solution loading finishes; `DaemonServer.runAsync` tracks `inFlightRequests` with `Interlocked` so short idle timeouts (`--idle-timeout <seconds>`, default `1800`) cannot abort an active cold load or request.
    - `McpServerHost.runAsync` redirects `Console.SetOut Console.Error` before opening `StreamServerTransport` so accidental library console writes never corrupt MCP JSON-RPC frames on stdout, and pre-warms the daemon pipe asynchronously without blocking `initialize`.
 

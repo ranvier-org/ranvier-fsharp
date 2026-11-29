@@ -295,5 +295,115 @@ let tests =
                 finally
                     deleteDir wsRoot
             }
+
+            testTask "Win32Spawn.startDetached gives daemon a headless console inherited by child processes" {
+                if not (OperatingSystem.IsWindows()) then
+                    skiptest "Win32Spawn.startDetached is Windows-specific"
+
+                let probeDir = Path.Combine(Path.GetTempPath(), "rfs-win32spawn-" + Guid.NewGuid().ToString("N").Substring(0, 8))
+                Directory.CreateDirectory probeDir |> ignore
+
+                try
+                    let parentScript = Path.Combine(probeDir, "parent.ps1")
+                    let childScript = Path.Combine(probeDir, "child.ps1")
+                    let reportPath = Path.Combine(probeDir, "report.json")
+
+                    let helperType =
+                        """
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ConsoleProbe {
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] list, uint count);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    public static uint[] Pids() {
+        var buf = new uint[64];
+        uint n = GetConsoleProcessList(buf, (uint)buf.Length);
+        var res = new uint[Math.Min(n, (uint)buf.Length)];
+        Array.Copy(buf, res, res.Length);
+        return res;
+    }
+    public static bool Visible() {
+        var h = GetConsoleWindow();
+        return h != IntPtr.Zero && IsWindowVisible(h);
+    }
+}
+'@
+"""
+
+                    File.WriteAllText(
+                        childScript,
+                        helperType
+                        + """
+$obj = @{
+    childPid = $PID
+    consolePids = @([ConsoleProbe]::Pids())
+    visible = [ConsoleProbe]::Visible()
+}
+$obj | ConvertTo-Json -Compress
+"""
+                    )
+
+                    File.WriteAllText(
+                        parentScript,
+                        helperType
+                        + $"""
+$parentPids = @([ConsoleProbe]::Pids())
+$parentVis = [ConsoleProbe]::Visible()
+$psi = [System.Diagnostics.ProcessStartInfo]::new('pwsh')
+$psi.ArgumentList.Add('-NoProfile')
+$psi.ArgumentList.Add('-File')
+$psi.ArgumentList.Add('{childScript.Replace("'", "''")}')
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$child = [System.Diagnostics.Process]::Start($psi)
+$childOut = $child.StandardOutput.ReadToEnd().Trim()
+$child.WaitForExit()
+$childObj = $childOut | ConvertFrom-Json
+$report = @{{
+    parentPid = $PID
+    parentConsolePids = $parentPids
+    parentVisible = $parentVis
+    childPid = $childObj.childPid
+    childConsolePids = @($childObj.consolePids)
+    childVisible = [bool]$childObj.visible
+}}
+$tmp = '{reportPath.Replace("'", "''")}.tmp'
+[System.IO.File]::WriteAllText($tmp, ($report | ConvertTo-Json -Compress))
+[System.IO.File]::Move($tmp, '{reportPath.Replace("'", "''")}', $true)
+"""
+                    )
+
+                    Win32Spawn.startDetached "pwsh" [ "-NoProfile"; "-File"; parentScript ] probeDir
+
+                    let sw = Stopwatch.StartNew()
+
+                    while not (File.Exists reportPath) && sw.ElapsedMilliseconds < 20000L do
+                        do! Task.Delay 100
+
+                    Expect.isTrue (File.Exists reportPath) "detached parent wrote console probe report"
+                    let j = JsonNode.Parse(File.ReadAllText reportPath).AsObject()
+                    let parentPid = j["parentPid"].GetValue<int>()
+                    let parentVis = j["parentVisible"].GetValue<bool>()
+                    let childPid = j["childPid"].GetValue<int>()
+                    let childVis = j["childVisible"].GetValue<bool>()
+
+                    let parentPids =
+                        [ for item in j["parentConsolePids"].AsArray() -> item.GetValue<int>() ]
+
+                    let childPids =
+                        [ for item in j["childConsolePids"].AsArray() -> item.GetValue<int>() ]
+
+                    Expect.contains parentPids parentPid "detached process owns an attached headless console (not DETACHED_PROCESS)"
+                    Expect.isFalse parentVis "detached process console has no visible window"
+                    Expect.contains childPids parentPid "child started with CreateNoWindow=false inherited parent's console instead of spawning a new console"
+                    Expect.contains childPids childPid "child is attached to that inherited console"
+                    Expect.isFalse childVis "inherited child console has no visible window"
+                finally
+                    deleteDir probeDir
+            }
         ]
     )

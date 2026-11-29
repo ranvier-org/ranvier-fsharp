@@ -38,6 +38,7 @@ type OracleClient private (proc: Process, stderrTail: Queue<string>) =
             psi.StandardInputEncoding <- UTF8Encoding false
             psi.StandardOutputEncoding <- UTF8Encoding false
             psi.UseShellExecute <- false
+            psi.CreateNoWindow <- true
             psi.Environment.Remove "MSBUILD_EXE_PATH" |> ignore
             psi.Environment.Remove "MSBuildExtensionsPath" |> ignore
             psi.Environment.Remove "MSBuildSDKsPath" |> ignore

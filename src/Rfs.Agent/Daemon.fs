@@ -466,8 +466,10 @@ module internal Win32Spawn =
             let mutable si = Unchecked.defaultof<STARTUPINFOW>
             si.cb <- uint32 (Marshal.SizeOf<STARTUPINFOW>())
             let mutable pi = Unchecked.defaultof<PROCESS_INFORMATION>
-            // CREATE_NO_WINDOW (0x08000000) | DETACHED_PROCESS (0x00000008), bInheritHandles = false
-            let flags = 0x08000008u
+            // CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200), bInheritHandles = false.
+            // DETACHED_PROCESS (0x00000008) must NOT be set: it strips the console (causing CREATE_NO_WINDOW to be ignored)
+            // so any child console process started without CreateNoWindow triggers Windows Terminal DelegationConsole popups.
+            let flags = 0x08000200u
 
             let ok =
                 CreateProcessW(
