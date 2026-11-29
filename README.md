@@ -201,19 +201,19 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 
   A `memoTable` without a budget does not compile, and the builder's members called by hand stay unknown.
 - Ranvier.View bindings (the lambdas of a template that read signals), handlers, setup functions and props are modelled for these releases only:
-  - Ranvier.View and Ranvier.View.Dom 0.2.0;
+  - Ranvier.View and Ranvier.View.Dom 0.2.0 to 0.7.0;
   - Ranvier.Css 0.1.1, 0.2.0, 0.3.0 and 0.3.1;
-  - Ranvier.Css.View 0.1.1;
-  - Ranvier.View.WebCore.Hmr 0.1.3, together with Ranvier.View 0.2.0 only.
+  - Ranvier.Css.View 0.1.1 to 0.3.2;
+  - Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.8, together with Ranvier.View 0.2.0 to 0.7.0.
 
   Any other release is unmodelled: the graph says unknown for what it would have seen, never a confident verdict.
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect or binding twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
 - Known limits, where the analysis may be confidently wrong:
   - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`.
-  - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
+  - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.8), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
   - A Ranvier.View lambda or function value inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When it passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
-  - In Ranvier.View 0.2.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
+  - In Ranvier.View 0.2.0 to 0.7.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
 
 ```jsonc
 {
