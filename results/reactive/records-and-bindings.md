@@ -262,7 +262,8 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 - **The release comparison (ruling X8, which replaces X4's "a release enters only when its column reads same").** A release
   enters the checked list when its source commit is found, its runtime is ok, its member table equals the baseline's, and every
   other difference of its public surface is outside the surface and unreachable from it (4a), an inert addition (4b), or a body
-  change that adds no reactive call and moves no call of a function argument between tracked and untracked code (4c)
+  change that adds no reactive call and no call of a function argument, and moves no call of a function argument between
+  tracked and untracked code (4c)
   (`results/reactive/view-versions.md`, section 2.4). Under it Ranvier.View and Ranvier.View.Dom 0.3.0 to 0.7.0
   (`Departures.Seam.Before` changed type: 4a; 43 SVG element types in 0.7.0: 4b), Ranvier.Css.View 0.2.0 to 0.3.2
   (`AppliedStyles.count` and `after`: 4b; its `record` calls: 4c) and Ranvier.View.WebCore.Hmr 0.1.4 to 0.1.8 (the same source
@@ -296,7 +297,7 @@ checked by the Server suite's tests, `with the option off the hints are today's`
     cannot see, the instance's type does not escape: a probe lambda that gives its instance to `Console.WriteLine` left the
     signal in it with `Escapes` false. AstroShowcase's 13 `whenActive` conditions are of this shape. There `State` escapes by
     other causes (section 2.5), so no AstroShowcase figure rests on it.
-  - **A component's `Setup` and `Root` (I1's check).** In Ranvier.View 0.2.0, `Component<'props>` inherits
+  - **A component's `Setup` and `Root` (I1's check).** In Ranvier.View 0.2.0 to 0.7.0, `Component<'props>` inherits
     `TemplateComponent`, whose `Setup` (the setup function) and `Root` (the template's node tree, with its bindings, handlers
     and hooks as `Func<obj, ...>` values) are public, and `Setup` has a public constructor. The analysis gives a public
     component outside props and, through the parts the component is built from (ruling T5-6), an outside instance for its

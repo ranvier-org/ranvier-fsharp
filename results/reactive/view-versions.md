@@ -98,6 +98,12 @@ Ranvier.View 0.2.0 to 0.7.0, file by file against 0.2.0 (measured: `diff` of the
   identical to 0.4.0, 0.6.0 adds only the `#if FABLE_COMPILER` guard of `open Fable.Core`, and 0.7.0 is the same blob as 0.6.0.
   The reconcile and arm paths were read by hand at 0.6.0 against 0.2.0 (§2.1, last paragraph).
 
+The other source files of Ranvier.View that 0.7.0 changes against 0.6.0 (measured: blob SHAs of `src/Ranvier.View`, then
+`diff`) concern only the SVG tags: Departures.fs (690a3a7d0e) widens the lowercase SVG names that HTML does not also define from 23
+to 59 (:626-640), Representation.fs (410346f977) moves its case-sensitive SVG names into a `SvgCaseNames` literal and adds a
+Fable-only `acceptSvgNames` (:424-453), SvgSugar.fs (ebd1ccb461) calls `acceptSvgNames` in its Fable-only `do`, and SvgDsl.fs
+moves to Generated/SvgDsl.fs with the 43 new types (§2.4, 4b); none of them calls a reactive API or a user function.
+
 The multiset of `Api.*` calls is the same at 2ecd89e and eb5c51b (measured: `grep -o` and a count per name): Mounting.fs
 createEffect 8, createEffectNode 1, untrack 24, runWithOwner 5, batch 2 (both `Api.batch (fun () -> owner.Dispose ())`),
 createMemo 1, createMemoWithComparer 1, createProjectionOnce 1, createRoot 4, createSignal 4, onCleanup 9, getOwner 8,
@@ -429,16 +435,22 @@ calls it once (:1485) into `DevHost`'s private `props` (:82, :170) and remounts 
 (Reflect.fs:60-71) takes `Component<'props>`'s two-parameter internal constructor (`(setup: Func<Setup, obj, obj>, root:
 TemplateNode)`, Template.fs:2205 at 2ecd89e, :2276 at a82fc82). `Fine.walk` matches the `TemplateNode` cases, whose definition is
 the same text at both (Template.fs:227-248 at 2ecd89e, :229-250 at a82fc82). `Setup` (Representation.fs:57) is unchanged.
+`module Program`, with `Program.View` (`type View = delegate of Backend -> unit`), is the same text at both
+(Representation.fs:1659-1748 at 2ecd89e, :1684-1773 at a82fc82).
 `Transplant.copyInto` writes `Signal` fields by reflection (Transplant.fs:40-41, :56-85). Hmr uses no `Departures`, `Seam`, `Dsl`,
 SVG or `Typed` symbol, and no `InternalsVisibleTo` grants it access.
 
-**Pairing.** The floors are open (at least the version named), so any Hmr 0.1.3 to 0.1.8 restores with any Ranvier.View from its
-floor to 0.7.0, and the host's code and the View API it reflects on are the same across them. `ViewModel.allChecked` therefore
-accepts a call that names Hmr with any Ranvier.View in `hostViews`, 0.2.0 to 0.7.0. That list is kept apart from
-`checkedVersions`, so that a View release entering the checked list does not widen the host's: `hostViews` grows only after
-`Component`'s two-parameter constructor, the `TemplateNode` cases, `Setup` and `Program.View` are re-read at that release (ruling
-X8, clause 5). The pairs off the diagonal, an Hmr with a View other than the one it was built against, rest on the identical source
-and View API: none was run.
+**Pairing.** `ViewModel.allChecked` accepts a call that names Hmr with any Ranvier.View in `hostViews`, 0.2.0 to 0.7.0, whatever
+the Hmr release. It deliberately does not check the nuspec floors: it accepts, for example, Hmr 0.1.8 with Ranvier.View 0.2.0,
+below that Hmr's floor of 0.7.0, and likewise Ranvier.Css.View 0.3.x with a Ranvier.View or Ranvier.Css below its floor. That
+is safe. The host's source is the same in all six releases; the public surface of Ranvier.View is the same from 0.2.0 to 0.7.0
+but for `Seam.Before` and the SVG types, which neither the host nor Ranvier.Css.View's Bindings.fs names, and Ranvier.Css's is
+the same from 0.1.1 to 0.3.1 (§2.4). So a pair below a floor runs the same code against the same API as a pair above it. And
+NuGet refuses such a pair: a project that references the lower release directly gets the downgrade error NU1605, unless it
+suppresses that error. `hostViews` is kept apart from `checkedVersions`, so that a View release entering the checked list does
+not widen the host's: it grows only after `Component`'s two-parameter constructor, the `TemplateNode` cases, `Setup` and
+`Program.View` are re-read at that release (ruling X8, clause 5). The pairs off the diagonal, an Hmr with a View other than the
+one it was built against, rest on the identical source and View API: none was run.
 
 ## 4. M: a headless mount
 
