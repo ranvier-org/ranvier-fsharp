@@ -66,7 +66,8 @@ let private bindingCases : (WriteLens * string) list =
           Memos = []
           Timing = Now
           Unknown = false
-          WakesNothing = false }
+          WakesNothing = false
+          Why = [] }
 
     let e, b1, b2, b3, m = line 2, line 3, line 4, line 5, line 6
 
@@ -126,7 +127,8 @@ let tests =
                     Memos = []
                     Timing = TimingUnknown
                     Unknown = false
-                    WakesNothing = false }
+                    WakesNothing = false
+                    Why = [] }
 
               Expect.equal (LensText.write lens) "may run 2 effects" "2 effects, no memos, no timing"
 
@@ -135,7 +137,8 @@ let tests =
                       { At = line 1
                         Signals = []
                         WriteSites = [ line 4 ]
-                        Unknown = true })
+                        Unknown = true
+                        Why = [] })
                   "woken by 0 signals · 1 write site + unknown"
                   "0 signals, 1 write site"
 
