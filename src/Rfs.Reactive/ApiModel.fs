@@ -92,10 +92,9 @@ type Role =
     | Configures
     /// In a node CE: the comparer and option custom operations.
     | SetsComparer
-    /// In boundary: pending and failed, whose lambda at that index the node runs, tracked, on some runs.
-    | Fallback of lambda: int
-    /// In memoTable: a header operation whose lambda at that index the CE's node runs, in that slot: maxWeight's weigh
-    /// and stamp's stampOf (Tracked), onCycle's recover (Untracked). Comparer: the operation sets the node's cutoff.
+    /// In a node CE: a header operation whose lambda at that index the CE's node runs, in that slot. In boundary,
+    /// pending and failed (TrackedMay: tracked, on some runs); in memoTable, maxWeight's weigh and stamp's stampOf
+    /// (Tracked) and onCycle's recover (Untracked). Comparer: the operation sets the node's cutoff.
     | RunsInNode of lambda: int * slot: Slot * comparer: bool
     /// debounced, throttled and their kin: a timer stands between the source and the readers of the node they make.
     /// Opaque, and so is any CE that uses one.
@@ -333,8 +332,8 @@ module ApiModel =
                    "Return('T)", PassesThrough 0
                    "For(Ranvier.Internal.BoundaryHeader`3)", Configures
                    "Comparer(Ranvier.Internal.BoundaryHeader`3)", SetsComparer
-                   "Pending(Ranvier.Internal.BoundaryHeader`3)", Fallback 1
-                   "Failed(Ranvier.Internal.BoundaryHeader`3)", Fallback 1 ]
+                   "Pending(Ranvier.Internal.BoundaryHeader`3)", RunsInNode(1, Slot.TrackedMay, false)
+                   "Failed(Ranvier.Internal.BoundaryHeader`3)", RunsInNode(1, Slot.TrackedMay, false) ]
                  @ merges
                  @ overloads "Bind" reactive BindsSource
                  @ overloads "BindReturn" reactive BindsSource)

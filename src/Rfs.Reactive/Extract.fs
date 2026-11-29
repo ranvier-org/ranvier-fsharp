@@ -2435,7 +2435,6 @@ type private Walker(model: ApiModel, file: string) =
         | ReturnsMemo
         | Configures
         | SetsComparer
-        | Fallback _
         | RunsInNode _
         | TimerGated
         | Opaque -> w.Unmodelled(ctx, at, obj, args)
@@ -2729,17 +2728,6 @@ type private Walker(model: ApiModel, file: string) =
 
             for a in args do
                 w.Escape(ctx, at, w.Walk(ctx, a))
-
-            Refs []
-        | Fallback index, _ ->
-            others index
-
-            match List.tryItem index args, scope.Node with
-            // The node runs it, on some runs: Tracked(node, false), outside the CE's own frames.
-            | Some a, Some n ->
-                w.Escape(ctx, at, w.Slot({ ctx with Frames = scope.Outer }, n, true, Slot.TrackedMay, a))
-            | Some a, None -> w.Escape(ctx, at, w.Walk(ctx, a))
-            | None, _ -> ()
 
             Refs []
         | RunsInNode(index, slot, comparer), _ ->
