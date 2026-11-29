@@ -300,17 +300,25 @@ The facts below are from source at ranvier-org/Ranvier `ab22233` (`MemoTable.fs`
 
 The facts below are from source at ranvier-org/Ranvier `cdd2c34` (`Core.fs`, `Api.fs`, `Builders.fs`).
 
-- **A port is its signal.** `Signal.CreatePort`, `Signal.createPort`, `SignalPort.signal`, `port.Signal`,
-  `ISignalTarget.ResolvePort` and `BridgeBuilder.Port` give the node they are called on or given. `port.Graph` reads
-  nothing. `SignalPort<'T>` is a node type, so a port in a field or a parameter is followed as a signal is.
+- **A port is its signal.** `Signal.CreatePort`, `Signal.createPort`, `SignalPort.signal`, `port.Signal` and
+  `BridgeBuilder.Port` give the node they are called on or given. `port.Graph` reads nothing. `SignalPort<'T>` is a node
+  type, so a port in a field or a parameter is followed as a signal is, and compares by reference.
+- **ISignalTarget.** It is public, and a project class may implement it with a `ResolvePort` of its own.
+  `ResolvePort` and `bridge target` give the target's node only when the target's static type, under any upcast, is
+  `Signal<'T>` or `SignalPort<'T>`. With any other target the call is opaque.
 - **Post.** `Signal.Post`, `SignalPort.Post`, `Signal.post` and `SignalPort.post` write the target: on the target
   graph's thread inline, as `Value <- v` does; off it, into a single pending slot drained on the graph's next pump,
-  which coalesces later posts. The write hint, the wake lens, H1 and H3 treat a post as a write of `Value`. The graph
-  cannot see the thread, so a post carries `Event.Posted`, and H2 never reports a pair that includes one as violated.
-- **Bridges.** `bindSignalTo`, `bindMemoTo`, `SignalPort.bindSignal` and `SignalPort.bindMemo` make a binding owned by
-  the source's graph. The analysis models it as an effect created at the call that reads argument 0 and posts its
-  value to argument 1. A memo's bridge writes "may": nothing is posted while the memo is pending or failed. The
-  analysis assumes one graph, so a bridge into another graph is a dependency inside this one.
+  which coalesces later posts. Under `Serialised`, "on the thread" means inside the graph, so a top-level post is
+  queued too. The write hint, the wake lens, H1 and H3 treat a post as a write of `Value`. The graph cannot see the
+  thread, so a post carries `Event.Posted`, and H2 never reports a pair that includes one as violated, whichever of the
+  two writes it is.
+- **Bridges.** `bindSignalTo`, `bindMemoTo`, `SignalPort.bindSignal` and `SignalPort.bindMemo` make a
+  `Binding<SignalPort<'T>, 'T>` owned by the source's graph (`Api.fs:569, 597, 1426, 1448`). The analysis models it as
+  a node of kind `Binding` created at the call, which reads argument 0 and posts its value to argument 1. Join, H1, H2
+  and the lenses treat a binding as they treat an effect, except that the write hint counts it among the bindings and
+  it has no wake lens. A memo's bridge writes "may": nothing is posted while the memo is pending or failed. A source the
+  walk cannot resolve makes the posted value opaque. The analysis assumes one graph, so a bridge into another graph is
+  a dependency inside this one.
 - **bridge target { }.** An effect, as `memo { }` is a memo. With no `let!`, `Run` makes an `EffectOn` whose compute
   runs the whole body tracked, `return` included (`EvalCold`, `CreateDynamic`). With a `let!`, `Run` probes the body in
   the caller's tracking (`EvalBound`), then makes an `EffectOn` over the source that runs the return untracked
