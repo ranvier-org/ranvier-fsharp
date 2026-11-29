@@ -143,13 +143,23 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                 // its read of n wakes nothing, unless an earlier run read n. A read before the write, of n or of a node
                 // on a Must path from n into C, gives each run that edge. Another waker gives it from C's second run
                 // on: a node with a Must edge into C that the change of n does not reach (a memo between n and C
-                // changes only through n), and that may change, because a write targets it or it escapes.
+                // changes only through n), and that may change apart from C.
                 let onPath (r: Site) =
                     r = n || (strict.Contains r && (reach graph true true [ r ]).Contains c)
 
+                // A write that runs only in C's own runs may be one C's first run skips, and then nothing runs C again.
+                let outsideC (w': WriteInfo) =
+                    w'.MayRunUnseen || w'.Contexts |> List.exists (fun ctx -> ctx <> InTracked c)
+
+                // One instance, changed by a write outside C, or escaped while outside code can set it: a memo, an
+                // async value or a boundary changes only through what it reads. A node that stands for many instances
+                // may change in another instance than the one C reads.
                 let mayChange (m: Site) =
-                    (infoOf graph m |> Option.exists (fun i -> i.Escapes))
-                    || graph.Writes |> List.exists (fun w' -> List.contains m w'.Targets)
+                    match infoOf graph m with
+                    | Some i when not i.Many ->
+                        (i.Escapes && (i.Kind = Signal || i.Kind = Editable))
+                        || graph.Writes |> List.exists (fun w' -> List.contains m w'.Targets && outsideC w')
+                    | _ -> false
 
                 let ordered =
                     List.exists onPath w.ReadBefore

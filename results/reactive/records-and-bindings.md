@@ -290,6 +290,14 @@ checked by the Server suite's tests, `with the option off the hints are today's`
     as another waker, so `@wgWrite` is unknown (its test is now `a write before the computation reads the node is
     unknown when the other node it reads is never written`). AstroShowcase has 0 H1 hazards (section 2.6), so no figure
     in this file moves.
+  - Three more shapes no longer count as another waker. Each is now unknown, each has its own test, and nothing else
+    moves:
+    - a node that stands for many instances (a synthetic graph, beside a one-instance control that stays violated);
+    - a node only C writes, on some runs (`@wkWrite`);
+    - an escaped memo, async value or boundary (`@wlWrite`).
+  - A waker written once at module initialisation, before C is created, is still violated, though C runs once. The
+    write's contexts are `TopLevel` and `UnknownContext`, and the graph has no order between a write and a create.
+    Measured on a probe fixture; not fixed.
 - **Closed in the fix wave.** Task 3's base-constructor `this` (8432b0b: a base constructor that leaks `this`, with a
   subclass with node fields, was not escaped) is fixed by I2 (921add8), as is the wider case the final review found, a base's
   `let` function reached through a base member. The tests are in `Reactive.Records`.
