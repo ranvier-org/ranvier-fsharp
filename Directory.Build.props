@@ -8,9 +8,9 @@
     <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
 
     <!-- Package and SourceLink metadata (individual library/tool projects opt in with IsPackable=true). -->
-    <LibraryVersion Condition="'$(LibraryVersion)' == ''">0.1.6</LibraryVersion>
-    <ToolVersion Condition="'$(ToolVersion)' == ''">0.1.6</ToolVersion>
-    <AgentVersion Condition="'$(AgentVersion)' == ''">0.1.6</AgentVersion>
+    <LibraryVersion Condition="'$(LibraryVersion)' == ''">0.1.7</LibraryVersion>
+    <ToolVersion Condition="'$(ToolVersion)' == ''">0.1.7</ToolVersion>
+    <AgentVersion Condition="'$(AgentVersion)' == ''">0.1.7</AgentVersion>
     <Version Condition="'$(Version)' == ''">$(LibraryVersion)</Version>
     <Authors>shayanhabibi</Authors>
     <Copyright>Copyright (c) 2026 Shayan Habibi</Copyright>

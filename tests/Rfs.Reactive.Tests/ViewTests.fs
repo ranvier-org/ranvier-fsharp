@@ -58,6 +58,9 @@ let tests =
               for node, binding in [ "vhidden", "bAttr"; "vshown", "bShow"; "vstyled", "bStyle"; "vlabel", "bFrom" ] do
                   Expect.contains (readersOf node |> List.map fst) (bindingAt binding) $"@{binding} reads @{node}"
 
+          testCase "an SVG element's attribute binding reads its signal"
+          <| fun () -> Expect.contains (readersOf "vtint" |> List.map fst) (bindingAt "bSvgAttr") "filter.attribute's lambda reads s.Tint"
+
           testCase "each's items are a binding"
           <| fun () -> Expect.contains (readersOf "vitems" |> List.map fst) (bindingAt "bEach") "the items lambda reads s.Items"
 
@@ -168,7 +171,7 @@ let tests =
 
           testCase "a public Component<P> exposes its props and its template's instance"
           <| fun () ->
-              // Ranvier.View 0.2.0's TemplateComponent.Root is public: outside code that holds publicHidden can take
+              // Ranvier.View 0.2.0 to 0.7.0's TemplateComponent.Root is public: outside code that holds publicHidden can take
               // hiddenBar's handler from it and run it with an instance of its own. A private component hides both.
               let props = writeAt "hiddenProps"
               Expect.isTrue props.TargetUnknown "outside code may render publicHidden with its own props"

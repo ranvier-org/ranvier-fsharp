@@ -18,7 +18,9 @@ type NodeKind =
     | AsyncValue
     | Boundary
     | Editable
-    /// A Ranvier.View binding lambda: Ranvier.View runs it in a tracked computation of each mounted instance.
+    /// A Ranvier.View binding lambda: Ranvier.View runs it in a tracked computation of each mounted instance. Or a bridge
+    /// of Ranvier 0.2.6 (bindSignalTo, bindMemoTo, SignalPort.bindSignal, SignalPort.bindMemo), a Ranvier Binding that
+    /// reads its source and posts its value to its target in each flush.
     | Binding
 
 /// Whether an event happens on every run of its code (Must) or only on some paths (May).
@@ -125,6 +127,9 @@ type Event =
     /// it computes and reads what the body reads for that key only, so a read of the table is a may edge. A read by the
     /// table's own body is no edge: the union of its keys' reads already covers it.
     | Table of node: Site
+    /// The write at that site goes through its target's port: Post, or a bridge. On the target graph's thread it runs
+    /// inline, as a write of Value does; off it, it is queued and coalesces with later posts into one drain.
+    | Posted of write: Site
 
 type Definition =
     { Key: SymbolKey
@@ -219,6 +224,7 @@ module Fragment =
                 | Lends(fn, value, at, fs) -> Lends(nodeRef fn, nodeRef value, site at, frames fs)
                 | Extends _ -> e
                 | Table n -> Table(site n)
+                | Posted w -> Posted(site w)
 
             let definition (d: Definition) =
                 { d with
@@ -293,7 +299,10 @@ type WriteInfo =
       /// The nodes Writer reads on every run before the write, in the same frames as the write (the same body, with no
       /// call or lambda between), in every walk of it: when the write runs, the run already depends on them. Empty
       /// when Writer is None.
-      ReadBefore: Site list }
+      ReadBefore: Site list
+      /// The write goes through its target's port (Event.Posted). The graph cannot see which thread it runs on, so it
+      /// cannot pin when the write flushes, nor whether a later post coalesces with it.
+      Posted: bool }
 
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>

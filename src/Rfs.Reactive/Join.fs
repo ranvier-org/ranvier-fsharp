@@ -508,7 +508,8 @@ let private framesOf (e: Event) =
     | Store _
     | Exposes _
     | Extends _
-    | Table _ -> []
+    | Table _
+    | Posted _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
 /// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or
@@ -641,6 +642,16 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             |> List.choose (fun e ->
                 match e with
                 | Table s -> Some s
+                | _ -> None)
+        )
+
+    // The writes through a port (Event.Posted).
+    let posted =
+        HashSet<Site>(
+            p.Events
+            |> List.choose (fun e ->
+                match e with
+                | Posted s -> Some s
                 | _ -> None)
         )
 
@@ -786,7 +797,8 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
                   ReadBefore =
                     match writer, readSoFar.TryGetValue frames with
                     | Some c, (true, pairs) -> [ for c', n in pairs do if c' = c then yield n ] |> List.sort
-                    | _ -> [] }
+                    | _ -> []
+                  Posted = posted.Contains at }
 
             match writes.TryGetValue at with
             | true, known ->

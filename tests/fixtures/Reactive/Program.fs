@@ -45,4 +45,13 @@ let main _ =
     MemoTables.writeC7 ()
     MemoTables.writeUs ()
     MemoTables.writeUms ()
+    Ports.posts ()
+    Ports.identity ()
+    Ports.recordPost ()
+    Ports.twoPosts ()
+    Ports.writeThenPost ()
+    Ports.deadPost ()
+    Ports.postThenWrite ()
+    Ports.throughTargets ()
+    Ports.sameMailbox () |> ignore
     0

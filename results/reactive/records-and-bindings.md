@@ -241,7 +241,7 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 
 - **H, the hot-reload host (from documentation and source, Task 2).** `Ranvier.View.WebCore.Hmr` 0.1.3: `RunWith` renders its
   component with the factory's result as the setup's props and keeps the props only in the host's internal state. It is modelled
-  at 0.1.3 only, with Ranvier.View 0.2.0. Under its `dev` path the host moves the instance's `Signal` fields between reloads by
+  at 0.1.3 to 0.1.8 (the same source), with Ranvier.View 0.2.0 to 0.7.0 (`view-versions.md` §3.1). Under its `dev` path the host moves the instance's `Signal` fields between reloads by
   reflection (ruling X2): the analysis over-approximates this by field sets by site, but a verdict after a hot reload may differ
   from the running app.
 - **C, the Ionide client (from the installed 8.1.0 extension files, Task 2).** It declares and handles
@@ -259,11 +259,16 @@ checked by the Server suite's tests, `with the option off the hints are today's`
   therefore rests on the static fixtures (`Reactive.View`) and sections 2 and 3 here. A packaged `Ranvier.View.Twin` would let a
   fixture mount a `Component` over the real `Mounting` and `TemplateDom` runtime, with a traced `Ranvier`, and check the
   part-effect rule. G1's field-routed edges are traced (Task 9: `the traced run covers Records`).
-- **The strict release comparison (ruling X4).** Ranvier.View and Ranvier.View.Dom 0.3.0, 0.4.0, 0.5.0 and 0.7.0, and
-  Ranvier.Css.View 0.2.0, 0.3.0, 0.3.1 and 0.3.2 are not on the checked list, because their public surface differs from the
-  baseline's (`results/reactive/view-versions.md`, section 2.4: `Departures.Seam.Before` changed type in Ranvier.View 0.3.0
-  and later, 43 SVG element types in 0.7.0, a new type `AppliedStyles` in Ranvier.Css.View 0.2.0 and later). An app on one of
-  them is unmodelled, as at 33c5c36: its view lambdas are not classified.
+- **The release comparison (ruling X8, which replaces X4's "a release enters only when its column reads same").** A release
+  enters the checked list when its source commit is found, its runtime is ok, its member table equals the baseline's, and every
+  other difference of its public surface is outside the surface and unreachable from it (4a), an inert addition (4b), or a body
+  change that adds no reactive call and no call of a function argument, and moves no call of a function argument between
+  tracked and untracked code (4c)
+  (`results/reactive/view-versions.md`, section 2.4). Under it Ranvier.View and Ranvier.View.Dom 0.3.0 to 0.7.0
+  (`Departures.Seam.Before` changed type: 4a; 43 SVG element types in 0.7.0: 4b), Ranvier.Css.View 0.2.0 to 0.3.2
+  (`AppliedStyles.count` and `after`: 4b; its `record` calls: 4c) and Ranvier.View.WebCore.Hmr 0.1.4 to 0.1.8 (the same source
+  as 0.1.3) are on the list, the host with Ranvier.View 0.2.0 to 0.7.0. An app on any other release is unmodelled, as at
+  33c5c36: its view lambdas are not classified.
 - **Ranvier.Css conditions through helpers (ruling T1-f).** 13 `whenActive` conditions in AstroShowcase reach Ranvier.Css
   as parameters of `Styles.fs` helpers: they stay unknown (section 2.4).
 - **The Hmr dev host (ruling X2).** Section 5.
@@ -292,7 +297,7 @@ checked by the Server suite's tests, `with the option off the hints are today's`
     cannot see, the instance's type does not escape: a probe lambda that gives its instance to `Console.WriteLine` left the
     signal in it with `Escapes` false. AstroShowcase's 13 `whenActive` conditions are of this shape. There `State` escapes by
     other causes (section 2.5), so no AstroShowcase figure rests on it.
-  - **A component's `Setup` and `Root` (I1's check).** In Ranvier.View 0.2.0, `Component<'props>` inherits
+  - **A component's `Setup` and `Root` (I1's check).** In Ranvier.View 0.2.0 to 0.7.0, `Component<'props>` inherits
     `TemplateComponent`, whose `Setup` (the setup function) and `Root` (the template's node tree, with its bindings, handlers
     and hooks as `Func<obj, ...>` values) are public, and `Setup` has a public constructor. The analysis gives a public
     component outside props and, through the parts the component is built from (ruling T5-6), an outside instance for its

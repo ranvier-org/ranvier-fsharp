@@ -1,6 +1,7 @@
-/// Ranvier 0.2.4 in the analysis, run against the fixture's Ranvier 0.2.5: createRoot, a node held in a Ranvier struct,
+/// Ranvier 0.2.4 in the analysis, run against the fixture's Ranvier 0.2.6: createRoot, a node held in a Ranvier struct,
 /// the scope CEs and their builder members, CEs the analysis does not model, the 0.2.4 lambda creators, and the node CEs
-/// (memo, effect, signal, ...). The fixture is tests/fixtures/Reactive/Ces.fs. 0.2.5's MemoTable is in MemoTableTests.
+/// (memo, effect, signal, ...). The fixture is tests/fixtures/Reactive/Ces.fs. 0.2.5's MemoTable is in MemoTableTests,
+/// and 0.2.6's ports, bridges and bridge CE are in PortTests.
 module Rfs.Reactive.Tests.CeTests
 
 open System.Collections.Generic
@@ -144,7 +145,7 @@ let tests =
 
           testCase "new 0.2.4 lambda creators are modelled"
           <| fun () ->
-              Expect.stringContains (defaultArg (ranvier ()).FileName "") "0.2.5" "the fixture references Ranvier 0.2.5"
+              Expect.stringContains (defaultArg (ranvier ()).FileName "") "0.2.6" "the fixture references Ranvier 0.2.6"
 
               let expected =
                   [ "createMemoOn", NodeKind.Memo, [ 0, Slot.Tracked, "read"; 1, Slot.Untracked, "compute" ], false
@@ -242,7 +243,7 @@ let tests =
 
               Expect.equal passed [ [ None ] ] "root.owner's value is not a node"
 
-          testCase "every key the model lists names a member of Ranvier 0.2.5"
+          testCase "every key the model lists names a member of Ranvier 0.2.6"
           <| fun () ->
               // A misspelt key matches no member, and its member falls silently to Opaque.
               let known =
@@ -406,7 +407,7 @@ let tests =
               Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderE", Must) "the probe, at Run, in the effect"
               Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderMemo", May) "a dynamic memo's evaluations"
 
-          testCase "every type the header table names is a type of Ranvier 0.2.5"
+          testCase "every type the header table names is a type of Ranvier 0.2.6"
           <| fun () ->
               // A misspelt name leaves its Run overloads unclassified, and their CEs fall silently to Opaque.
               let entities = (ranvier ()).Contents.Entities |> Seq.collect entitiesOf
