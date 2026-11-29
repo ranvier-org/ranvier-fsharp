@@ -16,6 +16,7 @@
     <Compile Include="HazardTests.fs" />
     <Compile Include="SoundnessTests.fs" />
     <Compile Include="MemoTableTests.fs" />
+    <Compile Include="PortTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
