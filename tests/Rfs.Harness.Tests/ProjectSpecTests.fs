@@ -185,7 +185,14 @@ let tests =
           // and the highest installed SDK may be of a major version this process can't load.
           testTask "loads from an exe outside the repo when a higher-major SDK is what a global.json above it names" {
               let dotnetSdks =
-                  let psi = Diagnostics.ProcessStartInfo("dotnet", "--list-sdks", RedirectStandardOutput = true)
+                  let psi =
+                      Diagnostics.ProcessStartInfo(
+                          "dotnet",
+                          "--list-sdks",
+                          UseShellExecute = false,
+                          CreateNoWindow = true,
+                          RedirectStandardOutput = true
+                      )
                   let p = Diagnostics.Process.Start psi
                   let text = p.StandardOutput.ReadToEnd()
                   p.WaitForExit()
@@ -224,6 +231,8 @@ let tests =
                           "dotnet",
                           "\"" + Path.Combine(bin, "Rfs.Harness.Tests.dll") + "\" --filter-test-case \"loads Tiny\"",
                           WorkingDirectory = root,
+                          UseShellExecute = false,
+                          CreateNoWindow = true,
                           RedirectStandardOutput = true,
                           RedirectStandardError = true
                       )

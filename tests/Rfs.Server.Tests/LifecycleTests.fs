@@ -88,6 +88,7 @@ let tests =
               info.RedirectStandardOutput <- true
               info.RedirectStandardError <- true
               info.UseShellExecute <- false
+              info.CreateNoWindow <- true
               let proc = Process.Start info
               let stderr = proc.StandardError.ReadToEndAsync()
 
@@ -209,6 +210,7 @@ let tests =
                   info.RedirectStandardOutput <- true
                   info.RedirectStandardError <- true
                   info.UseShellExecute <- false
+                  info.CreateNoWindow <- true
                   let proc = Process.Start info
 
                   try
@@ -246,6 +248,7 @@ let tests =
                   info.RedirectStandardOutput <- true
                   info.RedirectStandardError <- true
                   info.UseShellExecute <- false
+                  info.CreateNoWindow <- true
                   let proc = Process.Start info
 
                   try

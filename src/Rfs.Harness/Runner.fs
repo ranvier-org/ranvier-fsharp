@@ -194,6 +194,7 @@ module Runner =
             info.RedirectStandardOutput <- true
             info.RedirectStandardError <- true
             info.UseShellExecute <- false
+            info.CreateNoWindow <- true
             use proc = Process.Start info
             let output = proc.StandardOutput.ReadToEnd().Trim()
             proc.WaitForExit()

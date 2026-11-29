@@ -342,6 +342,7 @@ LSP and publishing and re-checks only open files, so these latencies are not dir
         task {
             let psi = ProcessStartInfo(apphost ())
             psi.UseShellExecute <- false
+            psi.CreateNoWindow <- true
             psi.WorkingDirectory <- repo
 
             if settings.LogCutoff && engine.Name = Engines.fileSlim.Name then
