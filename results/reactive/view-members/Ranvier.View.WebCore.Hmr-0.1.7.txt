@@ -1,0 +1,6 @@
+# surface Ranvier.View: entities under Ranvier.View.Dsl. and Ranvier.View.Sugar.
+# surface Ranvier.View.Dom: none
+# surface Ranvier.Css: the whole assembly
+# surface Ranvier.Css.View: the whole assembly
+# surface Ranvier.View.WebCore.Hmr: the entity Ranvier.View.WebCore.Hmr.Dev
+Ranvier.View.WebCore.Hmr.Dev.RunWith 5 Props true
