@@ -259,10 +259,10 @@ The `RanvierHints` key (`"FSharp.ranvierHints"`) puts each kind, and `everything
 | `hold` | while a `ranvier.hold` key for it is held |
 | `toggle` | after an odd number of `ranvier.toggle` presses; hidden at first, and again when its mode changes |
 
-- `RanvierAnalysis` stays the master switch: while it is off, no Ranvier hint or lens shows. Keys and modes are case-insensitive; an unknown key or mode is ignored and logged once.
+- `RanvierAnalysis` stays the master switch: while it is off, no Ranvier hint or lens shows, and switching it off also clears every toggle and hold. Keys and modes are case-insensitive; an unknown key or mode is ignored and logged once.
 - While `everything` shows, every kind shows whatever its mode, every name is listed with no `+N more`, each `+ unknown` gives its reasons (``+ unknown: `Spare` may be read where the graph can't see``), and each signal's creation line gets a hint (`read by 2 bindings · written in bump (:40)`).
 - The commands `ranvier.hold` and `ranvier.toggle` act on the switches in their mode: with no argument on all of them, else on the switch named by a string or an array of strings (VS Code passes `"args"` this way). A named switch in another mode is ignored. Both answer `null` at once, and do nothing while the analysis is off.
-- A hold shows on the first press, and a held key's repeats keep it. It hides about 200 ms after release once the key repeats, and about `holdDelayMs` after a quick tap. So a hold key must repeat: a letter with modifiers, not modifiers alone. With `editor.inlayHints.enabled` set to `onUnlessPressed` or `offUnlessPressed`, it must not include Ctrl+Alt, which then flips VS Code's inlay hints while held.
+- A hold shows on the first press, and a held key's repeats keep it. Once the key repeats, it hides at least 200 ms after the last repeat (three repeat intervals), at most `holdDelayMs`; after a quick tap, `holdDelayMs` after it. `holdDelayMs` is at least 250: a lower value is raised to 250 and logged once. So a hold key must repeat: a letter with modifiers, not modifiers alone. With `editor.inlayHints.enabled` set to `onUnlessPressed` or `offUnlessPressed`, it must not include Ctrl+Alt, which then flips VS Code's inlay hints while held.
 - Wakes shown by a hold come as end-of-line hints with the lens's text, never as code lenses, so the code does not move.
 - A held toggle key flips once: a press within `holdDelayMs` of the previous one is ignored.
 - VS Code cuts a line's inlay hints at `editor.inlayHints.maximumLength` characters (43 by default in VS Code 1.148.0). The tooltip of each binding, field and signal hint holds its text with every name; for F# with these kinds on, set `"editor.inlayHints.maximumLength": 0`, no limit.
@@ -280,7 +280,7 @@ with `settings.json`:
 {
   "FSharp.ranvierAnalysis": true,
   "FSharp.ranvierHints": { "bindings": "hold", "fields": "hold", "everything": "toggle" },
-  "editor.inlayHints.maximumLength": 0
+  "[fsharp]": { "editor.inlayHints.maximumLength": 0 }
 }
 ```
 

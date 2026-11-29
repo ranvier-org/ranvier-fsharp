@@ -200,7 +200,7 @@ writes that target them, and their direct readers in `ReactiveGraph.Readers`, co
 
 - `written in <write sites> · read by <readers>`, then ` + unknown` when the field set may hold values from unseen code
   or the wake-lens or write-hint rules say unknown for its nodes.
-- No write: `never written · read by <readers>`. No reader: `… · not read`, only when the graph proves it; when its
+- No write: `never written · read by <readers>`. No reader: `… · wakes nothing`, only when the graph proves it; when its
   nodes may have unseen readers and none is known, the read part is left out (`written in spareWrite (:43) + unknown`).
 - `holds N signals · ` goes first when the set holds more than one node.
 - A field that holds no writable node (only memos) has no written part: `read by <readers>`.

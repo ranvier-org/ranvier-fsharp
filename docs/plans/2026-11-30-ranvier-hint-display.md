@@ -32,7 +32,7 @@
 
 **Text** (exact; Task 5 owns it)
 - Binding: `reads <signals> · woken by <write sites>`, `reads <signals> · nothing writes it`, `reads no signal`.
-- Field: `written in <write sites> · read by <readers>`, `never written · read by <readers>`, `holds N signals · ` first, `· not read`, readers as `2 bindings, 1 effect`.
+- Field: `written in <write sites> · read by <readers>`, `never written · read by <readers>`, `holds N signals · ` first, `· wakes nothing`, readers as `2 bindings, 1 effect`.
 - Signal creation (everything only): `read by <readers> · written in <write sites>`.
 - Unknown suffix ` + unknown`; under everything ` + unknown: <reasons>` joined with `; `. The reasons are the five strings in §5.4, word for word.
 - Write hint and wake lens text is unchanged unless everything shows.

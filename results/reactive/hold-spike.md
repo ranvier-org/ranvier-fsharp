@@ -60,6 +60,6 @@ The plan's pre-registered rule kept 700 ms (hold delay) and 150 ms (repeat floor
 - S1 passed: the slowest first repeat was 511 ms.
 - S2 failed: the largest repeat gap was 61 ms.
 
-Ruling (the controller's): `holdDelayMs` stays 700 (S1 median is about 500, plus 200; the slowest first repeat leaves
+Decision: `holdDelayMs` stays 700 (S1 median is about 500, plus 200; the slowest first repeat leaves
 189 ms). The repeat floor becomes 200 ms (3 x S2 max = 183, rounded up). Cost: a held key hides the hints about 200 ms
 after release instead of 150. The design section 5.2 and the plan now say 200.

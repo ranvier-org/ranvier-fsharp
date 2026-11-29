@@ -1,7 +1,9 @@
 # Ranvier hint display: the option-off measurement and the gate
 
-Run on 2026-11-30 at abc50d5 (branch `feat/ranvier-hint-display`), on the owner's Windows 11 Pro 10.0.26300 machine,
-.NET SDK 10.0.404 and runtime 10.0.15 (read from the dumps' module paths), Release build with the `fickle-fsharp` fork.
+Run on 2026-11-30 at abc50d5 (the parent of this commit; docs uncommitted), on branch `feat/ranvier-hint-display`, on the
+owner's Windows 11 Pro 10.0.26300 machine, .NET SDK 10.0.404 and runtime 10.0.15 (read from the dumps' module paths), a
+Release build against the `fickle-fsharp` fork's compiler service, as the gate builds it (`dotnet build
+RanvierFSharp.slnx -c Release -p:FickleFcsDir=<fork>\artifacts\bin\FSharp.Compiler.Service\Release\net10.0\`).
 Spec `docs/specs/2026-11-29-ranvier-hint-display-design.md`.
 
 Every figure is labelled: **measured here** (this run), **from documentation** (an earlier result file in the
@@ -60,6 +62,22 @@ What the client saw, measured here:
   `reads Hidden · nothing writes it` on the `button` binding, `` + unknown: `Spare` may be read where the graph can't
   see `` on `Spare` and `read by 2 bindings · written in bump (:40)` on `Count`'s creation line; 101 lenses; 4
   diagnostics.
+
+**With hint settings and the option off.** Measured here, on the final fix wave's Release build (dc99bec plus the
+wave's changes, uncommitted when it ran), with the cache warm. The same client sends initializationOptions
+`{"AutomaticWorkspaceInit":true,"RanvierHints":{"bindings":"hold","everything":"toggle"}}`, so `updateConfig` takes the
+hint settings with the analysis off, then the same `ranvier.hold` and `ranvier.toggle` presses, one inlayHint and one
+codeLens.
+
+| Run | When | Managed modules | Rfs.Reactive.dll |
+|---|---|---|---|
+| off with hint settings, cache warm | after initialize | 66 | not loaded |
+| off with hint settings, cache warm | Views.fs open and published, 5 s later | 66 | not loaded |
+| off with hint settings, cache warm | after both commands, one inlayHint and one codeLens | 66 | **not loaded** |
+
+At each stage its module list is the warm off run's, path for path. After the requests it differs from the control's by
+one module, `Rfs.Reactive.dll`. Both commands answered `null`, the inlayHint gave 127 hints, none of them Ranvier text,
+the codeLens gave 102 lenses, and `Views.fs` published 0 diagnostics.
 
 ## The gate
 
