@@ -576,10 +576,11 @@ let private extentOf (file: string) (e: FSharpExpr) : range =
 
     go e.Range e
 
-/// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue or InitAction) whose
-/// range starts inside it, in source order. A holder entity is a leaf too, Entity(e, []) at its declaration, for its
-/// FieldDecls; its members are leaves of their own. A leaf no span covers joins the unit of the nearest span starting
-/// before it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
+/// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue, InitAction, or a
+/// holder entity's Entity) whose range starts inside it, in source order. A holder entity's leaf is Entity(e, []) at its
+/// declaration, for its FieldDecls; its members are leaves of their own. A leaf no span covers joins the unit of the
+/// nearest span starting before it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at
+/// the first leaf's line.
 let units
     (impl: FSharpImplementationFileContents)
     (spans: (int * int)[])
@@ -3180,13 +3181,14 @@ type private Walker(model: ApiModel, file: string) =
         let key = keyOf file v
         let ps = List.concat curried
         let outside = isPublic v || isDispatched v
+        let own = attempt "" (fun () -> v.DisplayName)
 
         { Key = key
+          // A constructor's is its type's; its own when the type cannot be read
           Name =
-            attempt "" (fun () ->
-                match v.DeclaringEntity with
-                | Some owner when v.IsConstructor -> owner.DisplayName
-                | _ -> v.DisplayName)
+            match attempt None (fun () -> if v.IsConstructor then v.DeclaringEntity else None) with
+            | Some owner -> attempt own (fun () -> owner.DisplayName)
+            | None -> own
           Params = ps.Length
           Public = outside
           Internal = not outside && isAssemblyWide v

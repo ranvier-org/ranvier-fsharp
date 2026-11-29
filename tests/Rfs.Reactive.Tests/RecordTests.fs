@@ -185,6 +185,16 @@ let tests =
           testCase "a backing field's @ is dropped"
           <| fun () -> Expect.equal (infoAt "sbox").Label "SB" "member val SB stores into SB@"
 
+          testCase "a local the compiler made names no node"
+          <| fun () ->
+              let label = (infoAt "rmatched").Label
+              Expect.isFalse (label = "matchValue" || label = "patternInput") $"match createSignal 0 with: {label}"
+              let created = Fixture.line file "rmatched"
+              Expect.equal label $"signal at line {created}" "no module value, field or source let names it"
+
+          testCase "a mutable local names its node"
+          <| fun () -> Expect.equal (infoAt "rmutable").Label "current" "let mutable current = createSignal 0"
+
           testCase "a write after a let is in the function that holds it"
           <| fun () ->
               // FCS gives a let the range of its binding, not of the body after it.
@@ -207,6 +217,11 @@ let tests =
                   Expect.equal (sb.Holder, sb.Field) ("Records.SharedBox", "SB@") "the backing field, as Store names it"
                   Expect.equal sb.Nodes [ nodeAt "sbox" ] "member val SB = createSignal 0 stores into SB@"
               | found -> failtestf "expected one FieldInfo declared on @sbox, found %A" found
+
+          testCase "a same-file augmentation declares no field again"
+          <| fun () ->
+              let shared = graph.Force().Fields |> List.filter (fun i -> i.Holder = "Records.SharedBox")
+              Expect.equal [ for i in shared -> i.Field ] [ "SB@" ] "one FieldInfo for SB, with type SharedBox with member _.Tag below"
 
           testCase "a field that holds only holders has no FieldInfo"
           <| fun () ->

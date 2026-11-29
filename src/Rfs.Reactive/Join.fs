@@ -699,7 +699,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
         && (at.EndLine, at.EndColumn) <= (span.EndLine, span.EndColumn)
 
     // The innermost definition whose body holds the site: of those that hold it, the last to start, then the first to
-    // end.
+    // end. None for a name the compiler could not give, so a hint never reads " (:40)".
     let definitionHolding (at: Site) : string option =
         match definedIn.TryGetValue at.File with
         | true, ds ->
@@ -707,7 +707,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             |> List.filter (fun d -> holds d.Span at)
             |> List.sortBy (fun d -> -d.Span.Line, -d.Span.Column, d.Span.EndLine, d.Span.EndColumn)
             |> List.tryHead
-            |> Option.map (fun d -> d.Name)
+            |> Option.bind (fun d -> if d.Name = "" then None else Some d.Name)
         | _ -> None
 
     let writes = Dictionary<Site, WriteInfo>()

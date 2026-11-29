@@ -281,9 +281,9 @@ let tests =
 
           testCase "a holder type's declaration is a leaf of its own unit"
           <| fun () ->
-              let graph, _ = Fixture.loadView ()
+              let project, _ = Fixture.loadView ()
               let path, results = Fixture.viewCheckResults file
-              let spans = graph.DeclarationLines(path, File.ReadAllText path)
+              let spans = project.DeclarationLines(path, File.ReadAllText path)
               let units = Extract.units results.ImplementationFile.Value spans
 
               let declaredAt (name: string) =

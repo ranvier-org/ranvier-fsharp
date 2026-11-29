@@ -28,7 +28,8 @@ type WriteLens =
       /// Something the graph cannot see is reachable from the write, so the counts may be short.
       Unknown: bool
       WakesNothing: bool
-      /// One reason per unknown rule that fired (design §5.4), in rule order; empty iff not Unknown.
+      /// The reasons behind Unknown (design §5.4), in rule order: one per rule that fired, but one per node for the
+      /// escape and unseen-reader rules and one per field for ruling 3's; empty iff not Unknown.
       Why: string list }
 
 type WakeLens =
@@ -41,7 +42,8 @@ type WakeLens =
       /// the graph cannot resolve, an upstream writable node escapes (so it may be written where the graph cannot
       /// see), or the graph is not Complete.
       Unknown: bool
-      /// One reason per unknown rule that fired (design §5.4), in rule order; empty iff not Unknown.
+      /// The reasons behind Unknown (design §5.4), in rule order: one per rule that fired, but one per node for the
+      /// escape and unseen-reader rules and one per field for ruling 3's; empty iff not Unknown.
       Why: string list }
 
 /// The writes of one definition in one file, or one write in no definition.
@@ -340,14 +342,14 @@ let private groups (writes: WriteInfo list) : WriteGroup list =
           File = file
           Sites = List.map fst sites })
 
-/// The direct readers of nodes, with their kinds, in site order.
-let private readersWithKinds (graph: ReactiveGraph) (nodes: seq<Site>) : (NodeKind * Site) list =
-    nodes
-    |> Seq.collect (readersOf graph)
-    |> Seq.distinct
-    |> Seq.sortBy order
-    |> Seq.choose (fun r -> kindOf graph r |> Option.map (fun k -> k, r))
-    |> List.ofSeq
+/// The direct readers of nodes, with their kinds, in site order; and whether some reader has no NodeInfo. Such a
+/// reader cannot be vouched for: it makes the hint unknown, with the unnamed reason, and never a proven "no reader".
+let private readersWithKinds (graph: ReactiveGraph) (nodes: seq<Site>) : (NodeKind * Site) list * bool =
+    let readers =
+        nodes |> Seq.collect (readersOf graph) |> Seq.distinct |> Seq.sortBy order |> List.ofSeq
+
+    let known = readers |> List.choose (fun r -> kindOf graph r |> Option.map (fun k -> k, r))
+    known, known.Length < readers.Length
 
 /// One per Binding node created in file, in source order. Reads and Why come from the binding's wake lens.
 let bindingHints (graph: ReactiveGraph) (file: string) : BindingHint list =
@@ -371,8 +373,8 @@ let fieldHints (graph: ReactiveGraph) (file: string) : FieldHint list =
     |> List.filter (fun i -> inFile file i.Decl)
     |> List.sortBy (fun i -> order i.Decl)
     |> List.map (fun i ->
-        let readers = readersWithKinds graph i.Nodes
-        let why = unknownWhy graph false i.Nodes i.Nodes [] (if i.Unknown then [ withoutAt i.Field ] else [])
+        let readers, unvouched = readersWithKinds graph i.Nodes
+        let why = unknownWhy graph unvouched i.Nodes i.Nodes [] (if i.Unknown then [ withoutAt i.Field ] else [])
 
         { Info = i
           Writes = groups (writesTo graph i.Nodes)
@@ -393,8 +395,8 @@ let signalHints (graph: ReactiveGraph) (file: string) : SignalHint list =
                   if i.Unknown && List.contains at i.Nodes then
                       yield withoutAt i.Field ]
 
-        let readers = readersWithKinds graph [ at ]
-        let why = unknownWhy graph false [ at ] [ at ] [] fields
+        let readers, unvouched = readersWithKinds graph [ at ]
+        let why = unknownWhy graph unvouched [ at ] [ at ] [] fields
 
         { At = at
           Writes = groups (writesTo graph [ at ])
@@ -481,8 +483,8 @@ module LensText =
 
         if n = 1 then $"{n} {one}" else $"{n} {many}"
 
-    /// "read by 2 bindings, 1 effect", each count linked to its readers; "not read" when the graph proves it; else
-    /// nothing.
+    /// "read by 2 bindings, 1 effect", each count linked to its readers; "wakes nothing" when the graph proves no
+    /// tracked code reads it; else nothing.
     let private readBy (readers: (NodeKind * Site) list) (notRead: bool) =
         if not readers.IsEmpty then
             let counted =
@@ -493,7 +495,7 @@ module LensText =
 
             [ ("read by ", []) :: listed counted ]
         elif notRead then
-            [ [ "not read", [] ] ]
+            [ [ "wakes nothing", [] ] ]
         else
             []
 
@@ -547,7 +549,7 @@ module LensText =
     let wake (lens: WakeLens) : string = wakeWith short lens
 
     /// "reads <signals> · woken by <write sites>", "reads <signals> · nothing writes it" (them, for more than one
-    /// signal) when known, or "reads no signal"; then the unknown part. Signals of one Label share one name, linked to
+    /// name) when known, or "reads no signal"; then the unknown part. Signals of one Label share one name, linked to
     /// each. file: the hint's own file; a site in another file carries its file name.
     let bindingParts (detail: Detail) (file: string) (hint: BindingHint) : (string * Site list) list =
         let known = hint.Why.IsEmpty
@@ -564,11 +566,11 @@ module LensText =
                   if not hint.Writes.IsEmpty then
                       yield ("woken by ", []) :: names detail (List.map (groupName file) hint.Writes)
                   elif known then
-                      yield [ (if hint.Reads.Length > 1 then "nothing writes them" else "nothing writes it"), [] ] ]
+                      yield [ (if reads.Length > 1 then "nothing writes them" else "nothing writes it"), [] ] ]
                 unknown
 
     /// "holds N signals · " first for more than one node; "written in <write sites>" or "never written" when the field
-    /// holds a writable node; "read by <readers>" or "not read"; then the unknown part. file: the hint's own file; a
+    /// holds a writable node; "read by <readers>" or "wakes nothing"; then the unknown part. file: the hint's own file; a
     /// site in another file carries its file name.
     let fieldParts (detail: Detail) (file: string) (hint: FieldHint) : (string * Site list) list =
         let nodes = hint.Info.Nodes

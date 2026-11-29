@@ -1563,7 +1563,7 @@ let tests =
               let! binding = hintAt s views "@bAttr"
               Expect.equal (hintText binding) "reads Hidden · nothing writes it" "everything still shows"
               let! added = hintAt s views "@appended"
-              Expect.equal (hintText added) "not read · never written" "and the new signal has its hint"
+              Expect.equal (hintText added) "wakes nothing · never written" "and the new signal has its hint"
           }
 
           testTask "turning it off during a hold leaves no timer behind" {
