@@ -18,7 +18,8 @@ type State =
       Spare: Signal<int>
       Hooked: Signal<int>
       Styled: Signal<bool>
-      Items: Signal<Item[]> }
+      Items: Signal<Item[]>
+      Tint: Signal<string> }
 
 type Other = { Z: Signal<int> }
 type Props2 = { Seed: Signal<int> }
@@ -32,7 +33,8 @@ let private setup (_: Setup) (props: Props) : State =
       Spare = createSignal 0 // @vspare
       Hooked = createSignal 0 // @vhooked
       Styled = createSignal false // @vstyled
-      Items = createSignal [||] } // @vitems
+      Items = createSignal [||] // @vitems
+      Tint = createSignal "" } // @vtint
 
 let private bump (s: State) =
     s.Count.Value <- s.Count.Value + 1 // @vbump
@@ -64,6 +66,8 @@ let private bar: TemplateView<State> =
         each (fun (i: Item) -> i.Name) (fun (s: State) -> s.Items.Value) row // @bEach
 
         ul () { for i in [ 1; 2 ] do li () { string i } } // @bFor
+        svg () { filter (filter.attribute ("id", fun (s: State) -> Some s.Tint.Value)) { "f" } } // @bSvgAttr
+        svg () { animate (animate.onClick (fun (s: State) _ -> ())) { "a" } } // @bSvgClick
     }
 
 let private viewApp: Component<Props> = Component.template setup bar // @vapp
@@ -157,7 +161,7 @@ let private mixedBar: TemplateView<Mixed> =
 let private mixedApp: Component<unit> = Component.template setupMixed mixedBar
 
 // A component over a private template. Component<'props> inherits TemplateComponent's public Setup and Root (Ranvier.View
-// 0.2.0): outside code that holds a public one can run the template's handlers with an instance of its own.
+// 0.2.0 to 0.7.0): outside code that holds a public one can run the template's handlers with an instance of its own.
 type private Hidden = { HD: Signal<int> }
 type HiddenProps = { HP: Signal<int> }
 

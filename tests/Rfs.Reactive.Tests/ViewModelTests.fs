@@ -112,6 +112,19 @@ let tests =
               Expect.equal call.Args [ ViewArg.Composed; ViewArg.Props false ] ""
               Expect.equal call.PropsType (Some "Views.Props") ""
 
+          testCase "an SVG element takes the roles of the element types it inherits"
+          <| fun () ->
+              // filter and animate are new in Ranvier.View 0.7.0: they declare only a constructor.
+              let attribute, call = classifiedCall "bSvgAttr" "attribute"
+              Expect.equal call.Args [ ViewArg.Unmodelled; ViewArg.Binding false ] "filter.attribute"
+              Expect.equal call.Instance (Some "Views.State") "filter.attribute"
+              Expect.equal attribute.DeclaringEntity.Value.FullName "Ranvier.View.Dsl.Builders.TagBase`2" "filter.attribute"
+
+              let onClick, call = classifiedCall "bSvgClick" "onClick"
+              Expect.equal call.Args [ ViewArg.Handler ] "animate.onClick"
+              Expect.equal call.Instance (Some "Views.State") "animate.onClick"
+              Expect.equal onClick.DeclaringEntity.Value.FullName "Ranvier.View.Dsl.Elements.TagScope`2" "animate.onClick"
+
           testCase "an unchecked version classifies nothing"
           <| fun () ->
               Expect.isFalse (ViewModel.isChecked "Ranvier.View" "0.1.50") "0.1.50"
