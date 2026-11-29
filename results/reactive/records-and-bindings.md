@@ -241,7 +241,7 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 
 - **H, the hot-reload host (from documentation and source, Task 2).** `Ranvier.View.WebCore.Hmr` 0.1.3: `RunWith` renders its
   component with the factory's result as the setup's props and keeps the props only in the host's internal state. It is modelled
-  at 0.1.3 only, with Ranvier.View 0.2.0. Under its `dev` path the host moves the instance's `Signal` fields between reloads by
+  at 0.1.3 to 0.1.8 (the same source), with Ranvier.View 0.2.0 to 0.7.0 (`view-versions.md` §3.1). Under its `dev` path the host moves the instance's `Signal` fields between reloads by
   reflection (ruling X2): the analysis over-approximates this by field sets by site, but a verdict after a hot reload may differ
   from the running app.
 - **C, the Ionide client (from the installed 8.1.0 extension files, Task 2).** It declares and handles
