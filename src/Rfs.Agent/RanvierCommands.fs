@@ -103,6 +103,17 @@ module internal RanvierCommands =
                 | Some first -> Ok(scopeRequest "project" (Paths.toUri first))
                 | None -> Error $"Project has no source files: {q}"
 
+    /// The request of an answer that lists the items of a scope, with the file's full path for a file. A file's request
+    /// is the graph of its projects: a write's wakes and a node's readers and writers often lie in other files.
+    let private contextOf (workspace: Workspace) (root: string) (scope: RanvierScope) : Result<JToken[] option * string option, string> =
+        match scope with
+        | RanvierScope.File f ->
+            requestOf workspace root scope
+            |> Result.map (fun _ ->
+                let full = fullPathOf root f
+                scopeRequest "project" (Paths.toUri full), Some full)
+        | _ -> requestOf workspace root scope |> Result.map (fun request -> request, None)
+
     let private rangeObject (r: P.Range) : JObject =
         let o = JObject()
         o["file"] <- JValue r.file
@@ -153,31 +164,44 @@ module internal RanvierCommands =
         match query with
         | RanvierQuery.Status -> Ok(statusLines service workspace stamp)
         | RanvierQuery.Graph(scope, max) ->
-            requestOf workspace root scope
-            |> Result.map (fun request -> RanvierFormat.graph root (graphOf request) max)
+            contextOf workspace root scope
+            |> Result.map (fun (request, file) -> RanvierFormat.graph root (graphOf request) file max)
         | RanvierQuery.Hazards(scope, code, all) ->
             requestOf workspace root scope
             |> Result.map (fun request -> RanvierFormat.hazards root (graphOf request) code all 100)
         | RanvierQuery.Find(name, scope) ->
-            requestOf workspace root scope
-            |> Result.map (fun request ->
+            contextOf workspace root scope
+            |> Result.map (fun (request, file) ->
                 let g = graphOf request
 
-                let ids =
-                    [ for n in g.nodes do
-                          if String.Equals(n.label, name, ordinal) || String.Equals(n.name, name, ordinal) then
-                              yield n.id
-                      for f in g.fields do
-                          if String.Equals(f.field, name, ordinal) then
-                              yield f.id ]
+                let inScope (r: P.Range) =
+                    match file with
+                    | Some full -> sameFile r.file full
+                    | None -> true
 
-                if ids.IsEmpty then
+                let found =
+                    [ for n in g.nodes do
+                          if inScope n.at && (String.Equals(n.label, name, ordinal) || String.Equals(n.name, name, ordinal)) then
+                              yield "node", n.id, n.at
+                      for f in g.fields do
+                          if inScope f.at && String.Equals(f.field, name, ordinal) then
+                              yield "field", f.id, f.at ]
+
+                if found.IsEmpty then
                     $"no Ranvier node or field is named {name}"
                 else
-                    RanvierFormat.items root g ids Map.empty)
+                    // The reasons of the items the answer shows, as `at` gives them
+                    let why =
+                        found
+                        |> List.truncate RanvierFormat.itemCap
+                        |> List.map (fun (kind, id, at) -> whyOf service workspace kind id at)
+                        |> List.filter (fun (_, w) -> not w.IsEmpty)
+                        |> Map.ofList
+
+                    RanvierFormat.items root g (found |> List.map (fun (_, id, _) -> id)) why)
         | RanvierQuery.At(file, line, column) ->
-            requestOf workspace root (RanvierScope.File file)
-            |> Result.map (fun request ->
+            contextOf workspace root (RanvierScope.File file)
+            |> Result.map (fun (request, _) ->
                 let g = graphOf request
                 let full = fullPathOf root file
                 let here (r: P.Range) = r.line = line && holds column r && sameFile r.file full

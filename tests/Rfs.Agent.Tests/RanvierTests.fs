@@ -578,5 +578,46 @@ let tests =
                 finally
                     deleteTemp root
             }
+
+            testTask "one-file answers take wakes, readers and writers from the file's whole project" {
+                let root = copyReactiveApp ()
+
+                try
+                    // Program.fs writes Counter.count, declared in Counter.fs and read by the effect in Display.fs
+                    let program = Path.Combine(root, "Program.fs")
+                    let source = File.ReadAllLines program |> List.ofArray
+                    let bump = source |> List.findIndex (fun l -> l.Contains "Counter.bump ()")
+
+                    File.WriteAllLines(
+                        program,
+                        List.take (bump + 1) source @ [ "    Counter.count.Value <- 5 // @crossWrite" ] @ List.skip (bump + 1) source
+                    )
+
+                    let! engine = startEngine root
+
+                    try
+                        let cross = markerLine program "@crossWrite"
+                        let display = markerLine (Path.Combine(root, "Display.fs")) "@display"
+                        let wakesDisplay (l: string) = l.Contains " -> " && l.Substring(l.IndexOf " -> ").Contains $"@Display.fs:{display}"
+
+                        let! a = ranvier engine (RanvierQuery.At(program, cross, None))
+                        let write = lines a |> Array.tryFind (fun l -> l.StartsWith $"{cross}:" && l.Contains " set count")
+                        Expect.isSome write $"the write to count at @crossWrite:\n{a}"
+                        Expect.isTrue (wakesDisplay write.Value) $"its wakes hold the Display.fs effect:\n{a}"
+
+                        let! g = ranvier engine (RanvierQuery.Graph(RanvierScope.File program, 200))
+                        Expect.stringStarts g "Program.fs (ReactiveApp): " $"the header names the file:\n{g}"
+                        Expect.isTrue (lines g |> Array.exists (fun l -> l.Contains " set count" && wakesDisplay l)) $"graph of the file: the wakes:\n{g}"
+                        Expect.isFalse (g.Contains "signal count") $"graph of the file: no node of Counter.fs:\n{g}"
+
+                        let! f = ranvier engine (RanvierQuery.Find("count", RanvierScope.File(Path.Combine(root, "Counter.fs"))))
+                        let fl = lines f
+                        Expect.isTrue (fl |> Array.exists (fun l -> l.Contains "read by:" && l.Contains $"@Display.fs:{display}")) $"find: read by the Display.fs effect:\n{f}"
+                        Expect.isTrue (fl |> Array.exists (fun l -> l.Contains "set by:" && l.Contains $"Program.fs:{cross}:")) $"find: set by the write in Program.fs:\n{f}"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
         ]
     )

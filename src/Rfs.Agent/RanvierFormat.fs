@@ -54,7 +54,8 @@ type private Index(root: string, g: P.Graph) =
         | _ -> []
 
     /// A reference to a node: its label, with @line when the answer holds another node of that label in the file,
-    /// or @path:line when it is in a file other than fromFile. A node the answer does not hold is "?".
+    /// or @path:line when it is in a file other than fromFile. A node the answer does not hold is @path:line, read
+    /// from its id; "?" when the id gives no position.
     member _.Handle(fromFile: string option, id: string) : string =
         match nodes.TryGetValue id with
         | false, _ ->
@@ -203,9 +204,15 @@ let private files (ix: Index) (g: P.Graph) =
     |> List.map ix.Rel
     |> List.distinct
 
-let private where (g: P.Graph) (fs: string list) =
+let private where (g: P.Graph) (fs: string list) (file: string option) =
     let names = g.projects |> Array.map (fun p -> p.name) |> List.ofArray
-    let head = match fs with | [ f ] -> f | _ -> g.scope
+
+    let head =
+        match file, fs with
+        | Some f, _ -> f
+        | None, [ f ] -> f
+        | None, _ -> g.scope
+
     if names.IsEmpty then head else $"{head} ({commaList names})"
 
 let private count (g: P.Graph) (verdict: string) =
@@ -221,27 +228,48 @@ let private sortedRows (ix: Index) (xs: 'a seq) (at: 'a -> P.Range) (text: 'a ->
     |> Seq.map (fun x -> ix.Rel (at x).file, text x)
     |> List.ofSeq
 
-let graph (root: string) (g: P.Graph) (max: int) : string =
+/// The nodes, writes, fields and hazards of `g` that start in the file `rel` (workspace-relative, any case)
+let private startingIn (ix: Index) (rel: string) (g: P.Graph) : P.Graph =
+    let here (r: P.Range) = String.Equals(ix.Rel r.file, rel, StringComparison.OrdinalIgnoreCase)
+
+    {| protocol = g.protocol
+       stamp = g.stamp
+       scope = g.scope
+       complete = g.complete
+       truncated = g.truncated
+       totalNodes = g.totalNodes
+       projects = g.projects
+       nodes = g.nodes |> Array.filter (fun n -> here n.at)
+       reads = g.reads
+       writes = g.writes |> Array.filter (fun w -> here w.at)
+       fields = g.fields |> Array.filter (fun f -> here f.at)
+       hazards = g.hazards |> Array.filter (fun h -> here h.at) |}
+
+/// The graph of a scope. With `file`, `g` is the graph of the file's projects: only the items that start in the file
+/// are listed and counted, and their handles, reads and wakes come from all of `g`.
+let graph (root: string) (g: P.Graph) (file: string option) (max: int) : string =
     let ix = Index(root, g)
-    let fs = files ix g
+    let rel = file |> Option.map ix.Rel
+    let shown = match rel with Some f -> startingIn ix f g | None -> g
+    let fs = files ix shown
     let multi = fs.Length > 1
     let out = ResizeArray<string>()
 
     out.Add(
-        $"{where g fs}: {g.nodes.Length} nodes, {g.writes.Length} writes, {g.fields.Length} fields; {verdicts g}"
+        $"{where shown fs rel}: {shown.nodes.Length} nodes, {shown.writes.Length} writes, {shown.fields.Length} fields; {verdicts shown}"
     )
 
     let violated =
-        g.hazards
+        shown.hazards
         |> Array.filter (fun h -> h.verdict = "violated")
         |> Array.sortBy (fun h -> struct (ix.Rel h.at.file, order h.at, h.code))
         |> Array.map (fun h -> ix.Rel h.at.file, [ $"{pos h.at} {h.code} {h.message}" ])
         |> List.ofArray
 
     section out multi "violated:" violated max
-    section out multi "nodes:" (sortedRows ix g.nodes (fun n -> n.at) (fun n -> [ nodeLine ix n ])) max
-    section out multi "writes:" (sortedRows ix g.writes (fun w -> w.at) (fun w -> [ writeLine ix w ])) max
-    section out multi "fields:" (sortedRows ix g.fields (fun f -> f.at) (fun f -> [ fieldLine ix f ])) max
+    section out multi "nodes:" (sortedRows ix shown.nodes (fun n -> n.at) (fun n -> [ nodeLine ix n ])) max
+    section out multi "writes:" (sortedRows ix shown.writes (fun w -> w.at) (fun w -> [ writeLine ix w ])) max
+    section out multi "fields:" (sortedRows ix shown.fields (fun f -> f.at) (fun f -> [ fieldLine ix f ])) max
 
     if g.truncated || g.totalNodes > g.nodes.Length then
         out.Add $"+{g.totalNodes - g.nodes.Length} nodes left out of the scope"
@@ -257,7 +285,8 @@ let private checkLines (why: Map<string, string list>) (hs: P.Hazard list) =
         | "unknown" -> $"  {h.code} unknown: {if isSet h.why then h.why else h.message}"
         | _ -> $"  {h.code} proven")
 
-let private itemCap = 20
+/// The most items `items` lists
+let itemCap = 20
 
 let items (root: string) (g: P.Graph) (ids: string list) (why: Map<string, string list>) : string =
     let ix = Index(root, g)
@@ -340,7 +369,7 @@ let hazards (root: string) (g: P.Graph) (code: string option) (all: bool) (max: 
     let out = ResizeArray<string>()
 
     out.Add(
-        $"hazards {where g fs}: {verdicts scoped}"
+        $"hazards {where g fs None}: {verdicts scoped}"
         + (match code with | Some c -> $" ({c} only)" | None -> "")
     )
 
@@ -374,11 +403,13 @@ let legend: string =
     + "trailing ? on a read = read on some runs only); `l:c set targets [from reads] [in definition] [by writer] "
     + "[contexts and flags] [-> wakes]` for a write; `l:c field Holder.field holds nodes`; `l:c CODE message` for a "
     + "violated hazard check, `CODE unknown message` for one the graph cannot decide, with its reason on a why: "
-    + "line. Node flags: many (the create call may run more than once), escapes (a reference reaches code the graph "
-    + "cannot see), unseen-readers (a tracked read may run where the graph cannot see), reads-unknown (it reads a node "
-    + "the graph cannot resolve), custom-eq (custom comparer), at-init (created at initialisation). Write contexts: "
-    + "top (top level), batch, tracked, unknown; write flags: repeats, unseen, posted (through the target's port). "
-    + "by = the computation whose tracked body runs the write; in = the definition holding it; from = nodes the "
+    + "line. Under at and find, a write's checks read `CODE violated: message`, `CODE unknown: reason` or `CODE "
+    + "proven`; hazards --all adds `l:c CODE proven message`. Node flags: many (the create call may run more than "
+    + "once), escapes (a reference reaches code the graph cannot see), unseen-readers (a tracked read may run where "
+    + "the graph cannot see), reads-unknown (it reads a node the graph cannot resolve), custom-eq (custom comparer), "
+    + "at-init (created at initialisation). Write contexts: top (top level), batch, tracked, unknown; write flags: "
+    + "repeats, unseen, posted (through the target's port). by = the computation whose tracked body runs the write; "
+    + "in = the definition holding it; from = nodes the "
     + "written value reads; wakes = the computations (memos, effects, bindings, async nodes) that run again after the "
     + "write, directly or through memos. Checks: RVR001 feedback, RVR002 unbatched writes, RVR003 dead write; a "
     + "verdict is violated, unknown or proven."
