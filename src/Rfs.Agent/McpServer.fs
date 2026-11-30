@@ -108,7 +108,7 @@ module internal McpServerHost =
                 "types"
               makeTool
                 "rfs_format"
-                "Format an F# file, or a 1-based line range of it, with Fantomas at four spaces and write it to disk; set check=true to only report whether the file would change. Needs Fantomas (dotnet tool install fantomas)."
+                "Format an F# file, or a 1-based line range of it, with Fantomas, using the file's .editorconfig (four spaces when there is none), and write it to disk; set check=true to only report whether the file would change. Needs Fantomas (dotnet tool install fantomas)."
                 """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"},"check":{"type":"boolean","description":"Report only; leave the file unchanged (default false)"}},"required":["file"]}"""
                 "format"
               makeTool
@@ -145,7 +145,7 @@ module internal McpServerHost =
         McpServerOptions(
             ServerInfo = Implementation(Name = "ranvier-fsharp", Version = AgentVersion.semver ()),
             ServerInstructions =
-                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses, and rfs_rename for safe multi-file renames."
+                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses (also the type hierarchy), rfs_rename for safe multi-file renames, rfs_fix to list or apply the compiler's code actions at a line, rfs_types for the inferred types of a file, and rfs_format to format a file or line range with Fantomas."
                 + (if ranvier then
                        " In projects that reference Ranvier, use rfs_ranvier to ask what a signal write wakes, who reads or sets a node, and why a hazard check fires."
                    else

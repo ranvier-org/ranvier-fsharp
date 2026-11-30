@@ -19,6 +19,12 @@ let tests =
             Expect.isTrue (Result.isError (read """{"apply":1.5}""")) "a fraction is an error"
         }
 
+        test "types rejects --check and format accepts it" {
+            Expect.isTrue (Result.isError (Cli.parseFileLinesArgs "types" false [ "a.fs"; "--check" ])) "types has nothing to check"
+            Expect.equal (Cli.parseFileLinesArgs "format" true [ "a.fs"; "--lines"; "3-9"; "--check" ]) (Ok("a.fs", Some(3, 9), true)) "format --check"
+            Expect.equal (Cli.parseFileLinesArgs "types" false [ "a.fs"; "--lines"; "3-9" ]) (Ok("a.fs", Some(3, 9), false)) "types --lines"
+        }
+
         test "splitFileLineCol handles Windows drive letters and optional col" {
             let f1, l1, c1 = Cli.splitFileLineCol @"C:\repo\src\Foo.fs:42:7"
             Expect.equal f1 @"C:\repo\src\Foo.fs" "file with line and col"

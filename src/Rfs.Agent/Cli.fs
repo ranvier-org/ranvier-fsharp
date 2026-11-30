@@ -235,8 +235,9 @@ module internal Cli =
             | Some line when line < 1 -> Error $"Line number must be >= 1 (got %d{line})."
             | Some line -> Ok(file, line, colOpt, symOpt, List.ofSeq extras)
 
-    /// `<file> [--lines <a>-<b>] [--check]`: the arguments of `types` and `format`. Returns the file, the line range and whether `--check` was given.
-    let private parseFileLinesArgs (command: string) (args: string list) : Result<string * (int * int) option * bool, string> =
+    /// `<file> [--lines <a>-<b>] [--check]`: the arguments of `types` and `format`. Returns the file, the line range and whether `--check` was given;
+    /// `--check` is an error where `allowCheck` is false.
+    let internal parseFileLinesArgs (command: string) (allowCheck: bool) (args: string list) : Result<string * (int * int) option * bool, string> =
         let mutable file: string option = None
         let mutable lines: (int * int) option = None
         let mutable check = false
@@ -251,7 +252,7 @@ module internal Cli =
                 | None -> error <- Some $"--lines expects <a>-<b> (1-based, inclusive); got '%s{v}'."
 
                 cur <- rest
-            | "--check" :: rest ->
+            | "--check" :: rest when allowCheck ->
                 check <- true
                 cur <- rest
             | x :: rest when file.IsNone && not (isFlag x) ->
@@ -278,7 +279,7 @@ module internal Cli =
                     if not (String.IsNullOrEmpty text) then
                         Console.Out.WriteLine text
 
-                    // Only `check` answers with counts; the other operations succeed when the daemon says ok.
+                    // Only `check` and `format` answer with counts (`format --check` reports a file that would change as one error); the other operations succeed when the daemon says ok.
                     let errors = JsonUtil.intOpt resp "errors" |> Option.defaultValue 0
                     let failedProjects = JsonUtil.intOpt resp "failedProjects" |> Option.defaultValue 0
                     return CheckSummary.exitCode failOnErrorCount errors failedProjects
@@ -677,7 +678,7 @@ module internal Cli =
                         return 1
 
                 | "types" :: typesArgs ->
-                    match parseFileLinesArgs "types" typesArgs with
+                    match parseFileLinesArgs "types" false typesArgs with
                     | Error msg ->
                         Console.Error.WriteLine msg
                         return 1
@@ -690,7 +691,7 @@ module internal Cli =
                         return! callDaemon wsRoot req false
 
                 | "format" :: formatArgs ->
-                    match parseFileLinesArgs "format" formatArgs with
+                    match parseFileLinesArgs "format" true formatArgs with
                     | Error msg ->
                         Console.Error.WriteLine msg
                         return 1
