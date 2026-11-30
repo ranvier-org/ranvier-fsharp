@@ -17,7 +17,7 @@ Install **Ranvier for F#** (`ranvier.ranvier-fsharp`) from the VS Code Marketpla
 ## Requirements
 
 - **Ionide for F#** (`Ionide.Ionide-fsharp`). The extension depends on it and installs with it.
-- **ranvierautocomplete 0.1.9 or later as Ionide's language server.** Set `FSharp.fsac.netCoreDllPath` to `ranvierautocomplete.dll`; the [server's README](https://github.com/ranvier-org/ranvier-fsharp#1-vs-code-ionide-for-f) says how. The extension talks to the server through the `ranvier.status`, `ranvier.graph` and `ranvier.details` commands it advertises. With another server the status bar says "Ranvier: no server".
+- **ranvierautocomplete 0.1.9 or later as Ionide's language server.** Set `FSharp.fsac.netCoreDllPath` to `ranvierautocomplete.dll`; the [server's documentation](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/ranvierautocomplete.md#1-vs-code-ionide-for-f) says how. The extension talks to the server through the `ranvier.status`, `ranvier.graph` and `ranvier.details` commands it advertises. With another server the status bar says "Ranvier: no server".
 - **The Ranvier analysis turned on:** `"FSharp.ranvierAnalysis": true`, or run **Ranvier: Turn the Ranvier Analysis On or Off**. It is off by default, and while it is off the server loads none of it.
 
 ## What it adds
