@@ -121,9 +121,34 @@ await wait(20);
 const live = reopened.posted.filter((m) => m.tag === "graph").at(-1);
 check(live?.graph?.stamp === 5 && !live.saved, "then the server's answer, as live");
 server.commands["ranvier.graph"] = answer;
-// The views below are the reopened one
-panel.posted = reopened.posted;
-panel.webview = reopened.webview;
+
+// An answer from before the server built the graph (a project loading: unbuilt, no node) leaves the saved graph drawn
+// and is not saved; once the stamp moves, the view asks again by itself
+await wait(2200);
+reopened.dispose();
+stamp = 6;
+vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/App.fs"));
+await wait(600);
+const unbuilt = { name: "App", path: "/src/App.fsproj", built: false, complete: false, nodes: 0, writes: 0 };
+server.commands["ranvier.graph"] = (request) => ({ ...answer(request), nodes: [], reads: [], writes: [], fields: [], hazards: [], projects: [unbuilt] });
+const loading = vscode.commands.executeCommand("ranvier.graph.show");
+await wait(20);
+const third = calls.panels.at(-1);
+third.webview.onDidReceiveMessage.fire({ tag: "ready" });
+await loading;
+await wait(50);
+const whileLoading = third.posted.filter((m) => m.tag === "graph");
+check(whileLoading.length >= 1 && whileLoading.every((m) => m.saved > 0 && m.graph.nodes.length > 0), `the saved graph stays while the server builds (${whileLoading.length})`);
+check(JSON.parse(new TextDecoder().decode(fake.files.get("/src/.ionide/ranvier/view.json"))).graph.nodes.length > 0, "and the unbuilt answer is not saved");
+server.commands["ranvier.graph"] = answer;
+stamp = 7;
+await wait(2300);
+const afterBuild = third.posted.filter((m) => m.tag === "graph").at(-1);
+check(afterBuild?.graph?.stamp === 7 && afterBuild.graph.nodes.length > 0 && !afterBuild.saved, "once the stamp moves the view draws the built graph");
+
+// The views below are the last one opened
+panel.posted = third.posted;
+panel.webview = third.webview;
 
 // Scope switch from the view
 panel.webview.onDidReceiveMessage.fire({ tag: "scope", scope: "workspace" });

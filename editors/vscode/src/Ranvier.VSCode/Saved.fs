@@ -83,20 +83,19 @@ let private store (key: Store.Key) (graph: P.Graph) : JS.Promise<unit> =
                 .then(() => undefined, () => undefined)"""
 
 let mutable private timer: obj = null
-// The scope, file and stamp last saved: the same graph is not written again
-let mutable private last = ""
+// The answer last saved: one posted again (new options, a webview mounting) is not written again. By the object, not
+// its stamp: a language server that starts again counts its stamps from the start.
+let mutable private last: obj = null
 
 /// Saves the graph the view drew, 2 s after the last one it was given: a later graph replaces one still waiting
 let write (key: Store.Key) (graph: P.Graph) : unit =
-    let id = $"{key.Scope}|{key.Uri}|{graph.stamp}"
-
-    if id <> last then
+    if not (obj.ReferenceEquals(graph, last)) then
         if not (isNull timer) then
             emitJsStatement timer "clearTimeout($0)"
 
         let save () =
             timer <- null
-            last <- id
+            last <- box graph
             store key graph |> ignore
 
         timer <- emitJsExpr save "setTimeout($0, 2000)"

@@ -102,6 +102,30 @@ let private postSaved (saved: Saved.SavedView) =
             fit = fresh
             saved = saved.savedAt |}
 
+/// An answer from before the server built the view's graph, as while a project loads: no node, and a project it
+/// covers unbuilt, or none yet
+let private isPending (graph: P.Graph) =
+    (isNull graph.nodes || graph.nodes.Length = 0)
+    && (isNull graph.projects || graph.projects.Length = 0 || graph.projects |> Array.exists (fun p -> not p.built))
+
+let mutable private watchingPending = false
+
+/// After a pending answer: asks the status every 2 s, for at most 3 minutes, until the stamp moves, when the Store's
+/// listeners refresh the view. A status that lists no project yet does not start the Store's own watch.
+let rec private watchPending (remaining: int) =
+    watchingPending <- remaining > 0
+
+    if watchingPending then
+        JS.setTimeout
+            (fun () ->
+                if state.Panel.IsSome then
+                    Store.check ()
+                    |> Promise.iter (fun moved -> if moved then watchingPending <- false else watchPending (remaining - 1))
+                else
+                    watchingPending <- false)
+            2000
+        |> ignore
+
 let private offMessage =
     "The Ranvier analysis is off. Run \"Ranvier: Turn the Ranvier Analysis On or Off\" to turn it on."
 
@@ -132,6 +156,14 @@ let private load () : JS.Promise<unit> =
                 post {| toView "busy" with busy = false |}
 
                 match answer with
+                | Ok(Some graph) when isPending graph ->
+                    // Not the view's graph yet: a saved one stays drawn (or comes, when its read ends later), nothing
+                    // is saved, and the view asks again once the stamp moves
+                    if state.Saved.IsNone then
+                        postGraph graph
+
+                    if not watchingPending then
+                        watchPending 90
                 | Ok(Some graph) ->
                     state.Saved <- None
                     state.Graph <- Some graph
