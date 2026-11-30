@@ -339,6 +339,17 @@ let tests =
                         if not (t.Contains "ranvier: the first analysis") then
                             Expect.isNonEmpty (hazardLines t "RVR002") "RVR002 shown"
                             Expect.isTrue (hazardLines t "RVR002" |> List.forall ((=) w2)) "every RVR002 at the current line"
+
+                        // Once the reloaded projects have their graphs, a check shows the current hazards
+                        do! untilBuilt engine
+                        let! (t2: string) = checkWith engine None "warning" true true
+                        Expect.isFalse (t2.Contains "ranvier: the first analysis") "no first-walk note"
+
+                        let inHazards =
+                            [ for m in Regex.Matches(t2, @"^Hazards\.fs:(\d+):\d+ warning RVR002:", RegexOptions.Multiline) ->
+                                  int m.Groups[1].Value ]
+
+                        Expect.contains inHazards w2 $"RVR002 at @w2 after the reload:\n{t2}"
                     finally
                         (engine :> IDisposable).Dispose()
                 finally
