@@ -21,7 +21,7 @@ Run: a fresh daemon, one `rfs check App.fs` to load, a wait until `rfs ranvier s
 | on, quiet period 500 ms (not committed) | 2 | 986 ms | 1,185 ms | 890 ms | 1,066 ms |
 
 - **What the analysis adds:** about 380–400 ms of wall time to the median check, over 184 and 236 ms with it off.
-- **The quiet period:** daemon time rises by 393 and 354 ms when it goes from 100 to 500 ms, which is the 400 ms of the change. The wait for the quiet period is most of what the analysis adds, and the 100 ms the daemon passes is the right size for it.
+- **The quiet period:** daemon time rises by 393 and 354 ms when it goes from 100 to 500 ms, which is the 400 ms of the change. Each extra 100 ms of quiet period therefore adds about 90-100 ms to a check. The quiet period at 100 ms is a quarter of the 380-400 ms the analysis adds; what these runs do not explain is the other three quarters.
 - **Variant:** the 500 ms rows ran a copy of the tracked sources with `quietFor` in `SemanticEngine.fs` changed from 100 to 500 ms, built in a scratch folder. It is not committed.
 - **First edit:** the first of the five was the slowest in 5 of the 6 rows (on, round 2: 933 ms against a 639 ms median).
 
@@ -36,8 +36,8 @@ Run: `rfs check App.fs` from a state with no daemon, repeated every 250 ms or so
 | on, cache warm | 3 | 5.23, 5.73, 5.86 s | 5.96, 6.46, 6.58 s (median 6.46 s) | 3 |
 
 - **Cold, on:** the first complete check comes about 7 s after the load: 12.95 s against off's 5.82 s, a median 7.1 s later.
-- **Warm, on:** 0.6–0.7 s after the load. The cost over off is about 0.6 s.
-- **An earlier pass:** two cold on runs on a busier machine took 15.9 and 16.1 s, and an off run 6.9 and 8.5 s. The ratio was the same.
+- **Warm, on:** 0.7 s after the load (0.72-0.73 s in each run). The cost over off is about 0.6 s (median 6.46 against 5.82 s).
+- **An earlier pass:** two cold on runs on a busier machine took 15.9 and 16.1 s, and an off run 6.9 and 8.5 s. The ratio was similar.
 
 ## Measurement 17: starts on the ranvier-fsharp copy
 
@@ -52,7 +52,7 @@ Run: a fresh daemon from `rfs status`. "Load" is the time until that command ret
 - **Cold, on:** the graphs are built 23.1–26.8 s after the load, and the process spends about 26 s more CPU than off (102.1 and 91.1 s against 76.4 and 65.0 s).
 - **Warm, on:** the graphs are built 3.6 s after the load, and the CPU since start is within the spread of the off runs (67.6 and 65.0 s against 76.4 and 65.0 s).
 - **Settled:** once built, the daemon uses no CPU with the analysis on or off.
-- **Working set:** the on runs span 1,822–2,073 MB and the off runs 1,745–1,822 MB, so the two overlap. The largest, 2,073 MB, came with the second cold run; the two warm runs are 1,865 and 1,870 MB.
+- **Working set:** the on runs span 1,822–2,073 MB (mean 1,908 MB) and the off runs 1,745–1,822 MB (mean 1,784 MB); every on run is at or above every off run, by 124 MB on the means. Two off runs differ by 77 MB, so with two runs per row this does not show whether the analysis adds memory. The largest, 2,073 MB, came with the second cold run; the two warm runs are 1,865 and 1,870 MB.
 - **Load spread:** the first run of each pair loaded slower than its pair (off 50.1 against 36.4 s, on 43.0 against 33.6 s). Compare within a pair, not across.
 
 ### Cache hits per project (Review Focus 5)
@@ -72,13 +72,15 @@ The on case's first check was its slowest (1,647 ms); the other four ran 701–7
 
 ## Is on by default a poor trade on ranvier-fsharp?
 
-No, on these figures, with one cost to know. After the first start, the recurring costs are small: a warm start is 3.6 s later to be fully analysed, the settled daemon uses no CPU, and a check after an edit takes about 350 ms longer (788 against 442 ms) because it waits for the analysis. The one-time cost is a cold start: the graphs are built about 20 s after off's load finishes (19.7 and 20.3 s), with about 26 s more CPU. The working set is not clearly higher (the on and off ranges overlap). A repository whose `.ionide` is kept pays that once.
+Costs, all against the same baseline: off, or the same on daemon's own load. **Per check after an edit:** the analysis makes the check slower, and every check pays it. On the ranvier-fsharp copy the median is 788 against 442 ms (78 % slower, +346 ms), with a 1,647 ms slowest on the first check; on AstroShowcase it is 563 against 184 ms (about 3 times, +379 ms) and 639 against 236 ms in round 2. **Warm start:** all projects built 3.6 s after that run's own load, with no extra CPU beyond the spread of the off runs. **Cold start:** all projects built 23.1-26.8 s after that run's own load, with about 26 s more CPU than off (102.1 and 91.1 s against 76.4 and 65.0 s). **Settled:** no CPU. **Working set:** means 1,908 MB on against 1,784 MB off at n=2; not shown to differ, given 77 MB between two off runs.
 
-What these figures do not say is whether the hazards the analysis reports on ranvier-fsharp are of use; they measure cost only. Where the extra 350 ms per check is not wanted, `RFS_RANVIER=off` removes the analysis and `rfs check --no-ranvier` skips the wait for it (from reading `SemanticEngine.fs`: the flag skips the hazard report, and the report is where the check waits). The latter was not timed.
+The verdict stands: default-on is an acceptable trade on ranvier-fsharp, but only because each check stays under a second in the median (788 ms) and the cold cost is paid once per `.ionide`. A user who runs many checks a minute and does not read hazards pays 346 ms on each for nothing, and should set `RFS_RANVIER=off`. If sub-second checks at the slowest edit matter (1,647 ms here), the verdict would change.
+
+What these figures do not say is whether the hazards the analysis reports on ranvier-fsharp are of use; they measure cost only. Where the extra 346 ms per check is not wanted, `RFS_RANVIER=off` removes the analysis and `rfs check --no-ranvier` skips the wait for it (from reading `SemanticEngine.fs`: the flag skips the hazard report, and the report is where the check waits). The latter was not timed.
 
 ## Is `Rfs.Reactive.dll` loaded?
 
-Run: the built `rfs.exe`, a fresh daemon per case with its own state folder, a copy of a test fixture as the workspace, one `rfs check`, 3 s, then `(Get-Process -Id <pid>).Modules` filtered to `Rfs.*`, with the pid from `rfs status`.
+Run, on the final build at `96f4dc3`: the built `rfs.exe`, a fresh daemon per case with its own state folder, a copy of a test fixture as the workspace, one `rfs check`, 3 s, then `(Get-Process -Id <pid>).Modules` filtered to `Rfs.*`, with the pid from `rfs status`.
 
 | Case | `RFS_RANVIER` | `Rfs.Reactive.dll` loaded | Other `Rfs.*` modules |
 | --- | --- | --- | --- |
