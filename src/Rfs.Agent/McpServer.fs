@@ -97,6 +97,11 @@ module internal McpServerHost =
                 """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"newName":{"type":"string"},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"apply":{"type":"boolean","description":"Apply to disk and verify errors (default true)"}},"required":["file","line","newName"]}"""
                 "rename"
               makeTool
+                "rfs_fix"
+                "List the compiler and analyzer code actions (quick fixes, unused-open removal and the like) offered at a 1-based line or position, numbered with kind, title and edit count; set apply to a number or a title to apply one and re-check."
+                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"apply":{"type":"string","description":"Number or title of a listed action to apply to disk; omit to list"}},"required":["file","line"]}"""
+                "fix"
+              makeTool
                 "rfs_status"
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
                 """{"type":"object","properties":{"reload":{"type":"boolean"}}}"""

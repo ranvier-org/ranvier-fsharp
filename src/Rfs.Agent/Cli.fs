@@ -70,6 +70,7 @@ module internal Cli =
               "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing] [--max <n>]"
               "  search [<query>] [--file <file>] [--max <n>]"
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
+              "  fix <file>:<line>[:<col>] [--symbol <name>] [--apply <n|title>]   list the code actions offered there; --apply applies one"
               "  status [--json] [--reload]"
               "  ranvier status | graph [<file>] | at <file>:<line>[:<col>] | find <name> [<file>] | hazards [<file>]   (run `rfs ranvier` for usage)"
               ""
@@ -602,6 +603,39 @@ module internal Cli =
                             finalCol |> Option.iter (fun c -> req["column"] <- JsonValue.Create c)
                             finalSym |> Option.iter (fun s -> req["symbol"] <- JsonValue.Create s)
                             return! callDaemon wsRoot req false
+
+                | "fix" :: fixArgs ->
+                    let mutable applyOpt: string option = None
+                    let filtered = ResizeArray<string>()
+                    let mutable cur = fixArgs
+
+                    while not cur.IsEmpty do
+                        match cur with
+                        | "--apply" :: v :: rest ->
+                            applyOpt <- Some v
+                            cur <- rest
+                        | x :: rest ->
+                            filtered.Add x
+                            cur <- rest
+                        | [] -> ()
+
+                    match parsePositionArgs (List.ofSeq filtered) with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, line, colOpt, symOpt, []) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "fix"
+                        req["file"] <- JsonValue.Create file
+                        req["line"] <- JsonValue.Create line
+                        colOpt |> Option.iter (fun c -> req["column"] <- JsonValue.Create c)
+                        symOpt |> Option.iter (fun s -> req["symbol"] <- JsonValue.Create s)
+                        applyOpt |> Option.iter (fun a -> req["apply"] <- JsonValue.Create a)
+                        return! callDaemon wsRoot req false
+                    | Ok(_, _, _, _, extras) ->
+                        Console.Error.WriteLine("Unexpected arguments in fix: " + String.Join(" ", extras))
+                        return 1
 
                 | unknown :: _ ->
                     Console.Error.WriteLine $"Unknown command '%s{unknown}'. Run 'rfs --help' for usage."

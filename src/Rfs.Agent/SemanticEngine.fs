@@ -585,6 +585,62 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
         loop, (fun () -> count)
 
+    /// Writes the edits to disk (keeping a UTF-8 BOM the file had), re-syncs the touched files and re-checks every project they affect.
+    /// Returns the number of compiler errors after the check and the first ten of them as report lines.
+    let applyEditsToDisk (editsByFile: Map<string, TextEdit list>) : Task<int * string list> =
+        task {
+            let touchedPaths = ResizeArray<string>()
+
+            for KeyValue(filePath, edits) in editsByFile do
+                let sortedDesc =
+                    edits
+                    |> List.sortByDescending (fun e -> int e.Range.Start.Line, int e.Range.Start.Character)
+
+                let origText = File.ReadAllText filePath
+                let updated =
+                    sortedDesc
+                    |> List.fold
+                        (fun acc e ->
+                            let rfsEdit: Rfs.Lsp.Edit =
+                                { Range =
+                                    { Start = { Line = int e.Range.Start.Line; Character = int e.Range.Start.Character }
+                                      End = { Line = int e.Range.End.Line; Character = int e.Range.End.Character } }
+                                  Text = e.NewText }
+
+                            Document.apply acc rfsEdit)
+                        origText
+
+                // Preserve BOM presence if original file had UTF-8 BOM; otherwise write UTF-8 without BOM
+                let rawBytes = File.ReadAllBytes filePath
+                let hasBom = rawBytes.Length >= 3 && rawBytes[0] = 0xEFuy && rawBytes[1] = 0xBBuy && rawBytes[2] = 0xBFuy
+                File.WriteAllText(filePath, updated, UTF8Encoding(hasBom))
+                touchedPaths.Add filePath
+
+            do! syncDiskCoreAsync (List.ofSeq touchedPaths)
+            let affectedGraphs =
+                touchedPaths
+                |> Seq.collect (fun p ->
+                    match workspace.OwnersOf p with
+                    | [] -> []
+                    | owners -> owners @ (owners |> List.collect workspace.ReferencingProjects))
+                |> Seq.distinct
+                |> List.ofSeq
+
+            let! dicts = Task.WhenAll(affectedGraphs |> List.map (fun tg -> tg.AllDiagnostics()))
+            let errs =
+                dicts
+                |> Array.collect (fun d -> d.Values |> Array.concat)
+                |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
+
+            let lines =
+                errs
+                |> Array.truncate 10
+                |> Array.map (fun d -> $"%s{relPath d.FileName}:%d{d.StartLine}:%d{d.StartColumn + 1} error %s{diagCode d}: %s{singleLineMessage d.Message}")
+                |> List.ofArray
+
+            return errs.Length, lines
+        }
+
     member _.WorkspaceRoot = workspaceRoot
     member _.RanvierMode: RanvierMode = mode
     member internal _.Ranvier: ReactiveService option = Volatile.Read &service
@@ -1209,75 +1265,158 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                     return Ok "Rename produced 0 edits."
                                 else
                                     let sb = StringBuilder()
-                                    let touchedPaths = ResizeArray<string>()
                                     let mutable totalEdits = 0
 
                                     for filePath, edits in editsByFile do
                                         totalEdits <- totalEdits + edits.Length
-                                        let rp = relPath filePath
-                                        let sortedDesc =
-                                            edits
-                                            |> Array.sortByDescending (fun e -> int e.Range.Start.Line, int e.Range.Start.Character)
-
-                                        if applyEdits then
-                                            let origText = File.ReadAllText filePath
-                                            let updated =
-                                                sortedDesc
-                                                |> Array.fold
-                                                    (fun acc e ->
-                                                        let rfsEdit: Rfs.Lsp.Edit =
-                                                            { Range =
-                                                                { Start = { Line = int e.Range.Start.Line; Character = int e.Range.Start.Character }
-                                                                  End = { Line = int e.Range.End.Line; Character = int e.Range.End.Character } }
-                                                              Text = e.NewText }
-
-                                                        Document.apply acc rfsEdit)
-                                                    origText
-
-                                            // Preserve BOM presence if original file had UTF-8 BOM; otherwise write UTF-8 without BOM
-                                            let rawBytes = File.ReadAllBytes filePath
-                                            let hasBom = rawBytes.Length >= 3 && rawBytes[0] = 0xEFuy && rawBytes[1] = 0xBBuy && rawBytes[2] = 0xBFuy
-                                            File.WriteAllText(filePath, updated, UTF8Encoding(hasBom))
-                                            touchedPaths.Add filePath
-
                                         let lineNums =
                                             edits
                                             |> Array.map (fun e -> string (int e.Range.Start.Line + 1))
                                             |> Array.distinct
 
                                         let joinedLines = String.Join(", ", lineNums)
-                                        sb.AppendLine($"%s{rp}: %d{edits.Length} edit(s) at line(s) %s{joinedLines}") |> ignore
+                                        sb.AppendLine($"%s{relPath filePath}: %d{edits.Length} edit(s) at line(s) %s{joinedLines}") |> ignore
 
                                     if applyEdits then
-                                        do! syncDiskCoreAsync (List.ofSeq touchedPaths)
-                                        let affectedGraphs =
-                                            touchedPaths
-                                            |> Seq.collect (fun p ->
-                                                match workspace.OwnersOf p with
-                                                | [] -> []
-                                                | owners -> owners @ (owners |> List.collect workspace.ReferencingProjects))
-                                            |> Seq.distinct
-                                            |> List.ofSeq
-
-                                        let! dicts = Task.WhenAll(affectedGraphs |> List.map (fun tg -> tg.AllDiagnostics()))
-                                        let errs =
-                                            dicts
-                                            |> Array.collect (fun d -> d.Values |> Array.concat)
-                                            |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
-
+                                        let! errCount, errLines = applyEditsToDisk (editsByFile |> List.map (fun (f, e) -> f, List.ofArray e) |> Map.ofList)
                                         sw.Stop()
-                                        sb.Append($"Renamed to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s), %d{errs.Length} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+                                        sb.Append($"Renamed to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s), %d{errCount} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
 
-                                        if errs.Length > 0 then
+                                        if errCount > 0 then
                                             sb.AppendLine() |> ignore
 
-                                            for d in Array.truncate 10 errs do
-                                                sb.AppendLine($"%s{relPath d.FileName}:%d{d.StartLine}:%d{d.StartColumn + 1} error %s{diagCode d}: %s{singleLineMessage d.Message}") |> ignore
+                                            for l in errLines do
+                                                sb.AppendLine l |> ignore
                                     else
                                         sw.Stop()
                                         sb.Append($"Dry-run rename to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s) (%d{sw.ElapsedMilliseconds}ms)") |> ignore
 
                                     return Ok(sb.ToString().TrimEnd())
+            })
+
+    member _.FixAsync
+        (rawFile: string, line1Based: int, col1BasedOpt: int option, symbolOpt: string option, applyOpt: string option, ct: CancellationToken)
+        : Task<Result<string, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let text = File.ReadAllText fullPath
+
+                        match PositionResolver.resolve text line1Based col1BasedOpt symbolOpt with
+                        | Error e -> return Error e
+                        | Ok resolved ->
+                            let allLines = text.Split('\n')
+                            let lineText = allLines[resolved.Line0].TrimEnd('\r')
+                            let pos0: Ionide.LanguageServerProtocol.Types.Position = { Line = uint32 resolved.Line0; Character = uint32 resolved.Char0 }
+
+                            let range: Ionide.LanguageServerProtocol.Types.Range =
+                                if col1BasedOpt.IsSome || symbolOpt.IsSome then
+                                    { Start = pos0; End = pos0 }
+                                else
+                                    { Start = { Line = uint32 resolved.Line0; Character = 0u }
+                                      End = { Line = uint32 resolved.Line0; Character = uint32 lineText.Length } }
+
+                            let! fileDiags = graph.Diagnostics fullPath
+
+                            let lineDiags =
+                                fileDiags
+                                |> Array.filter (fun d -> d.StartLine <= resolved.Line0 + 1 && d.EndLine >= resolved.Line0 + 1)
+                                |> Array.map CodeActions.fcsDiagToLsp
+
+                            let config =
+                                { FSharpConfig.Default with
+                                    UnusedOpensAnalyzer = true
+                                    UnusedDeclarationsAnalyzer = true
+                                    SimplifyNameAnalyzer = true }
+
+                            let request: CodeActionParams =
+                                { TextDocument = { Uri = Paths.toUri fullPath }
+                                  Range = range
+                                  Context = { Diagnostics = lineDiags; Only = None; TriggerKind = None }
+                                  WorkDoneToken = None
+                                  PartialResultToken = None }
+
+                            let! result = CodeActions.provide config scope graph fullPath request ct
+
+                            let actions =
+                                match result with
+                                | Some items ->
+                                    items
+                                    |> Array.choose (function
+                                        | U2.C2 ca when ca.Edit.IsSome -> Some ca
+                                        | _ -> None)
+                                | None -> [||]
+
+                            let editsOf (ca: CodeAction) : (string * TextEdit[]) list =
+                                match ca.Edit with
+                                | Some { Changes = Some map } -> [ for KeyValue(uri, edits) in map -> Paths.ofUri uri, edits ]
+                                | Some { DocumentChanges = Some dcs } ->
+                                    [ for dc in dcs do
+                                          match dc with
+                                          | U4.C1 tde ->
+                                              yield
+                                                  Paths.ofUri tde.TextDocument.Uri,
+                                                  tde.Edits
+                                                  |> Array.map (function
+                                                      | U2.C1 te -> te
+                                                      | U2.C2 ate -> { Range = ate.Range; NewText = ate.NewText })
+                                          | _ -> () ]
+                                | _ -> []
+
+                            let describe (i: int) (ca: CodeAction) =
+                                let perFile = editsOf ca
+                                let k = perFile |> List.sumBy (fun (_, e) -> e.Length)
+                                let files = perFile |> List.map (fst >> relPath) |> List.distinct |> String.concat ", "
+                                let kind = ca.Kind |> Option.defaultValue "other"
+                                $"%d{i + 1}. [%s{kind}] %s{ca.Title}: %d{k} edit(s) in %s{files}"
+
+                            match applyOpt with
+                            | None ->
+                                if actions.Length = 0 then
+                                    return Ok $"No code actions with edits at %s{relPath fullPath}:%d{line1Based}."
+                                else
+                                    return Ok(String.Join("\n", actions |> Array.mapi describe))
+                            | Some sel ->
+                                let sel = sel.Trim()
+
+                                let chosen =
+                                    match Int32.TryParse sel with
+                                    | true, n when n >= 1 && n <= actions.Length -> Some actions[n - 1]
+                                    | true, _ -> None
+                                    | false, _ -> actions |> Array.tryFind (fun a -> String.Equals(a.Title, sel, StringComparison.OrdinalIgnoreCase))
+
+                                match chosen with
+                                | None ->
+                                    let have = if actions.Length = 0 then "none" else String.Join("; ", actions |> Array.mapi describe)
+                                    return Error $"No code action '%s{sel}' at %s{relPath fullPath}:%d{line1Based}. Available: %s{have}"
+                                | Some ca ->
+                                    let sw = Stopwatch.StartNew()
+
+                                    let byFile =
+                                        editsOf ca
+                                        |> List.groupBy fst
+                                        |> List.map (fun (f, xs) -> f, xs |> List.collect (snd >> List.ofArray))
+                                        |> Map.ofList
+
+                                    let total = byFile |> Map.toList |> List.sumBy (fun (_, e) -> e.Length)
+                                    let! errCount, errLines = applyEditsToDisk byFile
+                                    sw.Stop()
+                                    let sb = StringBuilder()
+                                    sb.Append($"Applied '%s{ca.Title}': %d{total} edit(s) across %d{byFile.Count} file(s), %d{errCount} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+
+                                    for l in errLines do
+                                        sb.AppendLine().Append l |> ignore
+
+                                    return Ok(sb.ToString())
             })
 
     member _.Dispose() =

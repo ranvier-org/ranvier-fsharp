@@ -194,6 +194,28 @@ module internal DaemonDispatch =
                         resp["error"] <- JsonValue.Create "rename requires 'file', 'line' (1-based integer), and 'newName'."
                         return resp
 
+                | "fix" ->
+                    match JsonUtil.str req "file", JsonUtil.intOpt req "line" with
+                    | Some file, Some line ->
+                        let colOpt = JsonUtil.intOpt req "column"
+                        let symOpt = JsonUtil.str req "symbol"
+                        let applyOpt = JsonUtil.str req "apply"
+                        let! res = engine.FixAsync(file, line, colOpt, symOpt, applyOpt, ct)
+
+                        match res with
+                        | Ok txt ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "fix requires 'file' and 'line' (1-based integer)."
+                        return resp
+
                 | other ->
                     resp["ok"] <- JsonValue.Create false
                     resp["error"] <- JsonValue.Create $"Unknown daemon operation: '%s{other}'."

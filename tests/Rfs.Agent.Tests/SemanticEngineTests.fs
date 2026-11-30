@@ -285,5 +285,44 @@ let tests =
                 finally
                     deleteTemp root
             }
+
+            testTask "fix lists the code actions at a line and applies one" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let useFs = Path.Combine(root, "App", "Use.fs")
+                    Fixtures.build appProj
+                    let orig = File.ReadAllText useFs
+                    File.WriteAllText(useFs, orig.Replace("open Lib.Api", "open Lib.Api\nopen System.Text"))
+                    let line = (File.ReadAllLines useFs |> Array.findIndex (fun l -> l = "open System.Text")) + 1
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+
+                        let! listing =
+                            task {
+                                match! engine.FixAsync(useFs, line, None, None, None, CancellationToken.None) with
+                                | Ok txt -> return txt
+                                | Error e -> return failtest $"FixAsync failed: {e}"
+                            }
+
+                        printfn "rfs fix listing:\n%s" listing
+                        let lines = listing.Replace("\r\n", "\n").Split('\n')
+                        let idx = lines |> Array.findIndex (fun l -> l.Contains "unused")
+                        Expect.stringContains lines[idx] "edit(s) in" "the listing counts edits and names files"
+                        Expect.stringStarts lines[idx] $"{idx + 1}. [" "numbered with a kind"
+
+                        match! engine.FixAsync(useFs, line, None, None, Some(string (idx + 1)), CancellationToken.None) with
+                        | Error e -> failtest $"apply failed: {e}"
+                        | Ok txt -> Expect.stringContains txt "0 compiler error(s)" "the re-check has 0 errors"
+
+                        Expect.isFalse ((File.ReadAllText useFs).Contains "open System.Text") "the unused open is removed"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
         ]
     )
