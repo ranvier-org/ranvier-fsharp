@@ -79,7 +79,20 @@ export function createVscode() {
     onDidChangeTextEditorSelection: event(),
   };
 
+  // The file system behind workspace.fs, by path, and the one workspace folder, /src
+  const files = new Map();
+  const folder = { uri: Uri.file("/src"), name: "src", index: 0 };
   const workspace = {
+    workspaceFolders: [folder],
+    getWorkspaceFolder: (uri) => (uri && uri.fsPath && uri.fsPath.startsWith("/src/") ? folder : undefined),
+    fs: {
+      readFile: async (uri) => {
+        if (!files.has(uri.fsPath)) throw Object.assign(new Error(`${uri.fsPath} not found`), { code: "FileNotFound" });
+        return files.get(uri.fsPath);
+      },
+      writeFile: async (uri, content) => { files.set(uri.fsPath, content); },
+      createDirectory: async () => {},
+    },
     getConfiguration: (section) => ({
       get: (key, fallback) => (config[`${section}.${key}`] !== undefined ? config[`${section}.${key}`] : fallback),
       inspect: () => ({ key: section }),
@@ -130,5 +143,5 @@ export function createVscode() {
     env: { clipboard: { writeText: (t) => { calls.clipboard = t; return Promise.resolve(); } } },
   };
 
-  return { vscode, calls, server, config, diagnostics, quickPickAnswers, editor, fsharpDocument, event };
+  return { vscode, calls, server, config, diagnostics, quickPickAnswers, editor, fsharpDocument, event, files };
 }

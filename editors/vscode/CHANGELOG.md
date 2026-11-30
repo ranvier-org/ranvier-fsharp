@@ -8,6 +8,7 @@ The first release:
 - hazard actions and the hazard picker;
 - details at the cursor;
 - the hint controls;
-- the optional code lens, hover and cursor-follow.
+- the optional code lens, hover and cursor-follow;
+- the view's last graph, kept in `.ionide/ranvier/view.json` and drawn in a new view until the server answers.
 
 It needs ranvierautocomplete 0.1.9 or later, which adds the `ranvier.status`, `ranvier.graph` and `ranvier.details` commands.

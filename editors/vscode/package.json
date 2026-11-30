@@ -323,6 +323,11 @@
           "default": false,
           "description": "Keep a hidden graph view alive, so it shows again at once. It keeps the view's memory while hidden."
         },
+        "ranvier.graph.cache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep the graph view's last graph in .ionide/ranvier/view.json, and draw it in a new view until the server answers, as after a restart."
+        },
         "ranvier.treeView.enabled": {
           "type": "boolean",
           "default": true,

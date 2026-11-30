@@ -33,7 +33,10 @@ type ToView =
        message: string
        // With "graph": a new view (another file, scope or project), which the webview fits and draws from its defaults;
        // false for a refresh of the same view, which keeps its place
-       fit: bool |}
+       fit: bool
+       // With "graph": when the graph was saved (milliseconds since 1970), for a saved graph drawn until the server
+       // answers; 0 for the server's answer
+       saved: float |}
 
 /// From the webview: "ready" (once mounted), "reveal" (open `at` in an editor), "details" (ask for the details of the
 /// vertex `id` of `kind` at `at`), "refresh", "scope" (switch to `scope`), "export" (in `format`: "mermaid", "dot" or
@@ -55,7 +58,8 @@ let toView (tag: string) : ToView =
        details = Unchecked.defaultof<_>
        busy = false
        message = null
-       fit = false |}
+       fit = false
+       saved = 0. |}
 
 let fromView (tag: string) : FromView =
     {| tag = tag

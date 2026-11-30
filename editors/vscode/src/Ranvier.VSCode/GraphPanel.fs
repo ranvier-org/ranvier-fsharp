@@ -18,6 +18,8 @@ type private State =
       mutable Ready: bool
       /// The last answer posted, for a webview that mounts later and for exports
       mutable Graph: P.Graph option
+      /// The view's saved graph (Saved), drawn while the server has not answered: None once it has
+      mutable Saved: Saved.SavedView option
       /// The vertex to select once the graph is drawn
       mutable Select: string
       /// The key of the graph the webview was last given: another key is a new view, which it fits
@@ -32,6 +34,7 @@ let private state =
       Key = None
       Ready = false
       Graph = None
+      Saved = None
       Select = null
       Posted = None
       Settings = Settings.read ()
@@ -87,6 +90,18 @@ let private postGraph (graph: P.Graph) =
 
     state.Select <- null
 
+/// Posts the saved graph, marked with when it was saved
+let private postSaved (saved: Saved.SavedView) =
+    let fresh = state.Posted <> state.Key
+    state.Posted <- state.Key
+
+    post
+        {| toView "graph" with
+            graph = saved.graph
+            options = Settings.viewOptions state.Settings
+            fit = fresh
+            saved = saved.savedAt |}
+
 let private offMessage =
     "The Ranvier analysis is off. Run \"Ranvier: Turn the Ranvier Analysis On or Off\" to turn it on."
 
@@ -101,6 +116,16 @@ let private load () : JS.Promise<unit> =
     | Some key ->
         post {| toView "busy" with busy = true |}
 
+        // A view with nothing drawn draws its saved graph while the server's answer is on its way
+        if state.Graph.IsNone && state.Saved.IsNone && state.Settings.Cache then
+            Saved.read key
+            |> Promise.iter (fun saved ->
+                match saved with
+                | Some s when state.Key = Some key && state.Graph.IsNone ->
+                    state.Saved <- Some s
+                    postSaved s
+                | _ -> ())
+
         Store.graph key
         |> Promise.map (fun answer ->
             if state.Key = Some key then
@@ -108,8 +133,12 @@ let private load () : JS.Promise<unit> =
 
                 match answer with
                 | Ok(Some graph) ->
+                    state.Saved <- None
                     state.Graph <- Some graph
                     postGraph graph
+
+                    if state.Settings.Cache then
+                        Saved.write key graph
                 | Ok None -> post {| toView "error" with message = offMessage |}
                 | Error reason -> post {| toView "error" with message = missingMessage reason |})
 
@@ -122,7 +151,12 @@ let private onMessage (message: FromView) : unit =
 
         match state.Graph with
         | Some graph -> postGraph graph
-        | None -> load () |> ignore
+        | None ->
+            match state.Saved with
+            | Some saved -> postSaved saved
+            | None -> ()
+
+            load () |> ignore
     | "reveal" when not (isNull (box message.at)) -> Vs.reveal message.at |> ignore
     | "details" when not (isNull (box message.at)) ->
         Client.details message.kind message.at
@@ -148,6 +182,7 @@ let private onMessage (message: FromView) : unit =
             | Some uri ->
                 let next = { key with Scope = message.scope; Uri = uri }
                 state.Key <- Some next
+                state.Saved <- None
 
                 match state.Panel with
                 | Some panel -> panel.title <- titleOf next
@@ -192,6 +227,7 @@ let private create (settings: Settings.Settings) : WebviewPanel =
             state.Panel <- None
             state.Ready <- false
             state.Graph <- None
+            state.Saved <- None
             state.Key <- None
 
             for s in subscriptions do
@@ -207,6 +243,9 @@ let show (key: Store.Key) (select: string) : JS.Promise<unit> =
 
     let changedKey = state.Key <> Some key
     state.Key <- Some key
+
+    if changedKey then
+        state.Saved <- None
 
     match state.Panel with
     | Some panel ->
@@ -250,9 +289,10 @@ let refresh () : unit =
 let reconfigure (settings: Settings.Settings) : unit =
     state.Settings <- settings
 
-    match state.Graph with
-    | Some graph -> postGraph graph
-    | None -> ()
+    match state.Graph, state.Saved with
+    | Some graph, _ -> postGraph graph
+    | None, Some saved -> postSaved saved
+    | None, None -> ()
 
 let init (extension: Uri) (export: string -> P.Graph -> unit) : unit =
     state.Extension <- Some extension

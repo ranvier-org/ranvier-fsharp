@@ -45,6 +45,7 @@ The extension is written in F# and compiled to JavaScript with [Fickl](https://g
 | `ranvier.graph.autoRefresh` | `onSave` | `off`, `onSave`, or `onType`, which waits `ranvier.graph.refreshDelay` ms after typing stops. A refresh asks the cheap `ranvier.status` first, and fetches only when its stamp moved. |
 | `ranvier.graph.followCursor` | `false` | See above. |
 | `ranvier.graph.retainContext` | `false` | Keep a hidden graph view alive, at the cost of its memory. |
+| `ranvier.graph.cache` | `true` | Keep the view's last graph in `.ionide/ranvier/view.json`. A new view draws it, marked "Saved at…", until the server answers, as after a restart. The server keeps its own cache there too (`FSharp.ranvierCache`, also on by default), so with unchanged code its answers come when the project loads. |
 | `ranvier.treeView.enabled` | `true` | The Explorer tree. |
 | `ranvier.statusBar.enabled` | `true` | The status bar item. |
 | `ranvier.codeLens.showInGraph` | `false` | See above. |

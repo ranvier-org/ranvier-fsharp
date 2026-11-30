@@ -17,6 +17,8 @@ type Settings =
       RefreshDelay: int
       FollowCursor: bool
       RetainContext: bool
+      /// Keep the view's last graph in .ionide/ranvier/view.json, and draw it in a new view until the server answers
+      Cache: bool
       TreeView: bool
       StatusBar: bool
       CodeLens: bool
@@ -44,6 +46,7 @@ let read () : Settings =
       RefreshDelay = Vs.setting c "graph.refreshDelay" 750 |> clamp 100 10000
       FollowCursor = Vs.setting c "graph.followCursor" false
       RetainContext = Vs.setting c "graph.retainContext" false
+      Cache = Vs.setting c "graph.cache" true
       TreeView = Vs.setting c "treeView.enabled" true
       StatusBar = Vs.setting c "statusBar.enabled" true
       CodeLens = Vs.setting c "codeLens.showInGraph" false

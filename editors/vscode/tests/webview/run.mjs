@@ -218,6 +218,20 @@ const shift = (g, by) => {
 }
 
 {
+  // A saved graph says so until the server's answer replaces it, and stays drawn under an error
+  const v = start(undefined);
+  await tick();
+  await v.send({ tag: "graph", graph, options, fit: true, saved: Date.UTC(2026, 10, 30, 16, 42) });
+  const savedNote = () => v.$$(".note span").map((s) => s.textContent).find((t) => t.startsWith("Saved at "));
+  check(!!savedNote() && savedNote().includes("waiting for the analysis"), `a saved graph is noted (${savedNote()})`);
+  check(v.$$(".node").length === 5, "and drawn");
+  await v.send({ tag: "error", message: "The Ranvier analysis is off." });
+  check(v.$$(".node").length === 5 && !!savedNote() && v.$(".error")?.textContent === "The Ranvier analysis is off.", "an error leaves it drawn, and says why");
+  await v.send({ tag: "graph", graph: { ...graph, stamp: graph.stamp + 1 }, options, fit: false });
+  check(!savedNote(), "the server's answer clears the note");
+}
+
+{
   // Past the render limit with no violated hazard, the view opens on the best-connected vertex. Picking it takes time
   // linear in the graph, so drawing a neighbourhood of a large graph costs less than drawing all of it.
   const copies = (k) => {

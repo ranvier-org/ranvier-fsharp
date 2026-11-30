@@ -27,6 +27,8 @@ type Drag =
 /// The signals: what the host posted and what the person chose
 type Shared =
     { Wire: Signal<P.Graph option>
+      /// When the graph drawn was saved (Messages.ToView.saved), 0 for the server's answer
+      Saved: Signal<float>
       Options: Signal<ViewOptions>
       Selected: Signal<string>
       Search: Signal<string>
@@ -162,6 +164,16 @@ let private shown (s: Shared) (decoded: Graph) : Graph * NoteRow[] =
     let wire = s.Wire.Value
     let notes = ResizeArray<NoteRow>()
     let note text action = notes.Add { Text = text; Action = action; S = s }
+
+    match s.Saved.Value with
+    | saved when saved > 0. ->
+        let at: string = emitJsExpr saved "new Date($0).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })"
+        // With an error (no server, the analysis off) the error says why no answer comes
+        if isNull s.Error.Value then
+            note $"Saved at {at}: waiting for the analysis…" null
+        else
+            note $"Saved at {at}." null
+    | _ -> ()
     let visible = VertexKind.all |> List.filter (fun k -> not (s.Hidden.Value.Contains k)) |> Set.ofList
     let filtered = Graph.filter decoded visible s.Search.Value
 
@@ -210,6 +222,7 @@ let create (_: Setup) (): App =
 
     let s =
         { Wire = createSignal None
+          Saved = createSignal 0.
           Options = createSignal defaultOptions
           Selected = createSignal (saved |> Option.map _.selected |> Option.defaultValue null)
           Search = createSignal (saved |> Option.bind (fun x -> Option.ofObj x.search) |> Option.defaultValue "")
@@ -423,6 +436,8 @@ let create (_: Setup) (): App =
 
                 s.Error.Value <- null
                 s.Wire.Value <- Some message.graph
+                // A message without it is the server's answer
+                s.Saved.Value <- emitJsExpr message "($0.saved || 0)"
 
                 if not (isNull (box message.options)) then
                     s.Options.Value <- message.options)

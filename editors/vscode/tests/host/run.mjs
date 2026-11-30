@@ -93,6 +93,38 @@ await wait(600);
 check(serverCalls("ranvier.graph").length === 2, "a save that moved the stamp fetches the graph again");
 check(panel.posted.filter((m) => m.tag === "graph").at(-1)?.graph?.stamp === 4, "and the view gets it");
 
+// The view keeps its last graph in the workspace folder's .ionide/ranvier, and a new view draws it until the server answers
+await wait(2200);
+const savedBytes = fake.files.get("/src/.ionide/ranvier/view.json");
+const saved = savedBytes && JSON.parse(new TextDecoder().decode(savedBytes));
+check(saved?.graph?.stamp === 4 && saved.scope === "file" && saved.uri === "file:///src/App.fs" && saved.savedAt > 0, "the last graph is saved in .ionide/ranvier/view.json");
+check(new TextDecoder().decode(fake.files.get("/src/.ionide/ranvier/.gitignore") ?? new Uint8Array()) === "*\n", "beside a .gitignore");
+panel.dispose();
+// The Store forgets the graph once the stamp moves: the next view asks the server, which takes its time
+stamp = 5;
+vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/App.fs"));
+await wait(600);
+const answer = server.commands["ranvier.graph"];
+let release;
+server.commands["ranvier.graph"] = (request) => new Promise((resolve) => (release = () => resolve(answer(request))));
+// show ends once the server answers: started here, awaited after the answer is let go
+const showing = vscode.commands.executeCommand("ranvier.graph.show");
+await wait(20);
+const reopened = calls.panels.at(-1);
+reopened.webview.onDidReceiveMessage.fire({ tag: "ready" });
+await wait(20);
+const fromFile = reopened.posted.filter((m) => m.tag === "graph");
+check(fromFile.length === 1 && fromFile[0].saved === saved?.savedAt && fromFile[0].graph.stamp === 4, `a new view draws the saved graph first (${fromFile.length})`);
+release?.();
+await showing;
+await wait(20);
+const live = reopened.posted.filter((m) => m.tag === "graph").at(-1);
+check(live?.graph?.stamp === 5 && !live.saved, "then the server's answer, as live");
+server.commands["ranvier.graph"] = answer;
+// The views below are the reopened one
+panel.posted = reopened.posted;
+panel.webview = reopened.webview;
+
 // Scope switch from the view
 panel.webview.onDidReceiveMessage.fire({ tag: "scope", scope: "workspace" });
 await wait(10);
