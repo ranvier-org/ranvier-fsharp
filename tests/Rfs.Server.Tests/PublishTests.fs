@@ -76,7 +76,9 @@ let internal startSessionDeclaring (inlayRefresh: bool) (root: string) (projects
                 member _.OnCompleted() = () }
         |> ignore
 
-        let! _ = lsp.Initialize(Paths.toUri root, JsonNode.Parse "{}", inlayHintRefresh = inlayRefresh) |> within
+        // The Ranvier cache stays off unless a test turns it on: a fixture's folder is the root, and a cache in it would
+        // carry one test's analysis into the next
+        let! _ = lsp.Initialize(Paths.toUri root, JsonNode.Parse """{ "RanvierCache": false }""", inlayHintRefresh = inlayRefresh) |> within
 
         let load () : Task =
             let documents = JsonArray()

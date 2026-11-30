@@ -1,0 +1,81 @@
+name: VS Code extension
+
+# Builds, tests and packages editors/vscode: Fickl compiles the F# projects, esbuild bundles them, and the tests run the
+# core on .NET, the host against a stand-in vscode module and the view in jsdom. The server's wire format is shared, so
+# a change to it runs this too.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - editors/vscode/**
+      - src/Rfs.Server/GraphProtocol.fs
+      - .github/workflows/vscode.yml
+  pull_request:
+    paths:
+      - editors/vscode/**
+      - src/Rfs.Server/GraphProtocol.fs
+      - .github/workflows/vscode.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+jobs:
+  extension:
+    name: Build, test and package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - name: Checkout ranvier-fsharp
+        uses: actions/checkout@v7
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: editors/vscode/global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-vscode-${{ runner.os }}-${{ hashFiles('editors/vscode/Directory.Packages.props', 'editors/vscode/global.json') }}
+          restore-keys: nuget-vscode-${{ runner.os }}-
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Fickl is the latest
+        run: node scripts/check-fickl.mjs --warn
+
+      - name: Build (Fickl, then esbuild)
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Package
+        run: npm run package
+
+      - name: Upload the .vsix
+        uses: actions/upload-artifact@v7
+        with:
+          name: ranvier-fsharp-vsix
+          path: editors/vscode/dist/ranvier-fsharp.vsix
+          if-no-files-found: error

@@ -1,0 +1,91 @@
+/// The server, reached through the commands it advertises: Ionide's language client registers each one as a VS Code
+/// command that sends workspace/executeCommand and returns the answer. So the extension needs no connection of its own.
+/// <remarks>
+/// A command that is not registered means the language server is not ranvierautocomplete (0.1.9 or later), or has not
+/// started yet. A null answer means the Ranvier analysis is off. Each request can be logged with its time and size.
+/// </remarks>
+module Ranvier.VSCode.Client
+
+open Fable.Core
+open Fable.Core.JsInterop
+open Vscode
+
+module P = Rfs.GraphProtocol
+
+[<RequireQualifiedAccess>]
+type Availability =
+    /// Not asked yet
+    | Unknown
+    /// The language server does not answer the Ranvier commands
+    | Missing
+    /// It does, and the analysis is off
+    | Off
+    | On
+
+let mutable private output: OutputChannel option = None
+let mutable private tracing = false
+
+let attach (channel: OutputChannel) (trace: bool) =
+    output <- Some channel
+    tracing <- trace
+
+let setTrace (trace: bool) = tracing <- trace
+
+let log (message: string) =
+    match output with
+    | Some channel -> channel.appendLine message
+    | None -> ()
+
+let private now () : float = emitJsExpr () "Date.now()"
+
+let private sizeOf (answer: obj) : int =
+    if isNull answer then 0 else emitJsExpr answer "JSON.stringify($0).length"
+
+/// Whether the language server has registered the Ranvier graph commands
+let registered () : JS.Promise<bool> =
+    promise {
+        let! ids = Vs.commandIds ()
+        return ids |> Array.contains P.GraphCommand
+    }
+
+/// Runs a server command; Ok None for a null answer (the analysis is off), Error for a failure
+let private run<'T> (command: string) (args: obj[]) : JS.Promise<Result<'T option, string>> =
+    let started = now ()
+
+    Vs.executeCommand<obj> command args
+    |> Promise.map (fun answer ->
+        if tracing then
+            log $"{command}: {int (now () - started)} ms, {sizeOf answer} chars"
+
+        if isNull answer then Ok None else Ok(Some(unbox<'T> answer)))
+    |> Promise.catch (fun error ->
+        let message: string = emitJsExpr error "String(($0 && $0.message) || $0)"
+        log $"{command} failed: {message}"
+        Error message)
+
+let status () : JS.Promise<Result<P.Status option, string>> = run<P.Status> P.StatusCommand [||]
+
+let graph (scope: string) (uri: string) (maxNodes: int) : JS.Promise<Result<P.Graph option, string>> =
+    let request: P.GraphRequest =
+        {| scope = scope
+           uri = uri
+           maxNodes = maxNodes
+           noHazards = false |}
+
+    run<P.Graph> P.GraphCommand [| box request |]
+
+let details (kind: string) (at: P.Range) : JS.Promise<Result<P.Details option, string>> =
+    let request: P.DetailsRequest = {| kind = kind; at = at |}
+    run<P.Details> P.DetailsCommand [| box request |]
+
+/// ranvier.hold or ranvier.toggle, with the switches named, or every switch
+let press (command: string) (switches: obj) : JS.Promise<unit> =
+    let args = if isNull switches then [||] else [| switches |]
+    run<obj> command args |> Promise.map ignore
+
+/// What a status answer says of the analysis
+let availabilityOf (answer: Result<P.Status option, string>) : Availability =
+    match answer with
+    | Ok(Some _) -> Availability.On
+    | Ok None -> Availability.Off
+    | Error _ -> Availability.Missing

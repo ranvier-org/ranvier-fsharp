@@ -44,9 +44,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable shown: HintDisplay.HintShown = HintDisplay.shown display
     // Made by the first hold and set to the next hide time; disposed when the analysis goes off
     let mutable holdTimer: Timer = null
+    // Any thread: how many project graphs the analysis has built and projects have loaded, the stamp of the ranvier.graph
+    // answers
+    let mutable graphStamp = 0
 
     do
         workspace.OnLoaded(fun graph ->
+            // A load replaces the project's graph, which the analysis drops before building the new one
+            Interlocked.Increment &graphStamp |> ignore
             let analysis = Volatile.Read &reactive
 
             task {
@@ -288,6 +293,7 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     /// On the reactive worker, after a project's graph is rebuilt: its hazards and the open documents' lens titles and
     /// hint texts under the display now are computed here, and only the results go to the graph thread
     let onGraph (owner: ReactiveService ref) (graph: ProjectGraph) (built: Rfs.Reactive.ReactiveGraph) =
+        Interlocked.Increment &graphStamp |> ignore
         let hazards = RanvierDiagnostics.ofGraph built
         let ticket = Interlocked.Increment &toldBegun
         let computedWith = Volatile.Read &shown
@@ -403,7 +409,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
     let startReactive () =
         let owner = ref Unchecked.defaultof<ReactiveService>
-        let service = new ReactiveService(host, workspace, documents, onGraph owner)
+        let cacheDir () =
+            match rootPath with
+            | Some root when (Volatile.Read &config).RanvierCache -> Some(Path.Combine(root, ".ionide", "ranvier"))
+            | _ -> None
+
+        let service = new ReactiveService(host, workspace, documents, onGraph owner, cacheDir)
         owner.Value <- service
         Volatile.Write(&reactive, Some service)
 
@@ -411,6 +422,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             host.Post(fun () -> service.QueueAll())
         with :? ObjectDisposedException ->
             ()
+
+    /// The answer to ranvier.status, ranvier.graph or ranvier.details while the analysis runs. A method of its own, like
+    /// startReactive: GraphExport names Rfs.Reactive's types, and WorkspaceExecuteCommand runs with the analysis off too.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let graphAnswer (service: ReactiveService) (command: string) (arguments: JToken[] option) : JToken =
+        GraphExport.answer service workspace (Volatile.Read &graphStamp) command arguments
 
     /// Under configGate: starts the Ranvier analysis, or stops it
     let switchReactive (on: bool) =
@@ -1032,7 +1049,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                                   WorkDoneProgress = None }
                         ExecuteCommandProvider =
                             Some
-                                { Commands = [| "ranvier.hold"; "ranvier.toggle" |]
+                                { Commands =
+                                    [| "ranvier.hold"
+                                       "ranvier.toggle"
+                                       Rfs.GraphProtocol.StatusCommand
+                                       Rfs.GraphProtocol.GraphCommand
+                                       Rfs.GraphProtocol.DetailsCommand |]
                                   WorkDoneProgress = None }
                         InlineValueProvider = inlineValueCap
                         ColorProvider = Some(U3.C1 true)
@@ -1573,21 +1595,38 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         member _.WorkspaceDidCreateFiles(_) = ignoreNotification
         member _.WorkspaceDidDeleteFiles(_) = ignoreNotification
         member _.WorkspaceDidRenameFiles(_) = ignoreNotification
-        /// ranvier.hold and ranvier.toggle, answered at once with null: the redraw a press calls for runs on its own. With
-        /// the analysis off every command is answered so and changes nothing.
+        /// ranvier.hold and ranvier.toggle, answered at once with null: the redraw a press calls for runs on its own.
+        /// ranvier.status, ranvier.graph and ranvier.details, answered off the request thread from the analysis's last
+        /// graphs (GraphProtocol). With the analysis off every command is answered with null and changes nothing.
         member _.WorkspaceExecuteCommand(p: ExecuteCommandParams) =
             match Volatile.Read &reactive with
             | None -> async.Return(Ok None)
-            | Some _ ->
-                try
-                    match p.Command with
-                    | "ranvier.hold"
-                    | "ranvier.toggle" -> press p.Command p.Arguments
-                    | _ -> ()
-                with ex ->
-                    eprintfn "[ranvierautocomplete] workspace/executeCommand failed: %O" ex
+            | Some service ->
+                match p.Command with
+                | Rfs.GraphProtocol.StatusCommand
+                | Rfs.GraphProtocol.GraphCommand
+                | Rfs.GraphProtocol.DetailsCommand ->
+                    async {
+                        do! Async.SwitchToThreadPool()
 
-                async.Return(Ok None)
+                        try
+                            match graphAnswer service p.Command p.Arguments with
+                            | null -> return Ok None
+                            | answer -> return Ok(Some answer)
+                        with ex ->
+                            eprintfn "[ranvierautocomplete] %s failed: %O" p.Command ex
+                            return LspResult.internalError ex.Message
+                    }
+                | _ ->
+                    try
+                        match p.Command with
+                        | "ranvier.hold"
+                        | "ranvier.toggle" -> press p.Command p.Arguments
+                        | _ -> ()
+                    with ex ->
+                        eprintfn "[ranvierautocomplete] workspace/executeCommand failed: %O" ex
+
+                    async.Return(Ok None)
 
         member _.WorkspaceSymbol(p: WorkspaceSymbolParams) =
             async {

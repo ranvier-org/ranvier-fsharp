@@ -1,0 +1,36 @@
+<Project Sdk="Fickl.Sdk">
+  <!--
+    The extension host, compiled to JavaScript by Fickl (Fickl.Sdk, version in global.json) on dotnet build, into
+    fickl-out/; scripts/bundle.mjs bundles fickl-out/Extension.js into dist/extension.js. No .NET assembly is built.
+  -->
+  <PropertyGroup>
+    <FicklSkipDotNetCompile>true</FicklSkipDotNetCompile>
+    <FicklOutDir>fickl-out</FicklOutDir>
+    <!-- FS3370: the generated bindings index with .[ ] in places -->
+    <NoWarn>$(NoWarn);FS3370</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\bindings\Vscode.fs" Link="bindings\Vscode.fs" />
+    <Compile Include="Vs.fs" />
+    <Compile Include="Settings.fs" />
+    <Compile Include="Client.fs" />
+    <Compile Include="Store.fs" />
+    <Compile Include="Saved.fs" />
+    <Compile Include="GraphPanel.fs" />
+    <Compile Include="Tree.fs" />
+    <Compile Include="StatusBar.fs" />
+    <Compile Include="Hints.fs" />
+    <Compile Include="Providers.fs" />
+    <Compile Include="Pickers.fs" />
+    <Compile Include="Exporter.fs" />
+    <Compile Include="Extension.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Xantham.Fable.Core" />
+    <PackageReference Include="Xantham.Fable.Core.TS" />
+    <PackageReference Include="Fable.Promise" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Ranvier.VSCode.Core\Ranvier.VSCode.Core.fsproj" />
+  </ItemGroup>
+</Project>

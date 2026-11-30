@@ -1,0 +1,397 @@
+{
+  "name": "ranvier-fsharp",
+  "displayName": "Ranvier for F#",
+  "description": "The Ranvier reactive graph of your F# code, drawn and searchable: an interactive graph view, a tree, hazard navigation and hint controls, over Ionide and ranvierautocomplete.",
+  "version": "0.1.0",
+  "publisher": "ranvier-org",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ranvier-org/ranvier-fsharp",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/ranvier-org/ranvier-fsharp/issues"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Visualization",
+    "Linters"
+  ],
+  "keywords": [
+    "fsharp",
+    "ranvier",
+    "reactive",
+    "signals",
+    "ionide"
+  ],
+  "extensionDependencies": [
+    "Ionide.Ionide-fsharp"
+  ],
+  "activationEvents": [
+    "onLanguage:fsharp"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ranvier.graph.show",
+        "title": "Show Reactive Graph",
+        "category": "Ranvier",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "ranvier.graph.showFile",
+        "title": "Show Reactive Graph of This File",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.graph.showProject",
+        "title": "Show Reactive Graph of This Project",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.graph.showWorkspace",
+        "title": "Show Reactive Graph of the Workspace",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.graph.focus",
+        "title": "Show the Reactive Node at the Cursor in the Graph",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.graph.refresh",
+        "title": "Refresh the Reactive Graph",
+        "category": "Ranvier",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ranvier.graph.export",
+        "title": "Export the Reactive Graph…",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.hazards.show",
+        "title": "Go to a Ranvier Hazard…",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.node.details",
+        "title": "Show Ranvier Details at the Cursor",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.analysis.toggle",
+        "title": "Turn the Ranvier Analysis On or Off",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.hints.configure",
+        "title": "Choose What the Ranvier Hints Show…",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.hints.hold",
+        "title": "Hold the Ranvier Hints",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.hints.toggle",
+        "title": "Toggle the Ranvier Hints",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.showLog",
+        "title": "Show the Ranvier Log",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.reveal",
+        "title": "Go to Source",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.tree.showInGraph",
+        "title": "Show in Reactive Graph",
+        "category": "Ranvier",
+        "icon": "$(type-hierarchy)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "ranvier.reveal",
+          "when": "false"
+        },
+        {
+          "command": "ranvier.tree.showInGraph",
+          "when": "false"
+        },
+        {
+          "command": "ranvier.graph.focus",
+          "when": "editorLangId == fsharp"
+        },
+        {
+          "command": "ranvier.node.details",
+          "when": "editorLangId == fsharp"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "ranvier.graph.show",
+          "when": "resourceLangId == fsharp && ranvier.analysisOn && config.ranvier.editorTitleButton",
+          "group": "navigation@90"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ranvier.graph.focus",
+          "when": "editorLangId == fsharp && ranvier.analysisOn",
+          "group": "navigation@90"
+        },
+        {
+          "command": "ranvier.node.details",
+          "when": "editorLangId == fsharp && ranvier.analysisOn",
+          "group": "navigation@91"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "ranvier.graph.refresh",
+          "when": "view == ranvier.graphTree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ranvier.graph.show",
+          "when": "view == ranvier.graphTree",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ranvier.tree.showInGraph",
+          "when": "view == ranvier.graphTree && viewItem =~ /^ranvier\\.vertex/",
+          "group": "inline"
+        }
+      ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "ranvier.graphTree",
+          "name": "Reactive Graph",
+          "when": "config.ranvier.treeView.enabled && ranvier.available",
+          "icon": "$(type-hierarchy)",
+          "contextualTitle": "Ranvier"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "ranvier.graphTree",
+        "contents": "The Ranvier analysis is off, so there is no graph.\n[Turn it on](command:ranvier.analysis.toggle)",
+        "when": "!ranvier.analysisOn"
+      },
+      {
+        "view": "ranvier.graphTree",
+        "contents": "Open an F# file of a project that references Ranvier to see its reactive nodes.",
+        "when": "ranvier.analysisOn"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "ranvier.hints.hold",
+        "key": "ctrl+alt+h",
+        "mac": "cmd+alt+h",
+        "args": "everything",
+        "when": "config.ranvier.keybindings.enabled && editorTextFocus && editorLangId == fsharp"
+      },
+      {
+        "command": "ranvier.hints.toggle",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j",
+        "args": "everything",
+        "when": "config.ranvier.keybindings.enabled && editorTextFocus && editorLangId == fsharp"
+      },
+      {
+        "command": "ranvier.graph.focus",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g",
+        "when": "config.ranvier.keybindings.enabled && editorTextFocus && editorLangId == fsharp"
+      }
+    ],
+    "configuration": {
+      "title": "Ranvier",
+      "properties": {
+        "ranvier.graph.defaultScope": {
+          "type": "string",
+          "enum": [
+            "file",
+            "project",
+            "workspace"
+          ],
+          "enumDescriptions": [
+            "The active file's nodes, and the nodes one step from them.",
+            "Every node of the active file's projects.",
+            "Every node of every analysed project."
+          ],
+          "default": "file",
+          "markdownDescription": "What **Show Reactive Graph** draws. A wider scope asks the server for more and takes longer to lay out."
+        },
+        "ranvier.graph.maxNodes": {
+          "type": "number",
+          "default": 400,
+          "minimum": 10,
+          "maximum": 2000,
+          "markdownDescription": "The most nodes one graph request returns. Past it the server keeps the scope's own nodes and the best-connected others, and the view says so."
+        },
+        "ranvier.graph.renderLimit": {
+          "type": "number",
+          "default": 600,
+          "minimum": 20,
+          "maximum": 5000,
+          "markdownDescription": "Past this many vertices (nodes, writes and fields), the view opens on the neighbourhood of a hazard or the first node, with a button to draw everything."
+        },
+        "ranvier.graph.flow": {
+          "type": "string",
+          "enum": [
+            "LR",
+            "TB"
+          ],
+          "enumDescriptions": [
+            "Left to right: what wakes on the left.",
+            "Top to bottom: what wakes on top."
+          ],
+          "default": "LR",
+          "description": "The direction the graph flows in."
+        },
+        "ranvier.graph.layoutIterations": {
+          "type": "number",
+          "default": 4,
+          "minimum": 0,
+          "maximum": 24,
+          "description": "How many ordering sweeps the layout makes. More cross fewer edges and take longer on a big graph."
+        },
+        "ranvier.graph.showWrites": {
+          "type": "boolean",
+          "default": true,
+          "description": "Draw each write site as a vertex, with an edge to what it writes and from the computation that runs it."
+        },
+        "ranvier.graph.showFields": {
+          "type": "boolean",
+          "default": false,
+          "description": "Draw each record or class field that holds reactive nodes as a vertex, with an edge to each node it holds."
+        },
+        "ranvier.graph.animate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Animate panning and zooming to a vertex."
+        },
+        "ranvier.graph.autoRefresh": {
+          "type": "string",
+          "enum": [
+            "off",
+            "onSave",
+            "onType"
+          ],
+          "enumDescriptions": [
+            "Only the Refresh button refreshes.",
+            "Refresh after an F# file is saved.",
+            "Refresh after typing stops in an F# file (ranvier.graph.refreshDelay)."
+          ],
+          "default": "onSave",
+          "markdownDescription": "When an open graph and the tree ask the server again. Each refresh first asks `ranvier.status`, which builds nothing, and fetches the graph only when the server's stamp changed."
+        },
+        "ranvier.graph.refreshDelay": {
+          "type": "number",
+          "default": 750,
+          "minimum": 100,
+          "maximum": 10000,
+          "description": "With autoRefresh onType: how long typing must stop, in milliseconds, before a refresh."
+        },
+        "ranvier.graph.followCursor": {
+          "type": "boolean",
+          "default": false,
+          "description": "Select, in an open graph, the vertex at the cursor as it moves. It runs on every cursor move, so it is off by default."
+        },
+        "ranvier.graph.retainContext": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep a hidden graph view alive, so it shows again at once. It keeps the view's memory while hidden."
+        },
+        "ranvier.graph.cache": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep the graph view's last graph in .ionide/ranvier/view.json, and draw it in a new view until the server answers, as after a restart."
+        },
+        "ranvier.treeView.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Reactive Graph tree in the Explorer. It fetches the active file's graph only while it is visible."
+        },
+        "ranvier.statusBar.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the analysis state, the node count and the hazard count in the status bar while an F# file is active."
+        },
+        "ranvier.codeLens.showInGraph": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add a \"Show in graph\" code lens above each reactive node's create call. It reads the file's graph for each lens request."
+        },
+        "ranvier.hover.details": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Add the full Ranvier details of the node or write under the mouse to F# hovers. It asks the server (`ranvier.details`) on each hover over one."
+        },
+        "ranvier.codeActions.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer \"Show in reactive graph\" and \"Show details\" on Ranvier diagnostics (RVR001, RVR002, RVR003)."
+        },
+        "ranvier.editorTitleButton": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the reactive graph button in the editor title bar of F# files."
+        },
+        "ranvier.keybindings.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Turn on the extension's keybindings: `Ctrl+Alt+H` holds and `Ctrl+Alt+J` toggles every Ranvier hint, and `Ctrl+Alt+G` shows the node at the cursor in the graph."
+        },
+        "ranvier.trace": {
+          "type": "string",
+          "enum": [
+            "off",
+            "requests"
+          ],
+          "default": "off",
+          "description": "Log each request to the server, with its time and size, to the Ranvier output channel."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "bindings": "node scripts/bindings.mjs",
+    "compile": "dotnet build src/Ranvier.VSCode/Ranvier.VSCode.fsproj -c Release && dotnet build src/Ranvier.VSCode.Webview/Ranvier.VSCode.Webview.fsproj -c Release",
+    "bundle": "node scripts/bundle.mjs",
+    "build": "npm run compile && npm run bundle",
+    "test:core": "dotnet run --project tests/Ranvier.VSCode.Core.Tests/Ranvier.VSCode.Core.Tests.fsproj -c Release",
+    "test:host": "node tests/host/run.mjs",
+    "test:webview": "node tests/webview/run.mjs",
+    "test": "npm run test:core && npm run test:host && npm run test:webview",
+    "check:fickl": "node scripts/check-fickl.mjs",
+    "package": "vsce package --no-dependencies -o dist/ranvier-fsharp.vsix"
+  },
+  "devDependencies": {
+    "@types/vscode": "1.100.0",
+    "@types/vscode-webview": "1.57.5",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1"
+  }
+}

@@ -1,0 +1,25 @@
+<Project Sdk="Fickl.Sdk">
+  <!--
+    The graph view, a Ranvier.View.Dom component compiled to JavaScript by Fickl into fickl-out/; scripts/bundle.mjs
+    bundles fickl-out/Main.js into dist/webview.js. No .NET assembly is built.
+  -->
+  <PropertyGroup>
+    <FicklSkipDotNetCompile>true</FicklSkipDotNetCompile>
+    <FicklOutDir>fickl-out</FicklOutDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\bindings\VscodeWebview.fs" Link="bindings\VscodeWebview.fs" />
+    <Compile Include="Host.fs" />
+    <Compile Include="App.fs" />
+    <Compile Include="Main.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Ranvier.View.Dom" />
+    <PackageReference Include="Fable.Ranvier.Dom" />
+    <PackageReference Include="Xantham.Fable.Core" />
+    <PackageReference Include="Xantham.Fable.Core.TS" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Ranvier.VSCode.Core\Ranvier.VSCode.Core.fsproj" />
+  </ItemGroup>
+</Project>

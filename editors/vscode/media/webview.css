@@ -1,0 +1,139 @@
+/* The reactive graph view. Colours come from the VS Code theme, kinds from the hues Export.colour gives exports. */
+:root {
+  --signal: #4b8bbe;
+  --editable: #3f9e8f;
+  --memo: #8a6fd1;
+  --effect: #d98c3f;
+  --async: #c0607a;
+  --boundary: #7a8a99;
+  --binding: #5aa05a;
+  --write: #c9a227;
+  --field: #8d7b68;
+  --hazard: var(--vscode-editorError-foreground, #e5484d);
+  --line: var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35));
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+.app { display: flex; flex-direction: column; height: 100%; outline: none; }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+button {
+  font: inherit;
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)); }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+.segments { display: inline-flex; }
+.seg { border-radius: 0; margin-right: -1px; }
+.seg:first-child { border-radius: 3px 0 0 3px; }
+.seg:last-child { border-radius: 0 3px 3px 0; }
+.seg.active { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+
+.search {
+  flex: 0 1 220px;
+  min-width: 120px;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 3px;
+  padding: 2px 6px;
+}
+
+.kinds { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 10px; }
+.chip.off { opacity: 0.45; text-decoration: line-through; }
+.swatch { width: 9px; height: 9px; border-radius: 50%; background: var(--kind); }
+
+.actions { display: inline-flex; gap: 4px; margin-left: auto; }
+
+.progress { height: 2px; }
+.progress.busy { background: linear-gradient(90deg, transparent, var(--vscode-progressBar-background, #0e70c0), transparent); background-size: 50% 100%; animation: slide 1s linear infinite; }
+@keyframes slide { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+
+.error { padding: 8px 10px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, transparent); border-bottom: 1px solid var(--line); }
+
+.notes:empty { display: none; }
+.note { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: var(--vscode-editorInfo-background, transparent); color: var(--vscode-descriptionForeground); border-bottom: 1px solid var(--line); }
+
+.main { display: flex; flex: 1; min-height: 0; }
+.canvas { position: relative; flex: 1; min-width: 0; overflow: hidden; cursor: grab; touch-action: none; }
+.canvas:active { cursor: grabbing; }
+.graph { display: block; user-select: none; }
+
+.edge { fill: none; stroke: var(--vscode-editorLineNumber-foreground, #888); stroke-width: 1.3; opacity: 0.75; }
+.edge-may-read { stroke-dasharray: 5 4; }
+.edge-writes { stroke: var(--write); stroke-width: 2; }
+.edge-runs { stroke-dasharray: 2 3; }
+.edge-holds { stroke-dasharray: 2 3; opacity: 0.5; }
+.edge.back { stroke: var(--hazard); opacity: 0.6; }
+.edge.near { opacity: 1; stroke-width: 2.4; }
+.edge.far { opacity: 0.15; }
+.arrow { fill: var(--vscode-editorLineNumber-foreground, #888); }
+
+.node { cursor: pointer; }
+.node rect { fill: color-mix(in srgb, var(--kind) 22%, var(--vscode-editor-background)); stroke: var(--kind); stroke-width: 1.5; }
+.node text { fill: var(--vscode-editor-foreground); font-size: 12px; pointer-events: none; }
+.node.selected rect { stroke-width: 3; fill: color-mix(in srgb, var(--kind) 45%, var(--vscode-editor-background)); }
+.node.far { opacity: 0.35; }
+.node.hazard rect { stroke: var(--hazard); stroke-width: 2.5; }
+.node.unknown rect { stroke-dasharray: 4 2; }
+
+.kind-signal { --kind: var(--signal); }
+.kind-editable { --kind: var(--editable); }
+.kind-memo { --kind: var(--memo); }
+.kind-effect { --kind: var(--effect); }
+.kind-async { --kind: var(--async); }
+.kind-boundary { --kind: var(--boundary); }
+.kind-binding { --kind: var(--binding); }
+.kind-write { --kind: var(--write); }
+.kind-field { --kind: var(--field); }
+
+.side {
+  width: 300px;
+  flex: 0 0 300px;
+  overflow: auto;
+  padding: 8px 12px;
+  border-left: 1px solid var(--line);
+  background: var(--vscode-sideBar-background, transparent);
+}
+.side h2 { font-size: 1.1em; margin: 4px 0 6px; word-break: break-word; }
+.side h3 { font-size: 0.95em; margin: 12px 0 4px; color: var(--vscode-descriptionForeground); }
+.line { margin: 4px 0; line-height: 1.4; word-break: break-word; }
+.muted { color: var(--vscode-descriptionForeground); }
+.flags { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+.links { list-style: none; margin: 0; padding: 0; }
+.links li { display: flex; gap: 6px; align-items: baseline; margin: 2px 0; }
+.edge-name { color: var(--vscode-descriptionForeground); min-width: 72px; font-size: 0.9em; }
+.link { border: none; background: none; padding: 0; color: var(--vscode-textLink-foreground); text-align: left; }
+.link:hover { text-decoration: underline; background: none; }
+.link.hidden { display: none; }
+.link.hazard { color: var(--hazard); }
+.focus { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.depth { color: var(--vscode-descriptionForeground); }
