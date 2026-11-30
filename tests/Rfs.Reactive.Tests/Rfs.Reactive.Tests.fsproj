@@ -18,6 +18,7 @@
     <Compile Include="SoundnessTests.fs" />
     <Compile Include="MemoTableTests.fs" />
     <Compile Include="PortTests.fs" />
+    <Compile Include="CodecTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
