@@ -23,6 +23,9 @@
     <DebugType>embedded</DebugType>
     <IncludeSymbols>false</IncludeSymbols>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- The page packed as a package's README.md: a packable project names its docs page under RanvierDocsDir. -->
+    <RanvierDocsDir>$(MSBuildThisFileDirectory)docs/</RanvierDocsDir>
+    <PackageReadmeSource>$(MSBuildThisFileDirectory)README.md</PackageReadmeSource>
     <PackageReleaseNotes>Stable release of Ranvier.FSharp libraries, Ranvier.AutoComplete LSP server, and Ranvier.FSharp.Agent (rfs) CLI/MCP tool.</PackageReleaseNotes>
     <IsPackable>false</IsPackable>
   </PropertyGroup>

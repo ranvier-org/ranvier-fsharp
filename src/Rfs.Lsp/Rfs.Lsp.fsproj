@@ -4,6 +4,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>Ranvier.FSharp.Lsp</PackageId>
     <Description>Lightweight stdio JSON-RPC framing, UTF-16 incremental document buffer, LSP client, and diagnostic primitives for F# language tooling.</Description>
+    <PackageReadmeSource>$(RanvierDocsDir)libraries.md</PackageReadmeSource>
     <PackageTags>fsharp;lsp;jsonrpc;language-server;ranvier</PackageTags>
   </PropertyGroup>
   <ItemGroup>

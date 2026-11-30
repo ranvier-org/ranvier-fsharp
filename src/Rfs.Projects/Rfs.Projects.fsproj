@@ -4,6 +4,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>Ranvier.FSharp.Projects</PackageId>
     <Description>MSBuild project evaluation, .sln/.slnx workspace discovery, Compile/None/Content glob expansion, and FCS diagnostic projection for Ranvier.FSharp, bundling the declaration-incremental fickle-fsharp FSharp.Compiler.Service.</Description>
+    <PackageReadmeSource>$(RanvierDocsDir)libraries.md</PackageReadmeSource>
     <PackageTags>fsharp;msbuild;compiler-services;fcs;ionide;ranvier</PackageTags>
   </PropertyGroup>
   <ItemGroup>

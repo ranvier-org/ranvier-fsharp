@@ -24,12 +24,13 @@ Traditional F# language servers re-typecheck entire files (and downstream files)
 
 | Package | Command / Namespace | Description |
 | --- | --- | --- |
-| `Ranvier.FSharp.Agent` | `rfs` (`.NET` Tool) | Semantic F# CLI + stdio MCP server backed by a shared incremental workspace daemon and stale-process reaper |
-| `Ranvier.AutoComplete` | `ranvierautocomplete` (`.NET` Tool) | Drop-in `stdio` F# LSP server executable for Ionide and generic LSP editors |
-| `Ranvier.FSharp.Lsp` | `Rfs.Lsp` | JSON-RPC framing, UTF-16 incremental document buffer, and `LspClient` |
-| `Ranvier.FSharp.Projects` | `Rfs.Projects` | MSBuild `ProjectSpec` evaluation (`MSBuildLocator`), `.sln`/`.slnx` discovery, `Glob`, and bundled `fickle-fsharp` `FSharp.Compiler.Service` |
-| `Ranvier.FSharp.Checker` | `Rfs.Checker` | Demand-driven declaration-incremental F# type-checking graph (`GraphHost`, `ProjectGraph`) + `.Traced` variant |
-| `Ranvier.FSharp.Server` | `Rfs.Server` | Embeddable in-process F# LSP server (`Server.run`, `Server.runWith`, `RanvierServer`) + `.Traced` variant |
+| [`Ranvier.FSharp.Agent`](rfs.md) | `rfs` (`.NET` Tool) | Semantic F# CLI + stdio MCP server backed by a shared incremental workspace daemon and stale-process reaper |
+| [`Ranvier.AutoComplete`](ranvierautocomplete.md) | `ranvierautocomplete` (`.NET` Tool) | Drop-in `stdio` F# LSP server executable for Ionide and generic LSP editors |
+| [Ranvier for F#](https://github.com/ranvier-org/ranvier-fsharp/blob/main/editors/vscode/README.md) | `ranvier.ranvier-fsharp` (VS Code extension) | The reactive graph of Ranvier code in VS Code, over Ionide and `ranvierautocomplete` |
+| [`Ranvier.FSharp.Lsp`](libraries.md) | `Rfs.Lsp` | JSON-RPC framing, UTF-16 incremental document buffer, and `LspClient` |
+| [`Ranvier.FSharp.Projects`](libraries.md) | `Rfs.Projects` | MSBuild `ProjectSpec` evaluation (`MSBuildLocator`), `.sln`/`.slnx` discovery, `Glob`, and bundled `fickle-fsharp` `FSharp.Compiler.Service` |
+| [`Ranvier.FSharp.Checker`](libraries.md) | `Rfs.Checker` | Demand-driven declaration-incremental F# type-checking graph (`GraphHost`, `ProjectGraph`) + `.Traced` variant |
+| [`Ranvier.FSharp.Server`](libraries.md) | `Rfs.Server` | Embeddable in-process F# LSP server (`Server.run`, `Server.runWith`, `RanvierServer`) + `.Traced` variant |
 
 ## Quick start: `rfs` (`Ranvier.FSharp.Agent`)
 
@@ -78,6 +79,10 @@ ranvierautocomplete --version
 
 ## Guides in this section
 
+- **[`ranvierautocomplete`](ranvierautocomplete.md)**: Installation, setup in VS Code (Ionide), Neovim, Helix, Emacs, Zed and generic LSP clients, and the full `FSharp.*` configuration reference.
+- **[Ranvier analysis](ranvier-analysis.md)**: The opt-in write hints, wake lenses and `RVR` hazard warnings for code that uses Ranvier, which hints show, the `.ionide/ranvier` cache, and the `ranvier.status` / `ranvier.graph` / `ranvier.details` commands.
+- **[`Ranvier.FSharp.*` libraries](libraries.md)**: The NuGet packages, embedding the checker or the server, and the `.Traced` builds with `rfs/why`.
+- **[Building, packing and releasing](building.md)**: Building against the `fickle-fsharp` fork, test suites, packing and verifying packages, and the release tags.
 - **[`Ranvier.FSharp.Agent` (`rfs`) operator guide](rfs.md)**: Full installation, dual CLI/MCP daemon architecture, command and MCP tool tables, workspace resolution, environment variables, and troubleshooting.
 - **[`rfs` agent operational reference](rfs-agent.md)**: Concise loop discipline, 1-based `--symbol` addressing, tool/CLI mapping, and mandatory guardrails for AI coding agents.
 - **[Colour swatches](colors.md)**: Which colour literals `ranvierautocomplete` reports, in RGB and seven other colour spaces, with hover previews, picker write-back and every `FSharp.colors.*` setting.
