@@ -8,6 +8,17 @@ open Rfs.Agent
 [<Tests>]
 let tests =
     testList "PositionResolver & Cli" [
+        test "fix apply accepts a string or an integer and rejects other kinds" {
+            let read json = JsonUtil.applySelector (JsonNode.Parse(json: string) :?> JsonObject)
+            Expect.equal (read """{"apply":1}""") (Ok(Some "1")) "a JSON number is the index"
+            Expect.equal (read """{"apply":"2"}""") (Ok(Some "2")) "a numeric string is the index"
+            Expect.equal (read """{"apply":"Remove unused open"}""") (Ok(Some "Remove unused open")) "a title"
+            Expect.equal (read "{}") (Ok None) "absent lists"
+            Expect.equal (read """{"apply":null}""") (Ok None) "null lists"
+            Expect.isTrue (Result.isError (read """{"apply":true}""")) "a bool is an error"
+            Expect.isTrue (Result.isError (read """{"apply":1.5}""")) "a fraction is an error"
+        }
+
         test "splitFileLineCol handles Windows drive letters and optional col" {
             let f1, l1, c1 = Cli.splitFileLineCol @"C:\repo\src\Foo.fs:42:7"
             Expect.equal f1 @"C:\repo\src\Foo.fs" "file with line and col"

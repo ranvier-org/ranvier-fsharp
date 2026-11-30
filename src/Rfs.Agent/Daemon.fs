@@ -199,8 +199,10 @@ module internal DaemonDispatch =
                     | Some file, Some line ->
                         let colOpt = JsonUtil.intOpt req "column"
                         let symOpt = JsonUtil.str req "symbol"
-                        let applyOpt = JsonUtil.str req "apply"
-                        let! res = engine.FixAsync(file, line, colOpt, symOpt, applyOpt, ct)
+                        let! res =
+                            match JsonUtil.applySelector req with
+                            | Ok applyOpt -> engine.FixAsync(file, line, colOpt, symOpt, applyOpt, ct)
+                            | Error e -> Task.FromResult(Error e)
 
                         match res with
                         | Ok txt ->

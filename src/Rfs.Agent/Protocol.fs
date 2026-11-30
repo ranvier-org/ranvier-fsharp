@@ -151,6 +151,24 @@ module JsonUtil =
         else
             None
 
+    /// The `apply` field of a fix request: a string (a title or a number as text) or a JSON integer, read as text.
+    /// Absent or null is `Ok None`; any other kind is an error rather than a silent listing.
+    let applySelector (o: JsonObject) : Result<string option, string> =
+        let mutable node: JsonNode = null
+
+        if o.TryGetPropertyValue("apply", &node) && not (isNull node) then
+            match node with
+            | :? JsonValue as v ->
+                match v.TryGetValue<string>() with
+                | true, s -> Ok(if String.IsNullOrWhiteSpace s then None else Some s)
+                | _ ->
+                    match v.TryGetValue<int>() with
+                    | true, n -> Ok(Some(string n))
+                    | _ -> Error "fix 'apply' must be a string (title or number) or an integer."
+            | _ -> Error "fix 'apply' must be a string (title or number) or an integer."
+        else
+            Ok None
+
     let intOpt (o: JsonObject) (name: string) : int option =
         let mutable node: JsonNode = null
 
