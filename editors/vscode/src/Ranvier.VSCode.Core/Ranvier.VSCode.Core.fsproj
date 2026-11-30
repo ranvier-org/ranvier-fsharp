@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pure F#: built for .NET by the tests, and compiled to JavaScript by Fickl as part of the extension and the webview -->
+  <ItemGroup>
+    <!-- The server's wire format: one file, compiled on both sides -->
+    <Compile Include="..\..\..\..\src\Rfs.Server\GraphProtocol.fs" Link="GraphProtocol.fs" />
+    <Compile Include="Graph.fs" />
+    <Compile Include="Layout.fs" />
+    <Compile Include="Export.fs" />
+    <Compile Include="Messages.fs" />
+  </ItemGroup>
+</Project>

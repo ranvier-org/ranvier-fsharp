@@ -1,0 +1,63 @@
+{
+  "protocol": 1,
+  "stamp": 3,
+  "scope": "file",
+  "complete": true,
+  "truncated": false,
+  "totalNodes": 3,
+  "projects": [
+    { "name": "App", "path": "/src/App.fsproj", "built": true, "complete": true, "nodes": 3, "writes": 1 }
+  ],
+  "nodes": [
+    {
+      "id": "n:/src/App.fs:6:4:6:14", "kind": "signal", "label": "count", "name": "count",
+      "at": { "file": "/src/App.fs", "line": 6, "column": 4, "endLine": 6, "endColumn": 14 },
+      "project": "App", "many": false, "escapes": false, "unknownReaders": false, "readsUnknown": false,
+      "customComparer": false, "createdAtInit": false
+    },
+    {
+      "id": "n:/src/App.fs:7:4:7:14", "kind": "memo", "label": "doubled", "name": "doubled",
+      "at": { "file": "/src/App.fs", "line": 7, "column": 4, "endLine": 7, "endColumn": 14 },
+      "project": "App", "many": false, "escapes": false, "unknownReaders": false, "readsUnknown": false,
+      "customComparer": false, "createdAtInit": false
+    },
+    {
+      "id": "n:/src/App.fs:9:4:9:14", "kind": "effect", "label": "log", "name": "log",
+      "at": { "file": "/src/App.fs", "line": 9, "column": 4, "endLine": 9, "endColumn": 14 },
+      "project": "App", "many": false, "escapes": true, "unknownReaders": false, "readsUnknown": false,
+      "customComparer": false, "createdAtInit": false
+    }
+  ],
+  "reads": [
+    { "source": "n:/src/App.fs:6:4:6:14", "reader": "n:/src/App.fs:7:4:7:14", "must": true },
+    { "source": "n:/src/App.fs:7:4:7:14", "reader": "n:/src/App.fs:9:4:9:14", "must": false }
+  ],
+  "writes": [
+    {
+      "id": "w:/src/App.fs:10:4:10:14",
+      "at": { "file": "/src/App.fs", "line": 10, "column": 4, "endLine": 10, "endColumn": 14 },
+      "project": "App", "targets": ["n:/src/App.fs:6:4:6:14"], "targetUnknown": false, "writer": null,
+      "must": true, "contexts": ["top level"], "mayRepeat": false, "mayRunUnseen": false, "posted": false,
+      "readBefore": [], "definition": "bump", "value": "always differs", "valueReads": [], "valueOpaque": false
+    }
+  ],
+  "fields": [
+    {
+      "id": "f:/src/App.fs:3:4:3:14", "holder": "Model", "field": "Count",
+      "at": { "file": "/src/App.fs", "line": 3, "column": 4, "endLine": 3, "endColumn": 14 },
+      "project": "App", "nodes": ["n:/src/App.fs:6:4:6:14"], "unknown": false
+    }
+  ],
+  "hazards": [
+    {
+      "code": "RVR002", "message": "two writes to count each run log", "verdict": "violated", "why": null,
+      "at": { "file": "/src/App.fs", "line": 10, "column": 4, "endLine": 10, "endColumn": 14 },
+      "write": "w:/src/App.fs:10:4:10:14", "related": [], "project": "App"
+    },
+    {
+      "code": "RVR001", "message": "feedback", "verdict": "proven", "why": null,
+      "at": { "file": "/src/App.fs", "line": 10, "column": 4, "endLine": 10, "endColumn": 14 },
+      "write": "w:/src/App.fs:10:4:10:14", "related": [], "project": "App"
+    }
+  ]
+}

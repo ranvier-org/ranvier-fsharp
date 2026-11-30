@@ -1,0 +1,18 @@
+<Project>
+  <!--
+    The extension builds on its own: this file stops MSBuild's search, so none of the repository root's library,
+    packing, tracing or FickleFcsDir settings reach these projects. The F# projects here compile to JavaScript with
+    Fickl (Fickl.Sdk, pinned in global.json), except Ranvier.VSCode.Core and its tests, which also build for .NET.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <WarningsAsErrors>$(WarningsAsErrors);FS0025</WarningsAsErrors>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FSharp.Core" />
+  </ItemGroup>
+</Project>
