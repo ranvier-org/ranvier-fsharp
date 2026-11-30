@@ -65,24 +65,122 @@ module internal Cli =
               "  rfs [--workspace <dir>] <command> [args]"
               ""
               "Semantic commands (daemon-backed, auto-reaps stale processes):"
-              "  check [<file-or-project>] [--errors-only] [--all] [--no-downstream] [--project <name>] [--fail-on-error]"
+              "  check [<file-or-project>] [--errors-only] [--all] [--no-downstream] [--no-ranvier] [--project <name>] [--fail-on-error]"
               "  symbol <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>]"
               "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing] [--max <n>]"
               "  search [<query>] [--file <file>] [--max <n>]"
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
               "  status [--json] [--reload]"
+              "  ranvier status | graph [<file>] | at <file>:<line>[:<col>] | find <name> [<file>] | hazards [<file>]   (run `rfs ranvier` for usage)"
               ""
               "Process monitor (also `rfs monitor`, `rfs top`):"
               "  tui [--interval-ms <250-10000>] [--no-auto-clean]   live view of every rfs and ranvierautocomplete process"
               "  tui --once [--json] [--clean]                       print one snapshot; --clean removes what auto-clean would"
               ""
               "Daemon & MCP commands:"
-              "  mcp [--workspace <dir>] [--no-always-load]"
+              "  mcp [--workspace <dir>] [--no-always-load] [--no-ranvier]"
               "  daemon status"
               "  daemon reap [--force] [--include-lsp]"
               "  daemon kill [--all]"
               "  daemon run [--workspace <dir>] [--idle-timeout <seconds>]" ]
         )
+
+    let ranvierUsage =
+        String.Join(
+            Environment.NewLine,
+            [ "Usage:"
+              "  rfs ranvier status"
+              "  rfs ranvier graph [<file>] [--project <p>] [--max <n>]"
+              "  rfs ranvier at <file>:<line>[:<col>]"
+              "  rfs ranvier find <name> [<file>] [--project <p>]"
+              "  rfs ranvier hazards [<file>] [--project <p>] [--code <RVR00n>] [--all]"
+              ""
+              RanvierFormat.legend ]
+        )
+
+    /// Builds the daemon `ranvier` request from the words after `ranvier`; an Error names the usage.
+    let ranvierRequest (words: string list) : Result<JsonObject, string> =
+        let fail (why: string) =
+            Error $"rfs ranvier: %s{why}{Environment.NewLine}%s{ranvierUsage}"
+
+        match words with
+        | [] -> fail "missing action (status, graph, at, find or hazards)."
+        | action :: rest ->
+            let mutable project: string option = None
+            let mutable maxN: int option = None
+            let mutable code: string option = None
+            let mutable all = false
+            let mutable bad: string option = None
+            let positional = ResizeArray<string>()
+            let mutable cur = rest
+
+            while not cur.IsEmpty do
+                match cur with
+                | ("--project" | "-p") :: v :: tail ->
+                    project <- Some v
+                    cur <- tail
+                | "--max" :: v :: tail ->
+                    match Int32.TryParse v with
+                    | true, n when n >= 1 -> maxN <- Some n
+                    | _ -> bad <- Some $"--max needs a positive integer (got %s{v})."
+                    cur <- tail
+                | "--code" :: v :: tail ->
+                    code <- Some v
+                    cur <- tail
+                | "--all" :: tail ->
+                    all <- true
+                    cur <- tail
+                | x :: tail when isFlag x ->
+                    bad <- Some $"unknown or incomplete option %s{x}."
+                    cur <- tail
+                | x :: tail ->
+                    positional.Add x
+                    cur <- tail
+                | [] -> ()
+
+            let req = JsonObject()
+            req["op"] <- JsonValue.Create "ranvier"
+            req["action"] <- JsonValue.Create action
+            let pos = List.ofSeq positional
+            let setFile (f: string) = req["file"] <- JsonValue.Create f
+
+            let scoped (file: string option) =
+                match file, project with
+                | Some _, Some _ -> fail "give a file or --project, not both."
+                | _ ->
+                    file |> Option.iter setFile
+                    project |> Option.iter (fun p -> req["project"] <- JsonValue.Create p)
+                    Ok req
+
+            match bad with
+            | Some why -> fail why
+            | None ->
+                match action, pos with
+                | "status", [] -> Ok req
+                | "graph", ([] | [ _ ]) ->
+                    maxN |> Option.iter (fun n -> req["max"] <- JsonValue.Create n)
+                    scoped (List.tryHead pos)
+                | "at", [ target ] ->
+                    match splitFileLineCol target with
+                    | _, None, _ -> fail "at needs <file>:<line>[:<col>]."
+                    | file, Some line, col ->
+                        setFile file
+                        req["line"] <- JsonValue.Create line
+                        col |> Option.iter (fun c -> req["column"] <- JsonValue.Create c)
+                        Ok req
+                | "find", name :: ([] | [ _ ]) ->
+                    req["name"] <- JsonValue.Create name
+                    scoped (List.tryItem 1 pos)
+                | "find", [] -> fail "find needs a <name>."
+                | "hazards", ([] | [ _ ]) ->
+                    code |> Option.iter (fun c -> req["code"] <- JsonValue.Create c)
+
+                    if all then
+                        req["all"] <- JsonValue.Create true
+
+                    scoped (List.tryHead pos)
+                | ("status" | "graph" | "at" | "find" | "hazards"), _ -> fail $"wrong arguments for %s{action}."
+                | other, _ -> fail $"unknown action %s{other}."
 
     let private parsePositionArgs (args: string list) : Result<string * int * int option * string option * string list, string> =
         match args with
@@ -264,12 +362,13 @@ module internal Cli =
 
                 | "mcp" :: mcpArgs ->
                     let alwaysLoad = not (mcpArgs |> List.exists (fun a -> a = "--no-always-load"))
+                    let ranvier = not (mcpArgs |> List.exists (fun a -> a = "--no-ranvier"))
                     let wsRoot = WorkspaceRoot.resolve wsOpt None
                     use cts = new CancellationTokenSource()
                     Console.CancelKeyPress.Add(fun ev ->
                         ev.Cancel <- true
                         cts.Cancel())
-                    return! McpServerHost.runAsync wsRoot alwaysLoad cts.Token
+                    return! McpServerHost.runAsync wsRoot alwaysLoad ranvier cts.Token
 
                 | "status" :: statusArgs ->
                     let reload = statusArgs |> List.exists (fun a -> a = "--reload" || a = "-r")
@@ -281,12 +380,25 @@ module internal Cli =
                     req["json"] <- JsonValue.Create json
                     return! callDaemon wsRoot req false
 
+                | "ranvier" :: ranvierArgs ->
+                    match ranvierRequest ranvierArgs with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok req ->
+                        let fileOrProject =
+                            JsonUtil.str req "file" |> Option.orElse (JsonUtil.str req "project")
+
+                        let wsRoot = WorkspaceRoot.resolve wsOpt fileOrProject
+                        return! callDaemon wsRoot req false
+
                 | "check" :: checkArgs ->
                     let mutable fileOpt: string option = None
                     let mutable projOpt: string option = None
                     let mutable sev = "warning"
                     let mutable downstream = true
                     let mutable failOnError = false
+                    let mutable ranvier = true
                     let mutable cur = checkArgs
 
                     while not cur.IsEmpty do
@@ -299,6 +411,9 @@ module internal Cli =
                             cur <- rest
                         | "--no-downstream" :: rest ->
                             downstream <- false
+                            cur <- rest
+                        | "--no-ranvier" :: rest ->
+                            ranvier <- false
                             cur <- rest
                         | "--fail-on-error" :: rest ->
                             failOnError <- true
@@ -326,6 +441,7 @@ module internal Cli =
                     projOpt |> Option.iter (fun p -> req["project"] <- JsonValue.Create p)
                     req["severity"] <- JsonValue.Create sev
                     req["downstream"] <- JsonValue.Create downstream
+                    req["ranvier"] <- JsonValue.Create ranvier
                     return! callDaemon wsRoot req failOnError
 
                 | "symbol" :: symArgs ->

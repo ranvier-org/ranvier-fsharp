@@ -1,0 +1,1279 @@
+{
+ "haiku/dot": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/lean-json": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/lean-json-wakes": {
+  "n": 83,
+  "exact": 0.9879518072289156,
+  "f1": 0.9975903614457832,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 0.8333333333333334,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/text": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/text-wakes": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/text2": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/toon": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/wire-json": {
+  "n": 83,
+  "exact": 0.963855421686747,
+  "f1": 0.9879518072289156,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 0.7142857142857143,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 0.8333333333333334,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "haiku/yaml": {
+  "n": 83,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "flag": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "qwen3-coder-30b/dot": {
+  "n": 106,
+  "exact": 0.4528301886792453,
+  "f1": 0.572964208844522,
+  "by_kind": {
+   "contexts": 0.25,
+   "count": 0.2,
+   "definition": 0.5,
+   "deps": 0.0,
+   "files": 0.0,
+   "find": 1.0,
+   "flag": 0.0,
+   "kind-at": 0.75,
+   "readers": 0.5,
+   "some-runs": 0.5,
+   "sources": 0.375,
+   "verdict": 0.875,
+   "violated": 0.5,
+   "wakers": 0.0,
+   "wakes": 0.21428571428571427,
+   "writer": 1.0,
+   "writes-to": 0.5
+  }
+ },
+ "qwen3-coder-30b/lean-json": {
+  "n": 106,
+  "exact": 0.3584905660377358,
+  "f1": 0.49431271392712084,
+  "by_kind": {
+   "contexts": 0.125,
+   "count": 0.0,
+   "definition": 1.0,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.5,
+   "flag": 0.0,
+   "kind-at": 0.875,
+   "readers": 0.1,
+   "some-runs": 0.25,
+   "sources": 0.5,
+   "verdict": 0.875,
+   "violated": 0.5,
+   "wakers": 0.0,
+   "wakes": 0.0,
+   "writer": 1.0,
+   "writes-to": 0.375
+  }
+ },
+ "qwen3-coder-30b/lean-json-wakes": {
+  "n": 106,
+  "exact": 0.49056603773584906,
+  "f1": 0.6212902663905381,
+  "by_kind": {
+   "contexts": 0.125,
+   "count": 0.0,
+   "definition": 1.0,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.5,
+   "flag": 0.0,
+   "kind-at": 0.875,
+   "readers": 0.4,
+   "some-runs": 0.5,
+   "sources": 0.625,
+   "verdict": 0.75,
+   "violated": 0.5,
+   "wakers": 0.3333333333333333,
+   "wakes": 0.6428571428571429,
+   "writer": 0.6666666666666666,
+   "writes-to": 0.5
+  }
+ },
+ "qwen3-coder-30b/text": {
+  "n": 106,
+  "exact": 0.4528301886792453,
+  "f1": 0.5740468127260581,
+  "by_kind": {
+   "contexts": 0.125,
+   "count": 0.0,
+   "definition": 0.75,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.875,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.3,
+   "some-runs": 0.0,
+   "sources": 0.75,
+   "verdict": 0.75,
+   "violated": 1.0,
+   "wakers": 0.0,
+   "wakes": 0.14285714285714285,
+   "writer": 1.0,
+   "writes-to": 0.5
+  }
+ },
+ "qwen3-coder-30b/text-wakes": {
+  "n": 106,
+  "exact": 0.5660377358490566,
+  "f1": 0.6878494942951463,
+  "by_kind": {
+   "contexts": 0.25,
+   "count": 0.2,
+   "definition": 0.75,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.75,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.5,
+   "some-runs": 0.25,
+   "sources": 0.375,
+   "verdict": 0.625,
+   "violated": 1.0,
+   "wakers": 0.6666666666666666,
+   "wakes": 0.9285714285714286,
+   "writer": 1.0,
+   "writes-to": 0.375
+  }
+ },
+ "qwen3-coder-30b/text2": {
+  "n": 106,
+  "exact": 0.49056603773584906,
+  "f1": 0.6056799440402355,
+  "by_kind": {
+   "contexts": 0.25,
+   "count": 0.2,
+   "definition": 0.75,
+   "deps": 0.2222222222222222,
+   "files": 0.0,
+   "find": 0.75,
+   "flag": 0.0,
+   "kind-at": 0.875,
+   "readers": 0.3,
+   "some-runs": 0.25,
+   "sources": 0.5,
+   "verdict": 0.875,
+   "violated": 1.0,
+   "wakers": 0.6666666666666666,
+   "wakes": 0.35714285714285715,
+   "writer": 0.3333333333333333,
+   "writes-to": 0.5
+  }
+ },
+ "qwen3-coder-30b/toon": {
+  "n": 106,
+  "exact": 0.42452830188679247,
+  "f1": 0.5408408479859145,
+  "by_kind": {
+   "contexts": 0.125,
+   "count": 0.2,
+   "definition": 1.0,
+   "deps": 0.2222222222222222,
+   "files": 0.0,
+   "find": 0.875,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.2,
+   "some-runs": 0.5,
+   "sources": 0.125,
+   "verdict": 1.0,
+   "violated": 0.75,
+   "wakers": 0.3333333333333333,
+   "wakes": 0.0,
+   "writer": 1.0,
+   "writes-to": 0.25
+  }
+ },
+ "qwen3-coder-30b/wire-json": {
+  "n": 70,
+  "exact": 0.45714285714285713,
+  "f1": 0.49825169070560776,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 0.3333333333333333,
+   "definition": 1.0,
+   "deps": 0.2,
+   "find": 1.0,
+   "flag": 0.0,
+   "kind-at": 0.6666666666666666,
+   "readers": 0.3333333333333333,
+   "some-runs": 0.0,
+   "sources": 0.0,
+   "verdict": 1.0,
+   "violated": 0.0,
+   "wakes": 0.1111111111111111,
+   "writer": 0.5,
+   "writes-to": 0.3333333333333333
+  }
+ },
+ "qwen3-coder-30b/yaml": {
+  "n": 106,
+  "exact": 0.4811320754716981,
+  "f1": 0.5703393029503803,
+  "by_kind": {
+   "contexts": 0.25,
+   "count": 0.2,
+   "definition": 1.0,
+   "deps": 0.0,
+   "files": 0.0,
+   "find": 0.875,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.2,
+   "some-runs": 1.0,
+   "sources": 0.5,
+   "verdict": 0.875,
+   "violated": 1.0,
+   "wakers": 0.0,
+   "wakes": 0.07142857142857142,
+   "writer": 1.0,
+   "writes-to": 0.5
+  }
+ },
+ "qwen3.5-9b/dot": {
+  "n": 106,
+  "exact": 0.4339622641509434,
+  "f1": 0.561648985186721,
+  "by_kind": {
+   "contexts": 0.25,
+   "count": 0.4,
+   "definition": 0.0,
+   "deps": 0.0,
+   "files": 0.0,
+   "find": 1.0,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.6,
+   "some-runs": 0.75,
+   "sources": 0.125,
+   "verdict": 1.0,
+   "violated": 0.5,
+   "wakers": 0.0,
+   "wakes": 0.07142857142857142,
+   "writer": 1.0,
+   "writes-to": 0.25
+  }
+ },
+ "qwen3.5-9b/lean-json": {
+  "n": 106,
+  "exact": 0.5094339622641509,
+  "f1": 0.6343192722537311,
+  "by_kind": {
+   "contexts": 0.75,
+   "count": 0.2,
+   "definition": 0.75,
+   "deps": 0.2222222222222222,
+   "files": 0.0,
+   "find": 0.625,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.5,
+   "some-runs": 0.25,
+   "sources": 0.75,
+   "verdict": 0.875,
+   "violated": 0.25,
+   "wakers": 0.0,
+   "wakes": 0.07142857142857142,
+   "writer": 1.0,
+   "writes-to": 0.625
+  }
+ },
+ "qwen3.5-9b/lean-json-wakes": {
+  "n": 106,
+  "exact": 0.6698113207547169,
+  "f1": 0.7900423227881024,
+  "by_kind": {
+   "contexts": 0.75,
+   "count": 0.2,
+   "definition": 0.75,
+   "deps": 0.3333333333333333,
+   "files": 0.0,
+   "find": 0.625,
+   "flag": 1.0,
+   "kind-at": 0.875,
+   "readers": 0.6,
+   "some-runs": 0.75,
+   "sources": 0.875,
+   "verdict": 1.0,
+   "violated": 0.25,
+   "wakers": 0.0,
+   "wakes": 0.8571428571428571,
+   "writer": 1.0,
+   "writes-to": 0.625
+  }
+ },
+ "qwen3.5-9b/text": {
+  "n": 106,
+  "exact": 0.4811320754716981,
+  "f1": 0.5980639618574077,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 0.4,
+   "definition": 1.0,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.25,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.4,
+   "some-runs": 0.75,
+   "sources": 0.625,
+   "verdict": 0.625,
+   "violated": 0.75,
+   "wakers": 0.0,
+   "wakes": 0.07142857142857142,
+   "writer": 1.0,
+   "writes-to": 0.25
+  }
+ },
+ "qwen3.5-9b/text-wakes": {
+  "n": 106,
+  "exact": 0.5849056603773585,
+  "f1": 0.7003510121510208,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 0.2,
+   "definition": 1.0,
+   "deps": 0.3333333333333333,
+   "files": 0.0,
+   "find": 0.25,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.6,
+   "some-runs": 0.5,
+   "sources": 0.625,
+   "verdict": 0.875,
+   "violated": 0.75,
+   "wakers": 0.0,
+   "wakes": 0.5714285714285714,
+   "writer": 1.0,
+   "writes-to": 0.25
+  }
+ },
+ "qwen3.5-9b/text2": {
+  "n": 106,
+  "exact": 0.4339622641509434,
+  "f1": 0.5782415119760598,
+  "by_kind": {
+   "contexts": 0.875,
+   "count": 0.2,
+   "definition": 0.75,
+   "deps": 0.2222222222222222,
+   "files": 0.0,
+   "find": 0.25,
+   "flag": 0.0,
+   "kind-at": 0.75,
+   "readers": 0.3,
+   "some-runs": 0.5,
+   "sources": 0.5,
+   "verdict": 0.875,
+   "violated": 0.25,
+   "wakers": 0.0,
+   "wakes": 0.21428571428571427,
+   "writer": 0.6666666666666666,
+   "writes-to": 0.375
+  }
+ },
+ "qwen3.5-9b/toon": {
+  "n": 106,
+  "exact": 0.4056603773584906,
+  "f1": 0.5340903994461446,
+  "by_kind": {
+   "contexts": 0.75,
+   "count": 0.4,
+   "definition": 0.5,
+   "deps": 0.2222222222222222,
+   "files": 1.0,
+   "find": 0.375,
+   "flag": 0.0,
+   "kind-at": 0.75,
+   "readers": 0.2,
+   "some-runs": 0.25,
+   "sources": 0.75,
+   "verdict": 0.875,
+   "violated": 0.75,
+   "wakers": 0.0,
+   "wakes": 0.0,
+   "writer": 0.3333333333333333,
+   "writes-to": 0.125
+  }
+ },
+ "qwen3.5-9b/wire-json": {
+  "n": 106,
+  "exact": 0.33962264150943394,
+  "f1": 0.3830111999645851,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 0.4,
+   "definition": 1.0,
+   "deps": 0.0,
+   "files": 0.0,
+   "find": 0.75,
+   "flag": 0.0,
+   "kind-at": 0.875,
+   "readers": 0.0,
+   "some-runs": 0.0,
+   "sources": 0.0,
+   "verdict": 1.0,
+   "violated": 0.0,
+   "wakers": 0.0,
+   "wakes": 0.0,
+   "writer": 0.3333333333333333,
+   "writes-to": 0.0
+  }
+ },
+ "qwen3.5-9b/yaml": {
+  "n": 106,
+  "exact": 0.5,
+  "f1": 0.6299047838769785,
+  "by_kind": {
+   "contexts": 0.875,
+   "count": 0.2,
+   "definition": 1.0,
+   "deps": 0.1111111111111111,
+   "files": 0.0,
+   "find": 0.5,
+   "flag": 0.0,
+   "kind-at": 1.0,
+   "readers": 0.3,
+   "some-runs": 0.5,
+   "sources": 0.375,
+   "verdict": 1.0,
+   "violated": 0.5,
+   "wakers": 0.0,
+   "wakes": 0.14285714285714285,
+   "writer": 1.0,
+   "writes-to": 0.625
+  }
+ },
+ "sonnet/dot": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/lean-json": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/lean-json-wakes": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/text": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/text-wakes": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/toon": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/wire-json": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "sonnet/yaml": {
+  "n": 36,
+  "exact": 1.0,
+  "f1": 1.0,
+  "by_kind": {
+   "contexts": 1.0,
+   "count": 1.0,
+   "definition": 1.0,
+   "deps": 1.0,
+   "files": 1.0,
+   "find": 1.0,
+   "kind-at": 1.0,
+   "readers": 1.0,
+   "some-runs": 1.0,
+   "sources": 1.0,
+   "verdict": 1.0,
+   "violated": 1.0,
+   "wakers": 1.0,
+   "wakes": 1.0,
+   "writer": 1.0,
+   "writes-to": 1.0
+  }
+ },
+ "split": {
+  "haiku/dot/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/dot/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/lean-json/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/lean-json/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/lean-json-wakes/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/lean-json-wakes/small": {
+   "n": 47,
+   "exact": 0.979,
+   "f1": 0.996
+  },
+  "haiku/text/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/text/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/text-wakes/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/text-wakes/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/text2/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/toon/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/toon/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/wire-json/large": {
+   "n": 36,
+   "exact": 0.972,
+   "f1": 0.991
+  },
+  "haiku/wire-json/small": {
+   "n": 47,
+   "exact": 0.957,
+   "f1": 0.986
+  },
+  "haiku/yaml/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "haiku/yaml/small": {
+   "n": 47,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "qwen3-coder-30b/dot/large": {
+   "n": 36,
+   "exact": 0.333,
+   "f1": 0.463
+  },
+  "qwen3-coder-30b/dot/small": {
+   "n": 70,
+   "exact": 0.514,
+   "f1": 0.63
+  },
+  "qwen3-coder-30b/lean-json/large": {
+   "n": 36,
+   "exact": 0.25,
+   "f1": 0.402
+  },
+  "qwen3-coder-30b/lean-json/small": {
+   "n": 70,
+   "exact": 0.414,
+   "f1": 0.542
+  },
+  "qwen3-coder-30b/lean-json-wakes/large": {
+   "n": 36,
+   "exact": 0.389,
+   "f1": 0.581
+  },
+  "qwen3-coder-30b/lean-json-wakes/small": {
+   "n": 70,
+   "exact": 0.543,
+   "f1": 0.642
+  },
+  "qwen3-coder-30b/text/large": {
+   "n": 36,
+   "exact": 0.306,
+   "f1": 0.446
+  },
+  "qwen3-coder-30b/text/small": {
+   "n": 70,
+   "exact": 0.529,
+   "f1": 0.64
+  },
+  "qwen3-coder-30b/text-wakes/large": {
+   "n": 36,
+   "exact": 0.528,
+   "f1": 0.673
+  },
+  "qwen3-coder-30b/text-wakes/small": {
+   "n": 70,
+   "exact": 0.586,
+   "f1": 0.696
+  },
+  "qwen3-coder-30b/text2/large": {
+   "n": 36,
+   "exact": 0.556,
+   "f1": 0.655
+  },
+  "qwen3-coder-30b/text2/small": {
+   "n": 70,
+   "exact": 0.457,
+   "f1": 0.58
+  },
+  "qwen3-coder-30b/toon/large": {
+   "n": 36,
+   "exact": 0.306,
+   "f1": 0.384
+  },
+  "qwen3-coder-30b/toon/small": {
+   "n": 70,
+   "exact": 0.486,
+   "f1": 0.622
+  },
+  "qwen3-coder-30b/wire-json/small": {
+   "n": 70,
+   "exact": 0.457,
+   "f1": 0.498
+  },
+  "qwen3-coder-30b/yaml/large": {
+   "n": 36,
+   "exact": 0.333,
+   "f1": 0.432
+  },
+  "qwen3-coder-30b/yaml/small": {
+   "n": 70,
+   "exact": 0.557,
+   "f1": 0.641
+  },
+  "qwen3.5-9b/dot/large": {
+   "n": 36,
+   "exact": 0.306,
+   "f1": 0.453
+  },
+  "qwen3.5-9b/dot/small": {
+   "n": 70,
+   "exact": 0.5,
+   "f1": 0.618
+  },
+  "qwen3.5-9b/lean-json/large": {
+   "n": 36,
+   "exact": 0.417,
+   "f1": 0.585
+  },
+  "qwen3.5-9b/lean-json/small": {
+   "n": 70,
+   "exact": 0.557,
+   "f1": 0.659
+  },
+  "qwen3.5-9b/lean-json-wakes/large": {
+   "n": 36,
+   "exact": 0.472,
+   "f1": 0.682
+  },
+  "qwen3.5-9b/lean-json-wakes/small": {
+   "n": 70,
+   "exact": 0.771,
+   "f1": 0.846
+  },
+  "qwen3.5-9b/text/large": {
+   "n": 36,
+   "exact": 0.333,
+   "f1": 0.463
+  },
+  "qwen3.5-9b/text/small": {
+   "n": 70,
+   "exact": 0.557,
+   "f1": 0.668
+  },
+  "qwen3.5-9b/text-wakes/large": {
+   "n": 36,
+   "exact": 0.5,
+   "f1": 0.636
+  },
+  "qwen3.5-9b/text-wakes/small": {
+   "n": 70,
+   "exact": 0.629,
+   "f1": 0.733
+  },
+  "qwen3.5-9b/text2/large": {
+   "n": 36,
+   "exact": 0.278,
+   "f1": 0.541
+  },
+  "qwen3.5-9b/text2/small": {
+   "n": 70,
+   "exact": 0.514,
+   "f1": 0.597
+  },
+  "qwen3.5-9b/toon/large": {
+   "n": 36,
+   "exact": 0.361,
+   "f1": 0.527
+  },
+  "qwen3.5-9b/toon/small": {
+   "n": 70,
+   "exact": 0.429,
+   "f1": 0.538
+  },
+  "qwen3.5-9b/wire-json/large": {
+   "n": 36,
+   "exact": 0.25,
+   "f1": 0.289
+  },
+  "qwen3.5-9b/wire-json/small": {
+   "n": 70,
+   "exact": 0.386,
+   "f1": 0.431
+  },
+  "qwen3.5-9b/yaml/large": {
+   "n": 36,
+   "exact": 0.389,
+   "f1": 0.543
+  },
+  "qwen3.5-9b/yaml/small": {
+   "n": 70,
+   "exact": 0.557,
+   "f1": 0.674
+  },
+  "sonnet/dot/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/lean-json/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/lean-json-wakes/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/text/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/text-wakes/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/toon/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/wire-json/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  },
+  "sonnet/yaml/large": {
+   "n": 36,
+   "exact": 1.0,
+   "f1": 1.0
+  }
+ },
+ "large_by_kind": {
+  "dot/contexts": 0.5,
+  "dot/count": 0.5,
+  "dot/definition": 0.5,
+  "dot/deps": 0.5,
+  "dot/files": 0.5,
+  "dot/find": 1.0,
+  "dot/kind-at": 0.75,
+  "dot/readers": 0.75,
+  "dot/some-runs": 1.0,
+  "dot/sources": 0.62,
+  "dot/verdict": 1.0,
+  "dot/violated": 0.5,
+  "dot/wakers": 0.5,
+  "dot/wakes": 0.6,
+  "dot/writer": 1.0,
+  "dot/writes-to": 0.5,
+  "lean-json/contexts": 0.5,
+  "lean-json/count": 0.5,
+  "lean-json/definition": 1.0,
+  "lean-json/deps": 0.56,
+  "lean-json/files": 0.5,
+  "lean-json/find": 1.0,
+  "lean-json/kind-at": 0.88,
+  "lean-json/readers": 0.69,
+  "lean-json/some-runs": 0.5,
+  "lean-json/sources": 0.88,
+  "lean-json/verdict": 0.92,
+  "lean-json/violated": 0.5,
+  "lean-json/wakers": 0.5,
+  "lean-json/wakes": 0.5,
+  "lean-json/writer": 1.0,
+  "lean-json/writes-to": 0.62,
+  "lean-json-wakes/contexts": 0.5,
+  "lean-json-wakes/count": 0.5,
+  "lean-json-wakes/definition": 1.0,
+  "lean-json-wakes/deps": 0.56,
+  "lean-json-wakes/files": 0.5,
+  "lean-json-wakes/find": 0.88,
+  "lean-json-wakes/kind-at": 0.75,
+  "lean-json-wakes/readers": 0.75,
+  "lean-json-wakes/some-runs": 0.75,
+  "lean-json-wakes/sources": 0.88,
+  "lean-json-wakes/verdict": 0.92,
+  "lean-json-wakes/violated": 0.5,
+  "lean-json-wakes/wakers": 0.58,
+  "lean-json-wakes/wakes": 0.8,
+  "lean-json-wakes/writer": 1.0,
+  "lean-json-wakes/writes-to": 0.62,
+  "text/contexts": 0.75,
+  "text/count": 0.5,
+  "text/definition": 1.0,
+  "text/deps": 0.56,
+  "text/files": 0.5,
+  "text/find": 0.88,
+  "text/kind-at": 1.0,
+  "text/readers": 0.56,
+  "text/some-runs": 0.75,
+  "text/sources": 0.75,
+  "text/verdict": 0.75,
+  "text/violated": 1.0,
+  "text/wakers": 0.5,
+  "text/wakes": 0.5,
+  "text/writer": 1.0,
+  "text/writes-to": 0.5,
+  "text-wakes/contexts": 0.75,
+  "text-wakes/count": 0.5,
+  "text-wakes/definition": 1.0,
+  "text-wakes/deps": 0.56,
+  "text-wakes/files": 0.5,
+  "text-wakes/find": 0.88,
+  "text-wakes/kind-at": 1.0,
+  "text-wakes/readers": 0.81,
+  "text-wakes/some-runs": 1.0,
+  "text-wakes/sources": 0.62,
+  "text-wakes/verdict": 0.92,
+  "text-wakes/violated": 1.0,
+  "text-wakes/wakers": 0.67,
+  "text-wakes/wakes": 0.8,
+  "text-wakes/writer": 1.0,
+  "text-wakes/writes-to": 0.5,
+  "text2/contexts": 0.5,
+  "text2/count": 0.33,
+  "text2/definition": 0.67,
+  "text2/deps": 0.42,
+  "text2/files": 0.33,
+  "text2/find": 0.83,
+  "text2/kind-at": 0.5,
+  "text2/readers": 0.75,
+  "text2/some-runs": 1.0,
+  "text2/sources": 0.5,
+  "text2/verdict": 0.89,
+  "text2/violated": 0.67,
+  "text2/wakers": 0.56,
+  "text2/wakes": 0.6,
+  "text2/writer": 1.0,
+  "text2/writes-to": 0.5,
+  "toon/contexts": 0.62,
+  "toon/count": 0.5,
+  "toon/definition": 1.0,
+  "toon/deps": 0.5,
+  "toon/files": 0.75,
+  "toon/find": 1.0,
+  "toon/kind-at": 0.88,
+  "toon/readers": 0.62,
+  "toon/some-runs": 0.75,
+  "toon/sources": 0.62,
+  "toon/verdict": 1.0,
+  "toon/violated": 0.75,
+  "toon/wakers": 0.58,
+  "toon/wakes": 0.5,
+  "toon/writer": 0.75,
+  "toon/writes-to": 0.5,
+  "wire-json/contexts": 1.0,
+  "wire-json/count": 0.67,
+  "wire-json/definition": 1.0,
+  "wire-json/deps": 0.58,
+  "wire-json/files": 0.67,
+  "wire-json/find": 1.0,
+  "wire-json/kind-at": 0.83,
+  "wire-json/readers": 0.67,
+  "wire-json/some-runs": 0.67,
+  "wire-json/sources": 0.67,
+  "wire-json/verdict": 1.0,
+  "wire-json/violated": 0.67,
+  "wire-json/wakers": 0.67,
+  "wire-json/wakes": 0.67,
+  "wire-json/writer": 0.67,
+  "wire-json/writes-to": 0.67,
+  "yaml/contexts": 0.75,
+  "yaml/count": 0.5,
+  "yaml/definition": 1.0,
+  "yaml/deps": 0.5,
+  "yaml/files": 0.5,
+  "yaml/find": 0.88,
+  "yaml/kind-at": 1.0,
+  "yaml/readers": 0.56,
+  "yaml/some-runs": 1.0,
+  "yaml/sources": 0.75,
+  "yaml/verdict": 1.0,
+  "yaml/violated": 0.75,
+  "yaml/wakers": 0.5,
+  "yaml/wakes": 0.5,
+  "yaml/writer": 1.0,
+  "yaml/writes-to": 0.62
+ }
+}

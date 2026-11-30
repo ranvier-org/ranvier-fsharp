@@ -1,6 +1,7 @@
 module Rfs.Agent.Tests.PositionResolverTests
 
 open System
+open System.Text.Json.Nodes
 open Expecto
 open Rfs.Agent
 
@@ -65,5 +66,44 @@ let tests =
             | Error msg ->
                 Expect.stringContains msg "not found" "actionable error"
                 Expect.stringContains msg "targetValue" "nearby symbol hint"
+        }
+
+        test "ranvierRequest maps the usage forms onto the daemon op" {
+            let ok words =
+                match Cli.ranvierRequest words with
+                | Ok o -> o
+                | Error e -> failtest $"Expected Ok for %A{words}, got: {e}"
+
+            let str (o: JsonObject) (k: string) = o[k].GetValue<string>()
+            let int (o: JsonObject) (k: string) = o[k].GetValue<int>()
+
+            let g = ok [ "graph"; "src/App.fs"; "--max"; "50" ]
+            Expect.equal (str g "op") "ranvier" "op"
+            Expect.equal (str g "action") "graph" "action"
+            Expect.equal (str g "file") "src/App.fs" "file"
+            Expect.equal (int g "max") 50 "max"
+
+            let a = ok [ "at"; "App.fs:12:5" ]
+            Expect.equal (str a "action") "at" "action"
+            Expect.equal (str a "file") "App.fs" "file"
+            Expect.equal (int a "line") 12 "line"
+            Expect.equal (int a "column") 5 "column"
+
+            let f = ok [ "find"; "count"; "--project"; "App" ]
+            Expect.equal (str f "name") "count" "name"
+            Expect.equal (str f "project") "App" "project"
+
+            let h = ok [ "hazards"; "--code"; "RVR002"; "--all" ]
+            Expect.equal (str h "code") "RVR002" "code"
+            Expect.isTrue (h["all"].GetValue<bool>()) "all"
+
+            Expect.equal (str (ok [ "status" ]) "action") "status" "status"
+        }
+
+        test "ranvierRequest rejects bad usage with an error naming the usage" {
+            for words in [ [ "at"; "App.fs" ]; [ "find" ]; [ "frobnicate" ]; []; [ "graph"; "App.fs"; "--project"; "App" ] ] do
+                match Cli.ranvierRequest words with
+                | Ok _ -> failtest $"Expected Error for %A{words}"
+                | Error e -> Expect.stringContains e "rfs ranvier" $"usage named for %A{words}"
         }
     ]

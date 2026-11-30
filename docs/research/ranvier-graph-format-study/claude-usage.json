@@ -1,0 +1,176 @@
+{
+ "note": "subagent_tokens, tool_uses and duration_ms as each Agent task notification reported them; one run per row; totals include the subagent's own system prompt and every turn",
+ "haiku/reactiveapp": {
+  "wire-json": [
+   132358,
+   3,
+   43040
+  ],
+  "lean-json": [
+   90081,
+   3,
+   29643
+  ],
+  "lean-json-wakes": [
+   90450,
+   3,
+   26310
+  ],
+  "yaml": [
+   84258,
+   3,
+   29239
+  ],
+  "toon": [
+   81976,
+   3,
+   31735
+  ],
+  "text": [
+   80827,
+   3,
+   32366
+  ],
+  "text-wakes": [
+   79538,
+   3,
+   24951
+  ],
+  "dot": [
+   85537,
+   3,
+   26219
+  ]
+ },
+ "haiku/astro": {
+  "wire-json": [
+   131429,
+   3,
+   45520
+  ],
+  "lean-json": [
+   94708,
+   3,
+   34359
+  ],
+  "lean-json-wakes": [
+   94980,
+   3,
+   27369
+  ],
+  "yaml": [
+   86097,
+   3,
+   35016
+  ],
+  "toon": [
+   86223,
+   3,
+   47667
+  ],
+  "text": [
+   82162,
+   3,
+   36314
+  ],
+  "text-wakes": [
+   80884,
+   3,
+   27087
+  ],
+  "dot": [
+   89455,
+   3,
+   40983
+  ]
+ },
+ "haiku/large": {
+  "wire-json": [
+   246351,
+   9,
+   108134
+  ],
+  "lean-json": [
+   132715,
+   3,
+   66138
+  ],
+  "lean-json-wakes": [
+   134882,
+   3,
+   53896
+  ],
+  "yaml": [
+   110388,
+   3,
+   57107
+  ],
+  "toon": [
+   105705,
+   3,
+   61889
+  ],
+  "text": [
+   97794,
+   3,
+   56930
+  ],
+  "text-wakes": [
+   96862,
+   3,
+   45120
+  ],
+  "dot": [
+   130610,
+   3,
+   61719
+  ],
+  "text2": [
+   98772,
+   3,
+   47727
+  ]
+ },
+ "sonnet/large": {
+  "wire-json": [
+   230076,
+   7,
+   51586
+  ],
+  "lean-json": [
+   122082,
+   3,
+   32476
+  ],
+  "lean-json-wakes": [
+   126188,
+   3,
+   28861
+  ],
+  "yaml": [
+   101186,
+   3,
+   28350
+  ],
+  "toon": [
+   95701,
+   3,
+   28629
+  ],
+  "text": [
+   88457,
+   3,
+   27784
+  ],
+  "text-wakes": [
+   90200,
+   3,
+   25627
+  ],
+  "dot": [
+   120782,
+   3,
+   29300
+  ]
+ }
+}

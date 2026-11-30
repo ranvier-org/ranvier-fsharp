@@ -19,12 +19,13 @@
 
 | Task | MCP Tool & Args | CLI Equivalent | Notes / Defaults |
 | :--- | :--- | :--- | :--- |
-| Type-check after edits | `rfs_check(file?, project?, severity?, downstream?)` | `rfs check [<file\|proj>] [--errors-only\|--all] [--no-downstream] [--fail-on-error]` | Default `severity="warning"`, `downstream=true`. CLI exits `1` on errors only with `--fail-on-error`, and always when a project failed to load. |
+| Type-check after edits | `rfs_check(file?, project?, severity?, downstream?, ranvier?)` | `rfs check [<file\|proj>] [--errors-only\|--all] [--no-downstream] [--no-ranvier] [--fail-on-error]` | Default `severity="warning"`, `downstream=true`, `ranvier=true`. In a project that references Ranvier, violated hazards appear as `warning RVR00n` rows; `ranvier=false` / `--no-ranvier` leaves them out. CLI exits `1` on errors only with `--fail-on-error`, and always when a project failed to load. |
 | Type signature & definition | `rfs_symbol(file, line, symbol?, column?)` | `rfs symbol <file> <line> [--symbol <name>] [--col <n>]` | Returns inferred type, XML doc, definition, type definition, implementations. |
 | References & callers | `rfs_references(file, line, symbol?, column?, mode?, maxResults?)` | `rfs refs <file> <line> [--symbol <name>] [--uses-only\|--incoming\|--outgoing] [--max <n>]` | `mode` ∈ `all` (default), `uses`, `incoming`, `outgoing`. Run after `check` has 0 upstream errors. |
 | Outline or workspace search | `rfs_search(query?, file?, maxResults?)` | `rfs search [<query>] [--file <f>] [--max <n>]` | Set `file` for syntax outline; omit `file` to search all loaded projects. |
 | Semantic rename | `rfs_rename(file, line, newName, symbol?, column?, apply?)` | `rfs rename <file> <line> [<old>] <newName> [--symbol <name>] [--dry-run]` | Default `apply=true` (CLI) / MCP. Preview first with `apply=false` / `--dry-run`. |
 | Daemon / workspace health | `rfs_status(reload?)` | `rfs status [--reload] [--json]` | Ordinary requests pick up changes to solution membership, explicit compile items, and files matched by project-local compile globs. Use `--reload` to force project reevaluation after restoring dependencies. |
+| Ranvier reactive graph | `rfs_ranvier(action, file?, project?, line?, column?, name?, max?, code?, all?)` | `rfs ranvier status\|graph\|at\|find\|hazards ...` | `action` is `status`, `graph`, `at`, `find` or `hazards`. Text output. `RFS_RANVIER=on\|nocache\|off` is read at daemon start. |
 | Reap stale processes | — | `rfs daemon reap` | Safely cleans dead leases and orphaned MCP processes; ask user before `rfs daemon kill`. |
 | List every rfs / ranvierautocomplete process | — | `rfs top --once [--json] [--clean]` | Read-only unless `--clean`, which removes only dead records and stdio servers whose client exited. `rfs tui` is the interactive view for people; agents use `--once`. |
 

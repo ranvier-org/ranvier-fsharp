@@ -455,6 +455,57 @@ let tests =
               Expect.all threads (fun name -> name = workerName) "the hazards and the lens titles are read off the graph thread, below normal"
           }
 
+          testTask "Changed offers a promoted file whose edit only moved lines" {
+              let! s = startSessionWith appDir [ appProject ] true ignore |> within
+              use _ = disposing s
+              let original = File.ReadAllText hazards
+              let graph = graphOf s
+
+              let service =
+                  new ReactiveService(
+                      s.Server.Host,
+                      s.Server.Workspace,
+                      s.Server.Documents,
+                      (fun _ _ -> ()),
+                      (fun () -> None),
+                      quietFor = TimeSpan.FromMilliseconds 100.
+                  )
+
+              let w2Lines () =
+                  match service.GraphOf graph with
+                  | ValueSome g ->
+                      RanvierDiagnostics.ofGraph g
+                      |> List.filter (fun (file, d) ->
+                          d.Code = "RVR002" && String.Equals(Path.GetFullPath file, Path.GetFullPath hazards, StringComparison.OrdinalIgnoreCase))
+                      |> List.map (fun (_, d) -> d.Range.Start.Line)
+                  | ValueNone -> []
+
+              try
+                  do! s.Server.Host.Read(fun () -> service.QueueAll())
+                  do! idle service
+
+                  let lines = original.Split '\n'
+                  let w2 = lines |> Array.findIndex (fun l -> l.Contains "// @w2")
+                  Expect.contains (w2Lines ()) w2 "RVR002 on @w2 before the edit"
+
+                  graph.Promote hazards
+
+                  let moved =
+                      Array.concat [ lines[.. 3]; [| "" |]; lines[4..] ] |> String.concat "\n"
+
+                  File.WriteAllText(hazards, moved)
+                  do! s.Server.Workspace.FilesChanged [ hazards, Ionide.LanguageServerProtocol.Types.FileChangeType.Changed ]
+                  service.Changed [ hazards ]
+                  do! idle service
+
+                  let after = w2Lines ()
+                  Expect.contains after (w2 + 1) $"RVR002 moved down a line (was %d{w2}, now %A{after})"
+                  Expect.isFalse (List.contains w2 after) "none at the old line"
+              finally
+                  File.WriteAllText(hazards, original)
+                  service.Dispose()
+          }
+
           testTask "a project without Ranvier gets no fragments" {
               let! s = startSessionWith depsDir [ depsProject ] true enable |> within
               use _ = disposing s

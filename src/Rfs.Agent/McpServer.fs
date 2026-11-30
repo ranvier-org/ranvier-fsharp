@@ -49,6 +49,7 @@ module internal McpServerHost =
     let createOptions
         (dispatch: JsonObject -> CancellationToken -> Task<Result<string, string>>)
         (alwaysLoad: bool)
+        (ranvier: bool)
         : McpServerOptions =
         let meta = alwaysLoadMeta alwaysLoad
 
@@ -73,7 +74,7 @@ module internal McpServerHost =
             [ makeTool
                 "rfs_check"
                 "Incremental F# compiler diagnostics across a file, project, or workspace, including downstream referencing projects."
-                """{"type":"object","properties":{"file":{"type":"string","description":"Optional .fs/.fsi/.fsproj path"},"project":{"type":"string","description":"Optional project name or path"},"severity":{"type":"string","enum":["error","warning","all"]},"downstream":{"type":"boolean","description":"Check referencing projects too (default true)"}}}"""
+                """{"type":"object","properties":{"file":{"type":"string","description":"Optional .fs/.fsi/.fsproj path"},"project":{"type":"string","description":"Optional project name or path"},"severity":{"type":"string","enum":["error","warning","all"]},"downstream":{"type":"boolean","description":"Check referencing projects too (default true)"},"ranvier":{"type":"boolean","description":"Report Ranvier hazards (default true)"}}}"""
                 "check"
               makeTool
                 "rfs_symbol"
@@ -100,6 +101,15 @@ module internal McpServerHost =
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
                 """{"type":"object","properties":{"reload":{"type":"boolean"}}}"""
                 "status" ]
+            @ (if ranvier then
+                   [ makeTool
+                         "rfs_ranvier"
+                         ("Ranvier reactive graph of projects that reference Ranvier, as compact text: status; graph of a file, project or workspace (violated hazards first); at a 1-based file line, every node, write and field with its neighbours; find a node by name; hazards with verdicts and reasons. "
+                          + RanvierFormat.legend)
+                         """{"type":"object","properties":{"action":{"type":"string","enum":["status","graph","at","find","hazards"]},"file":{"type":"string","description":"Optional .fs path (graph, find, hazards); required for at"},"project":{"type":"string","description":"Optional project name or path (not with file)"},"line":{"type":"integer","minimum":1,"description":"1-based line (at)"},"column":{"type":"integer","minimum":1},"name":{"type":"string","description":"Node name (find)"},"max":{"type":"integer","minimum":1,"description":"Most items per section (graph; default 200)"},"code":{"type":"string","description":"Hazard code such as RVR002 (hazards)"},"all":{"type":"boolean","description":"Include proven checks (hazards)"}},"required":["action"]}"""
+                         "ranvier" ]
+               else
+                   [])
 
         let toolMap =
             toolsAndHandlers
@@ -120,13 +130,17 @@ module internal McpServerHost =
         McpServerOptions(
             ServerInfo = Implementation(Name = "ranvier-fsharp", Version = AgentVersion.semver ()),
             ServerInstructions =
-                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses, and rfs_rename for safe multi-file renames.",
+                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses, and rfs_rename for safe multi-file renames."
+                + (if ranvier then
+                       " In projects that reference Ranvier, use rfs_ranvier to ask what a signal write wakes, who reads or sets a node, and why a hazard check fires."
+                   else
+                       ""),
             ProtocolVersion = "2025-11-25",
             Capabilities = ServerCapabilities(Tools = ToolsCapability(ListChanged = Nullable false)),
             Handlers = McpServerHandlers(ListToolsHandler = listTools, CallToolHandler = callTool)
         )
 
-    let runAsync (workspaceRoot: string) (alwaysLoad: bool) (ct: CancellationToken) : Task<int> =
+    let runAsync (workspaceRoot: string) (alwaysLoad: bool) (ranvier: bool) (ct: CancellationToken) : Task<int> =
         task {
             let wsRoot = WorkspaceRoot.canonical workspaceRoot
             let wsId = WorkspaceRoot.workspaceId wsRoot
@@ -185,7 +199,7 @@ module internal McpServerHost =
                 }
 
             try
-                let options = createOptions dispatch alwaysLoad
+                let options = createOptions dispatch alwaysLoad ranvier
                 use transport = new StreamServerTransport(rawIn, rawOut, "ranvier-fsharp")
                 let server = McpServer.Create(transport, options)
                 do! server.RunAsync ct

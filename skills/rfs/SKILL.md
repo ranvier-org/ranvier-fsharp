@@ -7,8 +7,8 @@ license: MIT
 Use `rfs` as the F# semantic inner loop. Run `dotnet build` and unfiltered `dotnet test` once as the final gate.
 
 ## Interfaces
-- **MCP (preferred for edits):** `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`.
-- **CLI (lowest token cost):** `rfs check`, `rfs symbol`, `rfs refs`, `rfs search`, `rfs rename`, `rfs status`.
+- **MCP (preferred for edits):** `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`, `rfs_ranvier` (`action`: `status`, `graph`, `at`, `find`, `hazards`).
+- **CLI (lowest token cost):** `rfs check`, `rfs symbol`, `rfs refs`, `rfs search`, `rfs rename`, `rfs status`, `rfs ranvier`.
 
 ## Addressing
 Lines and columns are 1-based. Pass `line` + `symbol` (`--symbol <name>`) instead of counting columns; pass `column` (`--col <n>`) to disambiguate ties on a line.
@@ -19,4 +19,5 @@ Lines and columns are 1-based. Pass `line` + `symbol` (`--symbol <name>`) instea
 3. Run `rfs_check` clean before `rfs_references` or `rfs_rename`; preview renames with `apply=false` (`--dry-run`) before `apply=true`.
 4. Run an ordinary check after adding a project to a solution or a source file to a project. Call `rfs_status(reload=true)` to force reevaluation after a dependency restore.
 5. Pass worktree-local paths (or `--workspace <dir>`) in git worktrees; ask before `rfs daemon kill`.
-6. Finish with one clean `dotnet build` and unfiltered `dotnet test`.
+6. In a project that references Ranvier, `rfs_check` lists reactive hazards as `warning RVR001`, `RVR002` and `RVR003` rows. Read them as findings; `check --no-ranvier` leaves them out for one check. Use `rfs_ranvier` (`at`, `find`, `hazards`) to see the writers, readers and wakes behind one. `RFS_RANVIER=off` turns the analysis off; it is read at daemon start, so ask before `rfs daemon kill`.
+7. Finish with one clean `dotnet build` and unfiltered `dotnet test`.

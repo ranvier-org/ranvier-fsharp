@@ -14,7 +14,7 @@ Part of [ranvier-fsharp](https://github.com/ranvier-org/ranvier-fsharp), with th
 
 - **Dual frontend, one compiler daemon**:
   - `rfs <command>` (Stdio CLI) spawns a short-lived client that connects to the workspace daemon over a Named Pipe (`\\.\pipe\rfs-daemon-...` on Windows) or Unix domain socket (`rfs-daemon-...` on Linux/macOS), auto-starting the daemon on first call if none is alive.
-  - `rfs mcp` speaks MCP JSON-RPC (`2025-11-25` via `ModelContextProtocol.Core`) over stdio, pre-warms the same workspace daemon asynchronously without blocking `initialize`, and registers `6` semantic tools (`rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`).
+  - `rfs mcp` speaks MCP JSON-RPC (`2025-11-25` via `ModelContextProtocol.Core`) over stdio, pre-warms the same workspace daemon asynchronously without blocking `initialize`, and registers `7` semantic tools (`rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`, `rfs_ranvier`; `--no-ranvier` leaves out the last).
 - **Declaration-incremental engine**:
   - Edits inside a function or binding body re-check only the affected declaration when the inferred signature is unchanged, propagating cross-project signature updates in memory without disk DLL rebuilds.
   - Files touched by `check`, `symbol`, `refs`, or `rename` are synced from disk by timestamp, length, and content hash and promoted to declaration-level checking (`maxPromotedPerProject = 24`).
@@ -105,7 +105,7 @@ $$
 
 ### Practical Mode Selection
 
-- **Interactive F# coding / Time-Weighted (`rfs mcp`)**: Sets `anthropic/alwaysLoad: true` on all `6` tools (`~761` schema tokens) so smaller/faster models immediately use `rfs_check` instead of spawning `dotnet build`.
+- **Interactive F# coding / Time-Weighted (`rfs mcp`)**: Sets `anthropic/alwaysLoad: true` on all tools (`~761` schema tokens measured for the first `6`, before `rfs_ranvier`) so smaller/faster models immediately use `rfs_check` instead of spawning `dotnet build`.
 - **Small or mixed-language repos (`rfs mcp --no-always-load`)**: Omits `anthropic/alwaysLoad` so MCP clients using deferred tool search only pull `rfs_*` schemas when F# tasks occur (`1.09x` $V_{80T}$ on `QuestPDF.FSharp` A, `1.18x` $V_{80C}$ on `QuestPDF.FSharp` B).
 - **Automated swarms / Cost-Weighted (`rfs` CLI)**: `0` MCP schema tokens on non-F# turns and lowest token cost (`0.88x` total tokens overall, `1.28x` $V_{80T}$ / `1.33x` $V_{80C}$ on large read-only analysis, `1.27x` $V_{80C}$ on large edit loops).
 
@@ -163,30 +163,55 @@ All file line/column arguments are **1-based** and can be written either as `<fi
 
 | Command | Syntax & Flags | Behavior |
 | :--- | :--- | :--- |
-| `check` | `rfs check [<file-or-project>] [--file <f>] [--project <name>] [--errors-only \| --all] [--no-downstream] [--fail-on-error]` | Incremental compiler diagnostics from disk; checks referencing projects unless `--no-downstream` is passed. Default severity is `warning` (`error` + `warning`). Exits `1` on errors when `--fail-on-error` is passed, and `1` with or without it when a project of the workspace failed to load or the workspace has no F# project. |
+| `check` | `rfs check [<file-or-project>] [--file <f>] [--project <name>] [--errors-only \| --all] [--no-downstream] [--no-ranvier] [--fail-on-error]` | Incremental compiler diagnostics from disk; checks referencing projects unless `--no-downstream` is passed. Default severity is `warning` (`error` + `warning`). Exits `1` on errors when `--fail-on-error` is passed, and `1` with or without it when a project of the workspace failed to load or the workspace has no F# project. In a project that references Ranvier, violated hazards are added as `<path>:<line>:<col> warning RVR00n: <message>` rows; they count as warnings, `--errors-only` hides them, and `--no-ranvier` turns them off for this check. |
 | `symbol` | `rfs symbol <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>]` | Returns qualified symbol name, resolved 1-based location, inferred type signature, XML doc summary, definition, type definition, and implementations. |
 | `refs` | `rfs refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only \| --incoming \| --outgoing] [--max <n>]` | Alias: `references`. Workspace-wide uses and/or call hierarchy (`mode`: `all`, `uses`, `incoming`, `outgoing`; default `max` = `100`). |
 | `search` | `rfs search [<query>] [--file <file>] [--max <n>]` | With `--file`, returns hierarchical file outline (optionally filtered by `query`); otherwise searches workspace symbols across loaded projects (`max` = `50`). |
 | `rename` | `rfs rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run \| --apply]` | Semantically renames a symbol across loaded projects, applying edits to disk by default (use `--dry-run` to preview edits without writing) and reporting post-rename error count. |
-| `status` | `rfs status [--reload \| -r] [--json]` | Reports workspace ID, daemon PID, uptime, working set MB, loaded/failed project count, source file count, promoted files, and Ranvier counters. `--reload` forces full workspace reload. |
-| `mcp` | `rfs mcp [--workspace <dir>] [--no-always-load]` | Runs the MCP stdio server over newline-delimited JSON-RPC. |
+| `status` | `rfs status [--reload \| -r] [--json]` | Reports workspace ID, daemon PID, uptime, working set MB, loaded/failed project count, source file count, promoted files, a `ranvier:` line (`on`, `nocache` or `off`, projects analysed and built, files from the cache), and Ranvier counters. `--reload` forces full workspace reload. |
+| `ranvier` | `rfs ranvier status` \| `graph [<file>] [--project <p>] [--max <n>]` \| `at <file>:<line>[:<col>]` \| `find <name> [<file>] [--project <p>]` \| `hazards [<file>] [--project <p>] [--code <RVR00n>] [--all]` | The reactive graph of projects that reference Ranvier, as text (see [the format study](research/2026-11-30-ranvier-graph-format-study.md)). `hazards` lists violated and unknown checks, each unknown with its reason; `--all` adds proven ones. |
+| `mcp` | `rfs mcp [--workspace <dir>] [--no-always-load] [--no-ranvier]` | Runs the MCP stdio server over newline-delimited JSON-RPC. |
 | `daemon` | `rfs daemon status` \| `reap [--force] [--include-lsp]` \| `kill [--all]` \| `run [--idle-timeout <sec>] [--foreground]` | Inspects leases/processes, reaps stale/orphaned records, shuts down one workspace daemon or all daemons (`--all`), or runs the daemon process directly. |
 | Meta | `rfs --version`, `rfs --help`, `rfs help` | Prints installed `Ranvier.FSharp.Agent` version or CLI usage. |
+
+### The Ranvier analysis
+
+- **When it runs:** for a project whose references include `Ranvier.dll`, directly or transitively. Other projects are not analysed. `RFS_RANVIER` (see Environment Variables) turns it off.
+- **Notes `check` may print:**
+  - `ranvier: the first analysis is under way (<k> of <n> projects built); hazards are not shown yet`
+  - `ranvier: the analysis is still running after 30 s; hazards are not shown`
+  - `ranvier: <project> has errors; its hazards are shown once they are fixed`
+- **Why text:** `rfs ranvier` prints lines, one fact per line, with a legend in its usage and in the `rfs_ranvier` description; see [the format study](research/2026-11-30-ranvier-graph-format-study.md). Sample:
+
+  ```text
+  $ rfs ranvier at Hazards.fs:16
+  Hazards.fs
+  16:5 set y in twoWrites [top] -> effect at line 13
+    RVR002 violated: Unbatched writes: if `x` and `y` both change, the effect at line 13 runs twice and sees the state in between. Wrap the writes in `batch`.
+
+  $ rfs ranvier find loop
+  Hazards.fs
+  6:20 signal loop at-init
+    read by: effect at line 7
+    set by: 7:46 looper
+  ```
+- **Cost:** the daemon's own figures are in `results/reactive/rfs.md` (measured there). The LSP server's startup cost is in `results/reactive/cache.md`, and its edit latency in `results/reactive/cost-gate.md`.
 
 ---
 
 ## 6. MCP Tool Reference
 
-All 6 MCP tools auto-sync changed files from disk and reuse the persistent workspace daemon.
+All 7 MCP tools auto-sync changed files from disk and reuse the persistent workspace daemon.
 
 | MCP Tool | Required Params | Optional Params & Defaults | Output |
 | :--- | :--- | :--- | :--- |
-| `rfs_check` | *(none)* | `file`, `project`, `severity` (`"warning"`, or `"error"` / `"all"`), `downstream` (`true`) | Sorted diagnostics `relPath:line:col severity code: message` + summary line: `N errors, M warnings (checked P project(s), F file(s) in Tms; rechecked D declaration(s) and K file(s), the rest unchanged)`. When a project failed to load, a `project-load-failed <project>: <cause>` line per project and the summary `incomplete: K project(s) failed to load; N errors, M warnings in the rest (...)`. |
+| `rfs_check` | *(none)* | `file`, `project`, `severity` (`"warning"`, or `"error"` / `"all"`), `downstream` (`true`), `ranvier` (`true`; `false` leaves out the Ranvier hazards and skips the wait for the analysis) | Sorted diagnostics `relPath:line:col severity code: message` + summary line: `N errors, M warnings (checked P project(s), F file(s) in Tms; rechecked D declaration(s) and K file(s), the rest unchanged)`. When a project failed to load, a `project-load-failed <project>: <cause>` line per project and the summary `incomplete: K project(s) failed to load; N errors, M warnings in the rest (...)`. |
 | `rfs_symbol` | `file`, `line` | `column` (1-based), `symbol` (identifier/operator name; scans ±5 lines, disambiguates ties by closest `column` or first match) | `symbol`, `type`, optional `doc`, `definition`, `typeDefinition`, `implementations`. |
 | `rfs_references` | `file`, `line` | `column`, `symbol`, `mode` (`"all"`, `"uses"`, `"incoming"`, `"outgoing"`), `maxResults` (`100`, max `500`) | Grouped cross-project uses and/or incoming/outgoing calls with line snippets. |
 | `rfs_search` | *(none)* | `query`, `file`, `maxResults` (`50`, max `500`) | Hierarchical syntax outline (if `file` is given) or workspace-wide symbol search. |
 | `rfs_rename` | `file`, `line`, `newName` | `column`, `symbol`, `apply` (`true`; set `false` for dry-run preview) | Touched file count, edited locations, and immediate post-rename diagnostic summary. |
-| `rfs_status` | *(none)* | `reload` (`false`) | Workspace root/ID, daemon PID/RAM, project load status, and `ProjectGraph` counters. |
+| `rfs_status` | *(none)* | `reload` (`false`) | Workspace root/ID, daemon PID/RAM, project load status, `ProjectGraph` counters, and a `ranvier:` line (`on`, `nocache` or `off`, projects analysed, files from the cache). |
+| `rfs_ranvier` | `action` (`status`, `graph`, `at`, `find`, `hazards`) | `file` (required for `at`), `project`, `line`, `column`, `name` (`find`), `max` (`graph`), `code` (`hazards`), `all` (`hazards`) | Text lines, one fact per line, with a legend; see [the format study](research/2026-11-30-ranvier-graph-format-study.md). |
 
 ---
 
@@ -208,6 +233,7 @@ Override auto-discovery with a semicolon- or comma-separated list of project pat
 | `RFS_STATE_DIR` | `%LOCALAPPDATA%\ranvier-fsharp\rfs-agent` (Windows) or `$XDG_RUNTIME_DIR` / `/tmp/ranvier-fsharp/rfs-agent-<uid>` | Directory storing daemon leases, process records, and lock files. Override in CI or tests to isolate daemons. |
 | `RFS_IDLE_TIMEOUT_SECONDS` | `1800` (`30` minutes) | Seconds without CLI/MCP activity or active MCP leases before the daemon exits cleanly. |
 | `RFS_PROJECTS` | *(unset)* | Explicit `;`- or `,`-delimited list of `.fsproj` paths to load instead of `WorkspacePeek`. |
+| `RFS_RANVIER` | `on` | `on`, `nocache` (no cache read or write) or `off` (no analysis). Read when the daemon starts, so a change needs `rfs daemon kill` (ask the user first). The analysis runs only for projects whose references include `Ranvier.dll`; its cache is `<workspace>/.ionide/ranvier/rfs/`, with a `.gitignore` holding `*`. |
 
 ---
 

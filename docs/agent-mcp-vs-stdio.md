@@ -9,7 +9,7 @@ Across controlled direct transport microbenchmarks and **28 `claude --model haik
 - **Persistent daemon beats cold process invocation by 145x–2,300x on type-checking (`check`)** and prevents agent timeouts on large multi-project `edit -> diagnostic -> fix` cycles (`ranvier-fsharp` Workflow B: `baseline-no-rfs` timed out at `240,115 ms`, whereas warm daemon arms finished in `37,462 ms – 78,532 ms` with `1.00` correctness and clean builds).
 - **MCP (`mcp-daemon-always`) vs. Stdio CLI (`stdio-daemon`) trade-off**:
   - **MCP over a warm persistent pipe** eliminates per-call .NET process startup (`~100 ms`), delivering **5–9 ms `rfs_check`**, **17–399 ms `rfs_symbol`**, and **20–63 ms `rfs_references`** responses vs. `99–115 ms`, `3,608–6,187 ms`, and `165–188 ms` over CLI spawns. In Large `edit -> diagnostic -> fix` (`ranvier-fsharp` Workflow B), `mcp-daemon-always` completed in **`37,462 ms` (warm)** and **`38,852 ms` (cold)** — roughly **1.9x–3.2x faster** than `stdio-daemon` (`71,900 ms` warm / `123,889 ms` cold) because direct schema access encouraged incremental `rfs_check` verification without redundant full MSBuild loops.
-  - **Stdio CLI + Daemon (`stdio-daemon`)** wins on **dollar cost and token efficiency for read-heavy analysis on large repositories** (`ranvier-fsharp` Workflow A: **`104,661` tokens / `$0.0059` / `17,872 ms`** vs. `319,444` tokens / `$0.0097` for `mcp-daemon-always`) and avoids upfront schema tokens (`~761` tokens across 6 tools) and prompt-cache write amplification when only a shell tool is needed.
+  - **Stdio CLI + Daemon (`stdio-daemon`)** wins on **dollar cost and token efficiency for read-heavy analysis on large repositories** (`ranvier-fsharp` Workflow A: **`104,661` tokens / `$0.0059` / `17,872 ms`** vs. `319,444` tokens / `$0.0097` for `mcp-daemon-always`) and avoids upfront schema tokens (`~761` tokens across the first 6 tools, measured before `rfs_ranvier`) and prompt-cache write amplification when only a shell tool is needed.
   - **Deferred MCP (`--no-always-load`)** reduces initial prompt overhead on Small/Medium read-only lookups (`QuestPDF.FSharp` A: `12,441 ms`, `$0.0044`, `1.00` F1) while retaining sub-50 ms warm MCP calls once discovered, making **one shared daemon + dual frontend (`rfs mcp` and `rfs <cmd>`)** the optimal architecture.
 
 ---
@@ -37,7 +37,7 @@ Agent / User
   │      rename | status                     ▼
   │                                  Named Pipe Client (`rfs-daemon-<stateHash>-<wsHash>`)
   └──▶ `rfs mcp` (MCP stdio proxy) ──────────┤   auto-spawns via Win32 CreateProcessW
-         6 tools (`rfs_*`) over JSON-RPC     │   (`bInheritHandles = false`, `0x08000200`)
+         6 tools (`rfs_*`; 7 with `rfs_ranvier`) over JSON-RPC     │   (`bInheritHandles = false`, `0x08000200`)
                                              ▼
                                   Detached Daemon (`rfs daemon run`)
                                     ├─ SemanticEngine (Ranvier GraphHost + Workspace + PositionResolver)
@@ -81,7 +81,7 @@ Agent / User
 | `rfs refs <file>[:<line>[:<col>]] [<line>] [--symbol <name>] [--uses-only\|--incoming\|--outgoing] [--max <n>]` | Workspace-wide semantic references and call hierarchy. |
 | `rfs search [<query>] [--file <file>] [--max <n>]` | File syntax outline (when `--file` is set) or symbol search across loaded projects. |
 | `rfs rename <file>[:<line>[:<col>]] [<line>] <new-name> [--symbol <name>] [--dry-run]` | Cross-project semantic rename with post-edit diagnostic verification. |
-| `rfs mcp [--workspace <dir>] [--no-always-load]` | Start stdio MCP server exposing `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`. |
+| `rfs mcp [--workspace <dir>] [--no-always-load] [--no-ranvier]` | Start stdio MCP server exposing `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`, `rfs_ranvier` (`--no-ranvier` leaves out the last). |
 | `rfs daemon status \| reap [--force] [--include-lsp] \| kill [--all]` | Inspect, reap stale processes, or shut down workspace daemons. |
 
 ### MCP Client Configuration
@@ -115,7 +115,7 @@ Experiments had two parts (`claude --model haiku`, isolated `--strict-mcp-config
 
 - **Part 1 (Direct Transport & Lifecycle Microbenchmark)**: Direct CLI spawns vs. `ModelContextProtocol.Core 2.4.0` `McpClient` (`alwaysLoad` vs. deferred) over the same warm daemon, plus incremental edit promotion and stale-process reaper tests.
 - **Part 2 (28 Controlled Agent Trials)**:
-  - **4 Arms**: `baseline-no-rfs` (no `rfs` on `PATH`), `stdio-daemon` (`rfs` CLI + short system instruction), `mcp-daemon-always` (6 tools with `anthropic/alwaysLoad: true`), `mcp-daemon-deferred` (6 tools without `alwaysLoad`).
+  - **4 Arms**: `baseline-no-rfs` (no `rfs` on `PATH`), `stdio-daemon` (`rfs` CLI + short system instruction), `mcp-daemon-always` (the first 6 tools, before `rfs_ranvier`, with `anthropic/alwaysLoad: true`), `mcp-daemon-deferred` (the first 6 tools, before `rfs_ranvier`, without `alwaysLoad`).
   - **Workflow A (Read-Only Semantic Analysis)**: Exact inferred signatures and workspace-wide symbol usage/file sets scored against `rfs refs` / `rfs symbol` ground-truth oracles (signature + F1 score).
   - **Workflow B (Edit -> Diagnostic -> Fix)**:
     - `QuestPDF.FSharp`: Add leading `coalesce: bool` parameter to `Schedule.trigger`, update all production/test callers to pass `true`, clean solution build.
@@ -150,7 +150,7 @@ Experiments had two parts (`claude --model haiku`, isolated `--strict-mcp-config
 | `ranvier-fsharp` | `search` | 128 | 17 | 13 | 7.5x – 9.8x | 103 B |
 | `ranvier-fsharp` | `check` (1st edit) | 233 | 51 | 46 | 4.6x – 5.1x | 83 B |
 
-- **MCP Handshake & Schema Cost**: `6` tools total `3,044 B` (`~761` approx tokens, handshake `184–282 ms`) in `alwaysLoad` mode, or `2,894 B` (`~723` approx tokens, handshake `178–184 ms`) when `_meta["anthropic/alwaysLoad"]` is omitted.
+- **MCP Handshake & Schema Cost** (measured for the first `6` tools, before `rfs_ranvier`): `6` tools total `3,044 B` (`~761` approx tokens, handshake `184–282 ms`) in `alwaysLoad` mode, or `2,894 B` (`~723` approx tokens, handshake `178–184 ms`) when `_meta["anthropic/alwaysLoad"]` is omitted.
 - **Incremental `ProjectGraph` Promotion Counts** after 2 synthetic edits + revert:
   - `QuestPDF.FSharp`: `promotedFiles=2`, `declCheckedCount=37`, `adoptedChecks=37`, `fileLevelChecks=78`.
   - `SageTUI`: `promotedFiles=2`, `declCheckedCount=33`, `adoptedChecks=33`, `fileLevelChecks=69`.
