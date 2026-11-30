@@ -420,7 +420,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                for h in hazards ->
                    (severityRank FSharpDiagnosticSeverity.Warning, relPath h.Path, h.Line, h.Column - 1),
                    $"%s{relPath h.Path}:%d{h.Line}:%d{h.Column} warning %s{h.Code}: %s{singleLineMessage h.Message}" |]
-            |> Array.sortBy fst
+            |> Seq.sortBy fst
+            |> Array.ofSeq
 
         let shown =
             rows
