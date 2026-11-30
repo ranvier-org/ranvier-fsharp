@@ -13,8 +13,9 @@ open ModelContextProtocol.Protocol
 open ModelContextProtocol.Server
 open Rfs.Agent
 
-let private withInProcessClient
+let private withInProcessClientR
     (alwaysLoad: bool)
+    (ranvier: bool)
     (dispatch: JsonObject -> CancellationToken -> Task<Result<string, string>>)
     (body: McpClient -> Task)
     =
@@ -22,7 +23,7 @@ let private withInProcessClient
         let toServer = Pipe()
         let toClient = Pipe()
         use cts = new CancellationTokenSource()
-        let options = McpServerHost.createOptions dispatch alwaysLoad
+        let options = McpServerHost.createOptions dispatch alwaysLoad ranvier
         use serverTransport = new StreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream())
         let server = McpServer.Create(serverTransport, options)
         let running = server.RunAsync cts.Token
@@ -39,6 +40,9 @@ let private withInProcessClient
             with _ ->
                 ()
     }
+
+let private withInProcessClient alwaysLoad dispatch body =
+    withInProcessClientR alwaysLoad false dispatch body
 
 let private callTool (client: McpClient) (name: string) (argsJson: string) =
     use doc = JsonDocument.Parse argsJson
@@ -84,6 +88,29 @@ let tests =
 
                         for tool in tools do
                             Expect.isNull tool.ProtocolTool.Meta $"{tool.Name} has null Meta when deferred"
+                    })
+        }
+
+        testTask "lists rfs_ranvier as the seventh tool with the format legend, and omits it when ranvier=false" {
+            let dummyDispatch _ _ = Task.FromResult(Ok "ok")
+
+            do!
+                withInProcessClientR true true dummyDispatch (fun client ->
+                    task {
+                        let! tools = client.ListToolsAsync()
+                        Expect.equal tools.Count 7 "7 tools registered"
+                        let tool = tools |> Seq.find (fun t -> t.Name = "rfs_ranvier")
+                        Expect.stringContains tool.Description RanvierFormat.legend "description holds the legend"
+                        let required = tool.ProtocolTool.InputSchema.GetProperty("required").EnumerateArray() |> Seq.map _.GetString() |> List.ofSeq
+                        Expect.equal required [ "action" ] "action is required"
+                    })
+
+            do!
+                withInProcessClientR true false dummyDispatch (fun client ->
+                    task {
+                        let! tools = client.ListToolsAsync()
+                        Expect.equal tools.Count 6 "6 tools registered"
+                        Expect.isFalse (tools |> Seq.exists (fun t -> t.Name = "rfs_ranvier")) "no rfs_ranvier"
                     })
         }
 

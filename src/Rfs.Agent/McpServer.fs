@@ -49,6 +49,7 @@ module internal McpServerHost =
     let createOptions
         (dispatch: JsonObject -> CancellationToken -> Task<Result<string, string>>)
         (alwaysLoad: bool)
+        (ranvier: bool)
         : McpServerOptions =
         let meta = alwaysLoadMeta alwaysLoad
 
@@ -100,6 +101,15 @@ module internal McpServerHost =
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
                 """{"type":"object","properties":{"reload":{"type":"boolean"}}}"""
                 "status" ]
+            @ (if ranvier then
+                   [ makeTool
+                         "rfs_ranvier"
+                         ("Ranvier reactive graph of projects that reference Ranvier, as compact text: status; graph of a file, project or workspace (violated hazards first); at a 1-based file line, every node, write and field with its neighbours; find a node by name; hazards with verdicts and reasons. "
+                          + RanvierFormat.legend)
+                         """{"type":"object","properties":{"action":{"type":"string","enum":["status","graph","at","find","hazards"]},"file":{"type":"string","description":"Optional .fs path (graph, find, hazards); required for at"},"project":{"type":"string","description":"Optional project name or path (not with file)"},"line":{"type":"integer","minimum":1,"description":"1-based line (at)"},"column":{"type":"integer","minimum":1},"name":{"type":"string","description":"Node name (find)"},"max":{"type":"integer","minimum":1,"description":"Most lines of graph output"},"code":{"type":"string","description":"Hazard code such as RVR002 (hazards)"},"all":{"type":"boolean","description":"Include held hazards (hazards)"}},"required":["action"]}"""
+                         "ranvier" ]
+               else
+                   [])
 
         let toolMap =
             toolsAndHandlers
@@ -126,7 +136,7 @@ module internal McpServerHost =
             Handlers = McpServerHandlers(ListToolsHandler = listTools, CallToolHandler = callTool)
         )
 
-    let runAsync (workspaceRoot: string) (alwaysLoad: bool) (ct: CancellationToken) : Task<int> =
+    let runAsync (workspaceRoot: string) (alwaysLoad: bool) (ranvier: bool) (ct: CancellationToken) : Task<int> =
         task {
             let wsRoot = WorkspaceRoot.canonical workspaceRoot
             let wsId = WorkspaceRoot.workspaceId wsRoot
@@ -185,7 +195,7 @@ module internal McpServerHost =
                 }
 
             try
-                let options = createOptions dispatch alwaysLoad
+                let options = createOptions dispatch alwaysLoad ranvier
                 use transport = new StreamServerTransport(rawIn, rawOut, "ranvier-fsharp")
                 let server = McpServer.Create(transport, options)
                 do! server.RunAsync ct
