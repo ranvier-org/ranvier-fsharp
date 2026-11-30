@@ -324,5 +324,30 @@ let tests =
                 finally
                     deleteTemp root
             }
+
+            testTask "types lists the inferred types of a file" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    Fixtures.build appProj
+                    File.AppendAllText(libFs, "\nlet total = 1 + 2\n")
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+
+                        match! engine.TypesAsync(libFs, None, CancellationToken.None) with
+                        | Error e -> failtest $"TypesAsync failed: {e}"
+                        | Ok txt ->
+                            printfn "rfs types:\n%s" txt
+                            let rows = txt.Replace("\r\n", "\n").Split('\n')
+                            Expect.isTrue (rows |> Array.exists (fun r -> System.Text.RegularExpressions.Regex.IsMatch(r, @"^\d+:\d+ total: int$"))) "a row for total: int"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
         ]
     )

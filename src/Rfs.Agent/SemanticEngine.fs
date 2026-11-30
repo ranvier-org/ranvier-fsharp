@@ -1419,6 +1419,74 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                     return Ok(sb.ToString())
             })
 
+    member _.TypesAsync(rawFile: string, lines: (int * int) option, ct: CancellationToken) : Task<Result<string, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let srcLines = (File.ReadAllText fullPath).Split('\n') |> Array.map (fun l -> l.TrimEnd '\r')
+
+                        let first, last =
+                            match lines with
+                            | Some(a, b) -> max 1 (min a b), min srcLines.Length (max a b)
+                            | None -> 1, srcLines.Length
+
+                        let range: Ionide.LanguageServerProtocol.Types.Range =
+                            { Start = { Line = uint32 (first - 1); Character = 0u }
+                              End = { Line = uint32 (max (first - 1) (last - 1)); Character = 10000u } }
+
+                        let config = { TypeAnnotations = true; ParameterNames = true; DisableLongTooltip = false }
+                        let! hintsOpt = InlayHints.provide config graph fullPath range ct
+                        let hints = defaultArg hintsOpt [||]
+                        let cap = 300
+
+                        let label (h: InlayHint) =
+                            match h.Label with
+                            | U2.C1 s -> s
+                            | U2.C2 parts -> parts |> Array.map (fun p -> p.Value) |> String.concat ""
+
+                        let rows =
+                            hints
+                            |> Array.sortBy (fun h -> h.Position.Line, h.Position.Character)
+                            |> Array.map (fun h ->
+                                let l0 = int h.Position.Line
+                                let c0 = int h.Position.Character
+                                let pos = $"%d{l0 + 1}:%d{c0 + 1}"
+
+                                if h.Kind = Some InlayHintKind.Type then
+                                    let lineText = if l0 < srcLines.Length then srcLines[l0] else ""
+                                    let e = min c0 lineText.Length
+                                    let mutable s = e
+
+                                    while s > 0 && (Char.IsLetterOrDigit lineText[s - 1] || lineText[s - 1] = '_' || lineText[s - 1] = '\'') do
+                                        s <- s - 1
+
+                                    $"%s{pos} %s{lineText.Substring(s, e - s)}%s{label h}"
+                                else
+                                    $"%s{pos} %s{label h}")
+
+                        let sb = StringBuilder()
+
+                        for r in rows |> Array.truncate cap do
+                            sb.AppendLine r |> ignore
+
+                        if rows.Length > cap then
+                            sb.AppendLine($"+%d{rows.Length - cap} more") |> ignore
+
+                        if rows.Length = 0 then
+                            return Ok $"No type or parameter hints in %s{relPath fullPath}."
+                        else
+                            return Ok(sb.ToString().TrimEnd())
+            })
+
     member _.Dispose() =
         try
             match Volatile.Read &service with

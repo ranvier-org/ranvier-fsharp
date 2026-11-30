@@ -71,6 +71,7 @@ module internal Cli =
               "  search [<query>] [--file <file>] [--max <n>]"
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
               "  fix <file>:<line>[:<col>] [--symbol <name>] [--apply <n|title>]   list the code actions offered there; --apply applies one"
+              "  types <file> [--lines <a>-<b>]   inferred types and parameter names of a file (inlay hints)"
               "  status [--json] [--reload]"
               "  ranvier status | graph [<file>] | at <file>:<line>[:<col>] | find <name> [<file>] | hazards [<file>]   (run `rfs ranvier` for usage)"
               ""
@@ -232,6 +233,37 @@ module internal Cli =
             | None -> Error $"Missing 1-based <line> number for file '%s{file}'."
             | Some line when line < 1 -> Error $"Line number must be >= 1 (got %d{line})."
             | Some line -> Ok(file, line, colOpt, symOpt, List.ofSeq extras)
+
+    /// `<file> [--lines <a>-<b>] [--check]`: the arguments of `types` and `format`. Returns the file, the line range and whether `--check` was given.
+    let private parseFileLinesArgs (command: string) (args: string list) : Result<string * (int * int) option * bool, string> =
+        let mutable file: string option = None
+        let mutable lines: (int * int) option = None
+        let mutable check = false
+        let mutable error: string option = None
+        let mutable cur = args
+
+        while error.IsNone && not cur.IsEmpty do
+            match cur with
+            | "--lines" :: v :: rest ->
+                match JsonUtil.parseLineRange v with
+                | Some r -> lines <- Some r
+                | None -> error <- Some $"--lines expects <a>-<b> (1-based, inclusive); got '%s{v}'."
+
+                cur <- rest
+            | "--check" :: rest ->
+                check <- true
+                cur <- rest
+            | x :: rest when file.IsNone && not (isFlag x) ->
+                file <- Some x
+                cur <- rest
+            | x :: _ ->
+                error <- Some $"Unexpected argument in %s{command}: %s{x}"
+            | [] -> ()
+
+        match error, file with
+        | Some e, _ -> Error e
+        | None, None -> Error $"Expected <file> for %s{command}."
+        | None, Some f -> Ok(f, lines, check)
 
     let private callDaemon (wsRoot: string) (req: JsonObject) (failOnErrorCount: bool) : Task<int> =
         task {
@@ -636,6 +668,19 @@ module internal Cli =
                     | Ok(_, _, _, _, extras) ->
                         Console.Error.WriteLine("Unexpected arguments in fix: " + String.Join(" ", extras))
                         return 1
+
+                | "types" :: typesArgs ->
+                    match parseFileLinesArgs "types" typesArgs with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, lines, _) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "types"
+                        req["file"] <- JsonValue.Create file
+                        lines |> Option.iter (fun (a, b) -> req["lines"] <- JsonValue.Create $"%d{a}-%d{b}")
+                        return! callDaemon wsRoot req false
 
                 | unknown :: _ ->
                     Console.Error.WriteLine $"Unknown command '%s{unknown}'. Run 'rfs --help' for usage."

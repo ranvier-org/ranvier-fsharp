@@ -102,6 +102,11 @@ module internal McpServerHost =
                 """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"apply":{"type":"string","description":"Number or title of a listed action to apply to disk; omit to list"}},"required":["file","line"]}"""
                 "fix"
               makeTool
+                "rfs_types"
+                "Inferred types and parameter names of a file as the editor shows them as inlay hints: one row per binding as '<line>:<col> <name>: <type>' (parameter hints as '<line>:<col> <param> ='), at most 300 rows. Pass lines such as 10-40 to narrow."
+                """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"}},"required":["file"]}"""
+                "types"
+              makeTool
                 "rfs_status"
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
                 """{"type":"object","properties":{"reload":{"type":"boolean"}}}"""

@@ -117,4 +117,13 @@ let tests =
                 | Ok _ -> failtest $"Expected Error for %A{words}"
                 | Error e -> Expect.stringContains e "rfs ranvier" $"usage named for %A{words}"
         }
+
+        test "parseLineRange reads a-b in order and refuses anything else" {
+            Expect.equal (JsonUtil.parseLineRange "10-20") (Some(10, 20)) "a-b"
+            Expect.equal (JsonUtil.parseLineRange "20-10") (Some(10, 20)) "reordered"
+            Expect.equal (JsonUtil.parseLineRange "7") (Some(7, 7)) "one line"
+            Expect.isNone (JsonUtil.parseLineRange "0-3") "zero"
+            Expect.isNone (JsonUtil.parseLineRange "a-b") "words"
+            Expect.isNone (JsonUtil.parseLineRange "1-2-3") "three parts"
+        }
     ]

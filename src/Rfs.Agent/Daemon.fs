@@ -218,6 +218,29 @@ module internal DaemonDispatch =
                         resp["error"] <- JsonValue.Create "fix requires 'file' and 'line' (1-based integer)."
                         return resp
 
+                | "types" ->
+                    match JsonUtil.str req "file", JsonUtil.lineRange req with
+                    | _, Error msg ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create msg
+                        return resp
+                    | Some file, Ok lines ->
+                        let! res = engine.TypesAsync(file, lines, ct)
+
+                        match res with
+                        | Ok txt ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | None, _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "types requires 'file' (string)."
+                        return resp
+
                 | other ->
                     resp["ok"] <- JsonValue.Create false
                     resp["error"] <- JsonValue.Create $"Unknown daemon operation: '%s{other}'."
