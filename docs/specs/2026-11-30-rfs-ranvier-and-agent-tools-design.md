@@ -1,6 +1,6 @@
 # rfs: the Ranvier analysis and the editor's other features for agents
 
-Status: design, for approval. Branch `feat/rfs-ranvier`, stacked on `feat/vscode-extension` (PR 27).
+Status: approved. Branch `feat/rfs-ranvier`, on `main`. The plan is `docs/plans/2026-11-30-rfs-ranvier.md`.
 
 ## Why
 
