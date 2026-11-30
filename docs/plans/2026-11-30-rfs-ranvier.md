@@ -7,7 +7,7 @@
 **Architecture:**
 - **One analysis.** The rfs daemon's `SemanticEngine` hosts the server's own `ReactiveService` on its `GraphHost` and `Workspace`. It starts the service once a load finds a project that references `Ranvier.dll`, with a 100 ms quiet period and its own cache folder.
 - **Following the disk.** After every disk sync the engine calls the service's new `Changed(paths)` with the changed sources.
-- **Answers.** A check waits for the service to go idle, then adds each reported project's violated hazards as warnings. The `rfs ranvier` actions answer from `GraphExport` and `RanvierHints`.
+- **Answers.** A check waits for the service to go idle, then adds each reported project's violated hazards as warnings. The `rfs ranvier` actions take `GraphExport`'s wire graph and render it in a compact text format made for agents. The renderer is a pure module over the wire types.
 - **Loading.** Every function that names an `Rfs.Reactive` type sits in two `NoInlining` modules, so a workspace without Ranvier never loads `Rfs.Reactive.dll`.
 
 **Tech stack:** F# 10, the FCS fork, Expecto, ModelContextProtocol, System.Text.Json (daemon wire) and Newtonsoft (`GraphExport` arguments).
@@ -49,12 +49,13 @@
   - Commit with `git commit -F <file>`, ending in `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
   - No version edits.
 - **Tool count:** seven MCP tools after PR 1, ten after PR 2.
+- **The `rfs ranvier` format:** the design's "The format" section binds every task that prints the graph: its six rules, its item shapes and its caps. There is no JSON output.
 
 ## Review Focus
 
 1. **A check right after a reload.** Every graph is replaced, so the first-walk rule applies again. The check returns, and never reports the old graph's hazards. *Test in Task 3.*
 2. **A source file linked into two projects.** Each hazard is printed once. *Test in Task 3, on `RanvierAgent.distinct`.*
-3. **`rfs status --reload` while a walk is held.** After the release, the hazards appear and each project shows once in `rfs ranvier status`. *Test in Task 4.*
+3. **`rfs status --reload` while a walk is held.** After the release, the hazards appear and each project shows once in `rfs ranvier status`. *Test in Task 5.*
 4. **The daemon's idle shutdown during a walk.** Disposing the engine while a walk is held returns within 10 s. *Test in Task 2.*
 5. **An analysed project that references another.** The warm start's cache keys for the referencing project hit. *Checked by measurement 17 on ranvier-fsharp, where most projects reference `Rfs.Checker`. A fixture of its own is left for later.*
 
@@ -193,118 +194,165 @@
 - [ ] **Step 4: Run them and see them pass,** then run the `SemanticEngine` and `CheckReport` lists.
 - [ ] **Step 5: Commit** with `feat(agent): rfs check reports the Ranvier hazards`.
 
-### Task 4: The `ranvier` daemon op and the `rfs status` line
+### Task 4: The compact format
 
 **Files:**
-- Create: `src/Rfs.Agent/RanvierCommands.fs`, after `RanvierAnalysis.fs`
+- Create: `src/Rfs.Agent/RanvierFormat.fs`, after `RanvierAnalysis.fs`
+- Test: create `tests/Rfs.Agent.Tests/RanvierFormatTests.fs`, registered before `RanvierTests.fs`
+
+**Interfaces:**
+- **Pure.** The module is pure over `Rfs.GraphProtocol` values (`P.Graph`, `P.Node`, `P.Read`, `P.Write`, `P.Field`, `P.Hazard`). That protocol names no `Rfs.Reactive` type, so no `NoInlining` is needed, and the tests build graphs by hand.
+- **Paths** are made relative with `WorkspaceRoot.relativePath`.
+- **Columns:** protocol columns are 0-based, and every printed column is 1-based.
+- Produces `module internal RanvierFormat`:
+  - `wakes: P.Graph -> P.Write -> string list`: the ids of the nodes reachable from the write's targets along `reads` (source to reader), signals and editables left out, in the order they are first reached. *Ruling: this is derived from the wire graph, so the module stays pure. It follows the same reads the write hint follows.*
+  - `graph: root: string -> P.Graph -> max: int -> string`:
+    - **The header:** scope and project names, the node, write and field counts, and the violated, unknown and proven counts.
+    - **The sections,** in order: `violated:`, `nodes:`, `writes:`, `fields:`. A section with nothing in it is left out.
+    - **One file:** the header names the file, and items are indented two spaces.
+    - **Several files:** each section groups its items under a two-space file line, with the items at four spaces.
+    - **Caps:** each list stops at `max`, then `+<n> more`. `truncated` or `totalNodes` above the nodes given adds `+<n> nodes left out of the scope`.
+  - `items: root: string -> P.Graph -> ids: string list -> why: Map<string, string list> -> string`: the `at` and `find` answer. The items are grouped under file lines, each item with its neighbour lines, in the design's shapes:
+    - a node: `read by:` and `set by:`;
+    - a write: its checks as `<code> violated: <message>`, `<code> unknown: <why>` or `<code> proven`;
+    - any item: `why:` lines from `why[id]`.
+
+    At most 20 items, then `+<n> more`.
+  - `hazards: root: string -> P.Graph -> code: string option -> all: bool -> max: int -> string`: violated checks, then unknown ones with `why:`, then, with `all`, proven ones. They are grouped by file under a header with the counts.
+- **References** follow design rule 3. "The answer" means the nodes of the `P.Graph` passed in. An unknown write target prints as `?`, and a read made on some runs only as `<ref>?`.
+
+- [ ] **Step 1: Write the failing tests** (design test 5). Each builds a small `P.Graph` by hand.
+  - Two nodes labelled `x` in `A.fs` print as `x@3` and `x@7` when a third node reads both.
+  - A node in `B.fs` read from `A.fs` prints as `y@B.fs:4`.
+  - A node with every flag false prints `<l>:<c> signal s` and nothing more.
+  - `graph` with `max = 1` over three nodes ends its `nodes:` section with `+2 more`.
+  - `violated:` comes before `nodes:`.
+  - `wakes` of a write to `s`, where memo `m` reads `s` and effect `e` reads `m`, is `[m; e]`.
+  - `items` for a signal shows `read by:` and `set by: <l>:<c> <definition>`. For a write with a proven check, it shows `<code> proven`.
+  - `hazards` with `code = Some "RVR003"` lists only RVR003. Without `all`, no proven check appears.
+- [ ] **Step 2: Run them and see them fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and see them pass:** `--filter-test-list RanvierFormat`.
+- [ ] **Step 5: Commit** with `feat(agent): a compact text format for the Ranvier graph`.
+
+### Task 5: The `ranvier` daemon op and the `rfs status` line
+
+**Files:**
+- Create: `src/Rfs.Agent/RanvierCommands.fs`, after `RanvierFormat.fs`
 - Modify: `src/Rfs.Agent/SemanticEngine.fs`, `Daemon.fs`
 - Test: `tests/Rfs.Agent.Tests/RanvierTests.fs`
 
 **Interfaces:**
 - Produces, in `RanvierCommands.fs`:
-  - `type internal GraphQuery = { File: string option; Project: string option; MaxNodes: int option; HazardsOnly: bool; Json: bool }`
-  - `type internal DetailsQuery = { File: string; Line: int; Column: int option; Symbol: string option; Kind: string option }`
+  - `[<RequireQualifiedAccess>] type internal RanvierScope = Workspace | File of string | Project of string`
+  - `[<RequireQualifiedAccess>] type internal RanvierQuery`, with five cases:
+    - `Status`
+    - `Graph of RanvierScope * max: int`
+    - `At of file: string * line: int * column: int option`
+    - `Find of name: string * RanvierScope`
+    - `Hazards of RanvierScope * code: string option * all: bool`
   - `module internal RanvierCommands`, every function `NoInlining`:
-    - `counts: ReactiveService -> Workspace -> struct (int * int * int * int)`: analysed projects, those built, `CacheHits`, and the analysed projects' implementation files.
-    - `statusJson: ReactiveService -> Workspace -> stamp: int -> JsonObject`: the wire `Status`, re-parsed into System.Text.Json.
-    - `statusText: ReactiveService -> Workspace -> stamp: int -> string`: one line per project, `  <name>: built|not built, complete|incomplete, <n> nodes, <w> writes`.
-    - `graph: ReactiveService -> Workspace -> stamp: int -> GraphQuery -> Result<string, string>`.
-    - `details: ReactiveService -> Workspace -> stamp: int -> DetailsQuery -> Result<string, string>`.
-    - `hints: ReactiveService -> Workspace -> path: string -> lines: (int * int) option -> Result<string, string>`.
-- Produces, on `SemanticEngine`, each a `Task<Result<string, string>>` that takes the lock, syncs with the focus file, then applies the check's wait rule. Under `FirstWalk` or `StillRunning` the answer starts with `ranvier: the graph may be behind (<reason>)`.
-  - `RanvierStatusAsync(json: bool, ct)`
-  - `RanvierGraphAsync(query: GraphQuery, ct)`
-  - `RanvierDetailsAsync(query: DetailsQuery, ct)`
-  - `RanvierHintsAsync(file: string, lines: (int * int) option, ct)`
-
-  The engine answers without calling `RanvierCommands` in two cases:
-  - Mode Off: `Ok "ranvier: off (RFS_RANVIER=off); nothing to show"`.
-  - No service: `Ok "ranvier: no loaded project references Ranvier; nothing to show"`.
-- `StatusJson` gains `"ranvier"`: `{ mode, analysed: bool, stamp, projects (as statusJson), cacheHits, files }`. With no service, it holds `mode` and `analysed: false` only.
+    - `counts: ReactiveService -> Workspace -> struct (int * int * int * int)`: the analysed projects, those built, `CacheHits`, and the analysed projects' implementation files.
+    - `statusJson: ReactiveService -> Workspace -> stamp: int -> JsonObject`: `GraphExport.status`, re-parsed into System.Text.Json.
+    - `answer: ReactiveService -> Workspace -> root: string -> stamp: int -> RanvierQuery -> Result<string, string>`.
+- Produces `SemanticEngine.RanvierAsync(query: RanvierQuery, ct) : Task<Result<string, string>>`. It takes the lock, syncs with the query's file as focus, then applies the check's wait rule.
+  - Under `FirstWalk` or `StillRunning`, the answer starts with `ranvier: the graph may be behind (<the note's reason>)`.
+  - It does not call `RanvierCommands` in two cases:
+    - Mode Off: `Ok "ranvier: off (RFS_RANVIER=off); nothing to show"`.
+    - No service: `Ok "ranvier: no loaded project references Ranvier; nothing to show"`.
+- How `answer` gets its graph: from `GraphExport.graph`, with a Newtonsoft `JObject` request at `maxNodes` 2000.
+  - **Scope:** a file gives `file`, with `uri = Paths.toUri`. A project gives `project`, with the uri of its first source file. The workspace gives `workspace`.
+  - **A file or project no loaded project has:** an `Error`, as in `rfs check`.
+  - **`Status`:** one line per project from `GraphExport.status`: `<name>: built|not built, complete|incomplete, <n> nodes, <w> writes`.
+  - **`Graph` and `Hazards`:** `RanvierFormat.graph` and `RanvierFormat.hazards`.
+  - **`At`:**
+    - **Ids:** from the file's graph, the nodes, writes and fields whose `at.line` is the line, and whose range holds the column when one is given.
+    - **Reasons:** `why` comes from `GraphExport.details` for each.
+    - **None:** `Ok "nothing of the Ranvier graph starts on <path>:<line>"`.
+  - **`Find`:**
+    - **Ids:** in the scope's graph, the nodes whose `label` or `name` equals the name, and the fields whose `field` does, compared ordinally.
+    - **None:** `Ok "no Ranvier node or field is named <name>"`.
+- `StatusJson` gains `"ranvier"`: `{ mode, analysed: bool, stamp, projects (from statusJson), cacheHits, files }`. With no service, it holds `mode` and `analysed: false` only.
 - `StatusText` gains one line before `incremental:`:
   - `ranvier: <mode>; <a> projects analysed (<b> built); <h> of <f> files from the cache`;
   - `ranvier: on; no loaded project references Ranvier`;
   - `ranvier: off (RFS_RANVIER=off)`.
 
   `nocache` prints its mode and leaves out the cache clause.
-- The daemon op `"ranvier"` reads `action` (`status|graph|details|hints`), `file`, `project`, `line`, `column`, `symbol`, `kind`, `maxNodes`, `hazardsOnly`, `json`, `startLine` and `endLine`. A missing or unknown action, or a missing argument, gives `ok: false`, with an error that names what is missing.
-- Rules the functions follow:
-  - **`graph`:**
-    - **Request:** a Newtonsoft `JObject` for `GraphExport.graph`. A file gives scope `file`, with `uri = Paths.toUri`. `--project` gives scope `project`, with the uri of that project's first source file. Neither gives `workspace`.
-    - **`maxNodes`:** the query's value, else 200 for text and 2000 for JSON. *Ruling: text for an agent stays short; JSON keeps the extension's default.*
-    - **JSON:** `GraphExport.answer … "ranvier.graph"`, serialized with `Formatting.None`.
-    - **Text:** sections `nodes`, `writes`, `fields` and `hazards`, one item per line, with relative paths and 1-based `line:col` (protocol columns + 1). It ends with `<n> nodes, <w> writes, <f> fields, <h> hazards (<v> violated)`, and adds a `+<k> nodes left out; pass --max` line when truncated.
-    - **`HazardsOnly`:** the hazards section alone, with `unknown` ones and their `why`.
-  - **`details`:**
-    - **Candidates:** from the file's `GraphExport.graph` at 2000 nodes, the nodes, writes and fields whose `at.line` is the line.
-    - **Filters:** by `Kind`. Then by `Symbol`, which equals a node's label or name, or a field's `field`. Or by `Column`, inside the range.
-    - **One match:** `GraphExport.details` for it. Print the title, its lines, each link as `<label>: <path>:<line>:<col>, …`, then `why:` lines.
-    - **Several:** an `Error` listing `kind label (line:col)`, each with the flags that pick it.
-    - **None:** `Error "nothing of the Ranvier graph starts on line <n> of <path>"`.
-  - **`hints`:** under `HintShown` with every field true, `RanvierHints.hintTexts` of the file's first analysed owner. Each hint prints as `<line+1>: <label>`, and its tooltip's lines follow, indented four spaces, when the tooltip says more. Hints outside `lines` are left out.
+- The daemon op `"ranvier"` reads:
+  - `action`: `status|graph|at|find|hazards`;
+  - `file`, `project`, `line`, `column`, `name`, `max`, `code` and `all`.
+
+  A missing or unknown action, or a missing argument, gives `ok: false`, with an error naming what is missing.
 
 - [ ] **Step 1: Write the failing tests.** Run them on one ReactiveApp copy, after `untilBuilt`.
-  - **Design test 5:** `RanvierGraphAsync { File = Hazards.fs; Json = true }` parses with `protocol = 1` and `scope = "file"`, and holds a `violated` RVR002 hazard whose `at.line` is `markerLine "@w2"`. With `Project = "ReactiveApp"` the scope is `project`.
   - **Design test 6:**
-    - `@w2`'s line with `Kind = write` gives an `Ok` whose text holds `write in twoWrites` and `RVR002`.
-    - `@settler`'s line alone gives an `Error` listing a node and a write. With `Kind = node`, `Ok`.
-    - Line 3 gives the none `Error`.
-  - **Design test 7:** the `<n>:` header lines of `RanvierHintsAsync Hazards.fs` equal `hintTexts`' `(line + 1, label)` pairs, in order.
+    - `Graph(File Hazards.fs, 200)`: the first line names `Hazards.fs`, and a line under `violated:` starts with `<markerLine "@w2">:` and holds `RVR002`.
+    - `At` on `@w2`'s line: a `set y` line whose wakes hold `both`, and an `RVR002 violated:` line.
+    - `At` on `@settler`'s line: an `effect settler` line and a `set target` line.
+    - `At` on line 3: the one-line none answer.
+    - `Find("both", Workspace)`: an `effect both <- x, y` line.
+  - **Design test 7:**
+    - `Hazards(File Hazards.fs, None, false)` holds RVR002 at `@w2`, and an `unknown` check followed by a `why:` line.
+    - With `Some "RVR003"`, every check line holds `RVR003`.
+    - With `all = true`, a `proven` check appears.
   - **Design test 8:** on a copy under `On`, after `untilBuilt`:
-    - within 15 s a `.bin` exists under `.ionide/ranvier/rfs`, with a `.gitignore` holding `*`;
+    - within 15 s, a `.bin` exists under `.ionide/ranvier/rfs`, with a `.gitignore` holding `*`;
     - after disposal, a second engine on the same copy reaches `untilBuilt` with `CacheHits > 0`.
-  - **Status:** `StatusText` holds `ranvier: on; 1 projects analysed (1 built)`. `StatusJson`'s `ranvier.projects` has one entry.
+  - **Status:** `StatusText` holds `ranvier: on; 1 projects analysed (1 built)`, and `StatusJson`'s `ranvier.projects` has one entry.
   - **Review Focus 3:**
-    1. `HoldWalks`, then `StatusJson(reloadFirst = true)`, then release.
+    1. `HoldWalks`, then `StatusJson(true, 0)`, which reloads first, then release.
     2. `untilBuilt`, then a check shows RVR002.
-    3. `RanvierStatusAsync(json = true)` lists `ReactiveApp` once.
+    3. `RanvierAsync Status` lists `ReactiveApp` once.
   - **Daemon:** `DaemonDispatch.executeAsync` with `{"op":"ranvier","action":"bogus"}` gives `ok: false`.
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run them and see them pass.**
-- [ ] **Step 5: Commit** with `feat(agent): the ranvier daemon op for status, graph, details and hints`.
+- [ ] **Step 5: Commit** with `feat(agent): the ranvier daemon op for status, graph, at, find and hazards`.
 
-### Task 5: `rfs ranvier` and `rfs_ranvier`
+### Task 6: `rfs ranvier` and `rfs_ranvier`
 
 **Files:**
 - Modify: `src/Rfs.Agent/Cli.fs`, `McpServer.fs`
-- Test: `tests/Rfs.Agent.Tests/McpServerTests.fs`, `PositionResolverTests.fs` (the CLI list)
+- Test: `tests/Rfs.Agent.Tests/McpServerTests.fs`, and `PositionResolverTests.fs` (the CLI list)
 
 **Interfaces:**
 - Produces `Cli.ranvierRequest: string list -> Result<JsonObject, string>`, the daemon request for the words after `ranvier`:
-  - `status [--json]`
-  - `graph [<file>] [--project <p>] [--max <n>] [--hazards] [--json]`
-  - `details <file>:<line>[:<col>] [--symbol <name>] [--col <n>] [--kind node|write|field]`
-  - `hints <file> [--lines <a>-<b>]`
+  - `status`
+  - `graph [<file>] [--project <p>] [--max <n>]`
+  - `at <file>:<line>[:<col>]`, parsed with `splitFileLineCol`
+  - `find <name> [<file>] [--project <p>]`
+  - `hazards [<file>] [--project <p>] [--code <RVR00n>] [--all]`
 
-  A missing action, an unknown one, `details` without a line, or a bad `--lines` gives an `Error` that names the usage line.
+  Each of these gives an `Error` that names the usage line: a missing action, an unknown action, `at` without a line, `find` without a name, or a file together with `--project`.
 - Changes:
   - `McpServerHost.createOptions` gains `(ranvier: bool)` after `alwaysLoad`, and `runAsync` gains it too. While it is true, the tool list adds `rfs_ranvier`.
   - `rfs mcp --no-ranvier` passes false.
   - The help text lists the new command, `check --no-ranvier` and `mcp --no-ranvier`.
 - The `rfs_ranvier` schema:
-  - `action` is required, an enum of `status|graph|details|hints`;
-  - the other properties are `file`, `project`, `line`, `column`, `symbol`, `kind` (`node|write|field`), `maxNodes`, `hazardsOnly`, `json`, `startLine` and `endLine`;
-  - description: "Ranvier reactive graph of projects that reference Ranvier: status, a file/project/workspace graph with RVR hazard verdicts, details of the node/write/field on a 1-based line, or a file's Ranvier hints."
+  - `action` is required, an enum of `status|graph|at|find|hazards`;
+  - the other properties are `file`, `project`, `line`, `column`, `name`, `max`, `code` and `all`;
+  - the description: "Ranvier reactive graph of projects that reference Ranvier, as compact text: status; graph of a file, project or workspace (violated hazards first); at a 1-based file line, every node, write and field with its neighbours; find a node by name; hazards with verdicts and reasons."
 
 - [ ] **Step 1: Write the failing tests.**
-  - **Design test 9:** `createOptions dispatch true true` lists `rfs_ranvier` and seven tools. With `ranvier = false`, six, and no `rfs_ranvier`.
+  - **Design test 9:** `createOptions dispatch true true` lists `rfs_ranvier` among seven tools. With `ranvier = false`, there are six and no `rfs_ranvier`.
   - **Design test 10:**
-    - `graph src/App.fs --max 50 --hazards --json` gives `op ranvier`, `action graph`, `file`, `maxNodes 50`, `hazardsOnly true` and `json true`.
-    - `details App.fs:12:5 --kind write` gives line 12, column 5, kind write.
-    - `hints App.fs --lines 10-20` gives `startLine 10`, `endLine 20`.
-    - `details App.fs`, `frobnicate`, `[]` and `hints App.fs --lines 20` are each an `Error`.
+    - `graph src/App.fs --max 50` gives `op ranvier`, `action graph`, `file` and `max 50`.
+    - `at App.fs:12:5` gives line 12 and column 5.
+    - `find count --project App` gives `name count` and `project App`.
+    - `hazards --code RVR002 --all` gives `code RVR002` and `all true`.
+    - `at App.fs`, `find`, `frobnicate`, `[]` and `graph App.fs --project App` are each an `Error`.
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement,** and update the existing `createOptions` calls.
 - [ ] **Step 4: Run them and see them pass:** `McpServerHost`, then `PositionResolver & Cli`.
 - [ ] **Step 5: Commit** with `feat(agent): rfs ranvier and the rfs_ranvier MCP tool`.
 
-### Task 6: Documentation
+### Task 7: Documentation
 
 **Files:** `README.md` ("Core Operations", and a new `#### Ranvier analysis in rfs` after it), `skills/rfs/SKILL.md`, `docs/rfs.md`
 
 - [ ] **Step 1: Write.**
-  - **"Core Operations":** gains the hazards in `check` and the four `rfs ranvier` actions.
+  - **"Core Operations":** gains the hazards in `check` and the five `rfs ranvier` actions, with a short sample of the format.
   - **The new subsection covers:**
     - when the analysis runs: projects that reference Ranvier, directly or transitively;
     - `RFS_RANVIER` and its three values, read when the daemon starts, so a change needs `rfs daemon kill`;
@@ -315,7 +363,7 @@
 - [ ] **Step 2: Check** that every flag named in the docs is in `Cli.helpText`.
 - [ ] **Step 3: Commit** with `docs(agent): the Ranvier analysis in rfs`.
 
-### Task 7: Measurements
+### Task 8: Measurements
 
 **Files:** create `results/reactive/rfs.md`. The scripts live in the session scratchpad, not the repo.
 
@@ -325,7 +373,7 @@ Run the built `src/Rfs.Agent/bin/Release/net10.0/rfs.exe` with `RFS_STATE_DIR` s
   - **Quiet period:** run the on case again with a temporary local build that passes 500 ms, which is not committed.
 - [ ] **Step 2: Measurement 16.** On the same copy, time a cold daemon start to its first complete check, on and off. The check is complete when the first-walk note is gone.
 - [ ] **Step 3: Measurement 17.** On a ranvier-fsharp copy, take a cold start and a warm start, each on and off. Report:
-  - the time until `rfs ranvier status --json` shows every project built;
+  - the time until `rfs ranvier status` shows every project built;
   - the daemon's CPU over 10 s once settled;
   - its working set.
 
@@ -335,7 +383,7 @@ Run the built `src/Rfs.Agent/bin/Release/net10.0/rfs.exe` with `RFS_STATE_DIR` s
   - **The default:** if the figures make on-by-default a poor trade on ranvier-fsharp, say so plainly.
 - [ ] **Step 5: Commit** with `docs(results): the Ranvier analysis in rfs, measured`.
 
-### Task 8: PR 1
+### Task 9: PR 1
 
 - [ ] **Step 1: The final gate.**
   - Build the solution.
@@ -344,7 +392,7 @@ Run the built `src/Rfs.Agent/bin/Release/net10.0/rfs.exe` with `RFS_STATE_DIR` s
 - [ ] **Step 2: Push** `feat/rfs-ranvier`, and confirm with `git ls-remote origin feat/rfs-ranvier`.
 - [ ] **Step 3: Open the PR against `main`.**
   - **Title:** `feat(agent): Ranvier hazards in rfs check, and rfs ranvier`.
-  - **Body:** the summary, the measurements table from Task 7, `Closes #<n>`, and the Claude Code line.
+  - **Body:** the summary, the measurements table from Task 8, `Closes #<n>`, and the Claude Code line.
 - [ ] **Step 4: Bind and watch.** Call `mcp__ccd_pr__get_status`, or `bind_pr`. Run `gh pr checks <pr> -R ranvier-org/ranvier-fsharp --watch` in the background.
 
 ---
@@ -353,7 +401,7 @@ Run the built `src/Rfs.Agent/bin/Release/net10.0/rfs.exe` with `RFS_STATE_DIR` s
 
 Branch `feat/rfs-agent-tools` from `feat/rfs-ranvier`'s tip, with its own issue. Each command is a `SemanticEngine` member returning `Task<Result<string, string>>`, a daemon op of the same name, a CLI command and an MCP tool, like `rename`.
 
-### Task 9: `rfs fix` / `rfs_fix`
+### Task 10: `rfs fix` / `rfs_fix`
 
 - **Edits:** extract `RenameAsync`'s write-and-recheck block into a private `applyEdits: Map<string, TextEdit list> -> Task<string>`. It keeps the BOM and returns the edit summary and any errors. `RenameAsync` and `FixAsync` both use it.
 - **Diagnostics:** make `CodeActions.fcsDiagToLsp` internal, and convert the line's diagnostics with it. *Ruling: that is the converter whose codes `CodeActions` matches on. The publisher's `toLsp` is a closure inside `Publisher`, and maps the same FCS codes.*
@@ -365,7 +413,7 @@ Branch `feat/rfs-agent-tools` from `feat/rfs-ranvier`'s tip, with its own issue.
 - **Test 11:** on a Multi copy, an unused `open System.Text` inserted into `App/Use.fs` is listed as an action whose title holds `unused`. Applying it removes the line, and the re-check has 0 errors.
 - **Commit** with `feat(agent): rfs fix lists and applies code actions`.
 
-### Task 10: `rfs types` / `rfs_types`
+### Task 11: `rfs types` / `rfs_types`
 
 - **Signature:** `TypesAsync(file, lines: (int * int) option, ct)`. It calls `InlayHints.provide { TypeAnnotations = true; ParameterNames = true; DisableLongTooltip = false }` over the lines, or the whole file.
 - **Rows:** a type hint prints `<line>:<col> <identifier><label>`, where the identifier is the word ending at the hint. A parameter hint prints `<line>:<col> <label>`.
@@ -373,7 +421,7 @@ Branch `feat/rfs-agent-tools` from `feat/rfs-ranvier`'s tip, with its own issue.
 - **Test 12:** a Multi copy whose `Lib.fs` gains `let total = 1 + 2` gives a row matching `^\d+:\d+ total: int$`.
 - **Commit** with `feat(agent): rfs types lists inferred types`.
 
-### Task 11: `rfs refs --supertypes|--subtypes`
+### Task 12: `rfs refs --supertypes|--subtypes`
 
 - **Modes:** `ReferencesAsync` takes `supertypes` and `subtypes`.
   - **The walk:** `TypeHierarchy.prepare`, then `supertypes` or `subtypes`, recursively to 5 levels. Each type prints once, indented two spaces a level, as `<kind> <name> (<path>:<line>:<col>)`.
@@ -381,7 +429,7 @@ Branch `feat/rfs-agent-tools` from `feat/rfs-ranvier`'s tip, with its own issue.
 - **Test 13:** `Lib.fs` gains `type IShape = abstract Area: float` and a `Square` that implements it. `--subtypes` on `IShape` lists `Square`, and `--supertypes` on `Square` lists `IShape`.
 - **Commit** with `feat(agent): type hierarchy in rfs refs`.
 
-### Task 12: `rfs format` / `rfs_format`
+### Task 13: `rfs format` / `rfs_format`
 
 - **Signature:** `FormatAsync(file, lines: (int * int) option, check: bool, ct)`, through `Formatting.formatDocument` or `formatRange` with the default runner, at 4 spaces.
 - **Results:**
@@ -391,8 +439,8 @@ Branch `feat/rfs-agent-tools` from `feat/rfs-ranvier`'s tip, with its own issue.
 - **Test 14:** `format --check` on a file with `let  x=1` says it would change, and leaves the bytes unchanged. Skip it when no Fantomas resolves, as `Formatting` resolves one.
 - **Commit** with `feat(agent): rfs format`.
 
-### Task 13: PR 2
+### Task 14: PR 2
 
 - **Docs:** the same three files.
-- **Final gate:** as in Task 8.
+- **Final gate:** as in Task 9.
 - **The PR** goes against `main`, noting that it is stacked on PR 1 until that PR merges, then rebased with `git rebase --onto origin/main <PR 1 tip>`.

@@ -14,7 +14,11 @@ The request: "Increase capability for RFS to utilise full capabilities of ranvie
 ## Goals
 
 - **Hazards in `rfs check`.** After an edit, `rfs check` / `rfs_check` reports the RVR hazards the editor would show for the same code, in the same run.
-- **The graph for agents.** An agent can ask which projects are analysed, read a file's or project's graph, ask what one node, write or field does, and read the hints a file shows.
+- **The graph for agents, in a compact format made for them.** An agent can:
+  - ask which projects are analysed;
+  - read a file's, a project's or the workspace's graph;
+  - ask about what starts on a line, or about a node by name;
+  - list the hazard checks with their verdicts.
 - **The editor's fixes, types, type hierarchy and formatting**, as CLI commands and MCP tools (PR 2).
 - **Nothing changes** for a workspace without Ranvier: the same output, the same timings, nothing written to disk.
 
@@ -79,27 +83,91 @@ The request: "Increase capability for RFS to utilise full capabilities of ranvie
 
 The daemon answers a new operation, `ranvier`, with an `action` field. The CLI's subcommands and the single MCP tool `rfs_ranvier` (with an `action` enum) both map onto it.
 
-**Why one MCP tool.** Each tool's schema is sent to the agent in every session, `alwaysLoad` included, so one tool with an action enum costs less than four. `rfs mcp --no-ranvier` leaves it out of the tool list.
+**Why one MCP tool.** Each tool's schema is sent to the agent in every session, `alwaysLoad` included, so one tool with an action enum costs less than five. `rfs mcp --no-ranvier` leaves it out of the tool list.
 
 **Commands**
 
 | CLI | `action` | Answer |
 |---|---|---|
-| `rfs ranvier status [--json]` | `status` | Whether the analysis is on, running or idle. Each analysed project: built, complete, node and write counts. How many files the cache gave. `--json`: the wire `Status` (`GraphProtocol.fs`). |
-| `rfs ranvier graph [<file>] [--project <p>] [--max <n>] [--hazards] [--json]` | `graph` | The graph of a file (with a file), a project (`--project`) or the workspace (neither). Text: the nodes, writes, fields and every hazard check with its verdict. `--hazards` prints the hazards only, `unknown` ones with their reason included. `--json`: the wire `Graph`, exactly what the VS Code extension receives. |
-| `rfs ranvier details <file>:<line>[:<col>] [--symbol <name>] [--kind node\|write\|field]` | `details` | What one node, write or field does: the title, every line its hints and lenses show, in full, the links' sites and the reasons. |
-| `rfs ranvier hints <file> [--lines <a>-<b>]` | `hints` | Each hint of the file, one per line, as `<line>: <text>`, under the display that shows everything (`HintShown.Everything`), so names and reasons are in full. |
+| `rfs ranvier status` | `status` | One line per analysed project: built or not, complete or not, and its node and write counts. Then how many files the cache gave. |
+| `rfs ranvier graph [<file> \| --project <p>] [--max <n>]` | `graph` | The graph of a file, a project, or the workspace when neither is given: the violated hazards first, then the nodes, writes and fields. |
+| `rfs ranvier at <file>:<line>[:<col>]` | `at` | Everything the graph has that starts on the line, or at the column: each node, write and field, with its neighbours and the hazard checks on it. |
+| `rfs ranvier find <name> [<file> \| --project <p>]` | `find` | The nodes and fields whose label, name or field name is `<name>`, each as `at` shows it. With no scope, the whole workspace is searched. |
+| `rfs ranvier hazards [<file> \| --project <p>] [--code <RVR00n>] [--all]` | `hazards` | The hazard checks: violated and unknown ones, each unknown with its reason. `--all` lists the proven ones too. |
+
+**You asked** for a compact format aimed at agents, with questions about specific files and specific nodes. **My calls** that follow from it:
+- **No JSON.** The wire `Graph` repeats the full path in every range and id, and lists every flag, false ones included. It stays the VS Code extension's format, over the LSP, and `rfs ranvier` has the one text format below.
+- **`hints` is dropped.** The editor's hint texts are prose written for a reader at that line. `graph`, `at` and `find` give the same facts as items.
+- **Several items on a line are not an error.** `at` shows them all, so an agent gets its answer without a second call.
+
+### The format
+
+**Rules**
+
+1. **One line per item.** An item's details go on indented lines under it, two spaces deep.
+2. **Paths once.** Paths are workspace-relative. A file's items sit under a header line naming the file, and each starts with its 1-based `line:col`.
+3. **Handles.** A reference to another node is its label. It gains `@<line>` when the answer holds another node with that label, or `@<path>:<line>` when it is in another file. Any position printed can be passed to `at`, and any label to `find`.
+4. **Only what is true.** A flag prints only when it is set, as a short word:
+   - nodes: `many`, `escapes`, `unseen-readers`, `reads-unknown`, `custom-eq`, `at-init`;
+   - write contexts: `top`, `batch`, `tracked`, `unknown`;
+   - write flags: `repeats`, `unseen`, `posted`.
+5. **Violations first.** Violated hazards lead the answer. Proven checks are counted in the header, and listed only by `hazards --all`.
+6. **Bounded.** Each list has a cap and ends with `+<n> more` when cut. The header gives the totals.
+
+**Item shapes**
+
+- **Node:** `<line>:<col> <kind> <label>[ <flags>][ <- <reads>]`. A read the node makes on some runs only is marked `?`.
+- **Write:** `<line>:<col> set <targets>[ from <value reads>][ in <definition>] [<contexts and flags>][ -> <wakes>]`.
+  - The value reads appear only for a computed value.
+  - `wakes` lists the computations reachable from the targets along reads, memos included.
+- **Field:** `<line>:<col> field <Holder>.<field> holds <nodes>`.
+- **Hazard:** `<line>:<col> <code> <message>`. An unknown one prints `<code> unknown <message>`, with its reason on a `why:` line under it.
+- **Under `at` and `find`,** each item adds its neighbours:
+  - a node: `read by:` its readers, and `set by:` the writes to it as `<line>:<col> <definition>`, each line only when it lists something;
+  - a write: the hazard checks on it, with their verdicts;
+  - any item: `why:` lines for whatever the graph cannot see.
+
+**Caps:** `--max` items per list for `graph` (default 200), 20 items for `at` and `find`, and 100 checks for `hazards`.
+
+**A sketch** of `graph`, `at` and `find` on the `ReactiveApp` fixture's `Hazards.fs`. The positions, counts and messages here are made up. The real ones come from the analysis.
+
+```
+Hazards.fs (ReactiveApp): 49 nodes, 38 writes, 0 fields; 7 violated, 12 unknown, 19 proven
+violated:
+  7:46 RVR001 looper writes loop, which it reads
+  16:5 RVR002 x and y are written unbatched; both runs twice
+  22:4 RVR003 nothing reads orphan
+nodes:
+  6:20 signal loop
+  7:22 effect looper <- loop
+  13:20 effect both <- x, y
+writes:
+  7:46 set loop from loop in looper [tracked] -> looper
+  15:5 set x in twoWrites [top] -> both
+  16:5 set y in twoWrites [top] -> both
++46 nodes, +35 writes more
+```
+
+```
+$ rfs ranvier at Hazards.fs:10
+Hazards.fs
+10:23 effect settler <- target, source?
+10:66 set target from source in settler [tracked, repeats] -> settler
+  RVR001 proven
+
+$ rfs ranvier find x
+Hazards.fs
+11:17 signal x
+  read by: both
+  set by: 15:5 twoWrites, 19:9 batched, 26:5 publicWrites, 96:10 helper
+```
 
 **Shared rules**
 
-- **Before answering**, every action syncs the disk, which offers the changed files, and waits under the same rules as `rfs check`: no wait during the first walk, then `Idle()` with the 30 s budget. An answer given without the wait says the graph may be behind.
+- **Before answering**, every action syncs the disk, which offers the changed files, and waits under the same rules as `rfs check`: no wait during the first walk, then `Idle()` with the 30 s budget. An answer given without the wait starts with a line saying the graph may be behind.
 - **Analysis off, or no Ranvier project:** each action answers in one line why there is nothing to show. That is not an error.
-- **Resolving `details`:** among the graph's nodes, writes and fields, take those whose site starts on the line, then filter by `--kind`, then by `--symbol` (the node's label or name, or the field's name) or `--col` (a column inside the site).
-  - One left: its details.
-  - Several: an error listing each as `kind label (line:col)`, with the flags that would pick it.
-  - None: an error naming the line.
-- **Text formats** follow `rfs refs`: relative paths, 1-based `line:col`, one item per line, a count at the end. The exact wording is left to the builder.
-- **The graph's stamp:** an `onGraph` callback bumps a counter, which `GraphExport` reports as `stamp`.
+- **Nothing found:** an `at` line where nothing starts, or a `find` name that matches nothing, is answered in one line, not as an error. A file outside every loaded project is an error, as in `rfs check`.
+- **The graph's stamp:** an `onGraph` callback bumps a counter, which `rfs status --json` reports.
 
 ### `rfs status`
 
@@ -150,9 +218,19 @@ A branch stacked on PR 1, since both touch `Daemon.fs`, `Cli.fs` and `McpServer.
    - With `RFS_RANVIER=off` no service is created and `Rfs.Reactive` is not loaded. A test hook on the engine reports it.
 3. **A project with an error** gets the skip line instead of hazards.
 4. **No Ranvier project** (the `Tiny` fixture): the check text equals today's, and no `.ionide` folder is created.
-5. **`rfs ranvier graph --json`** parses as protocol 1 and equals `GraphExport.graph` for the same request.
-6. **`details` resolution:** one match, several (the error lists them), and none.
-7. **`hints`** lists the lines of `RanvierHints.hintTexts` under the everything display.
+5. **The format,** on hand-built wire graphs, with no fixture:
+   - a label two nodes share gains `@<line>`;
+   - a node in another file gains `@<path>:<line>`;
+   - a false flag prints nothing;
+   - a list past its cap ends with `+<n> more`;
+   - violated hazards come before the nodes.
+6. **`graph`, `at` and `find` on the fixture.**
+   - `graph Hazards.fs` names the file once, and lists RVR002 at `@w2` under `violated:`.
+   - `at` on `@w2`'s line shows the write, with `both` among its wakes and the RVR002 check.
+   - `at` on `@settler`'s line shows the node and the write.
+   - `at` on line 3 answers in one line that nothing starts there.
+   - `find both` shows the effect reading `x` and `y`.
+7. **`hazards`** lists RVR002 at `@w2` and at least one unknown check with a `why:` line. `--code RVR003` lists RVR003 only, and `--all` adds proven checks.
 8. **The cache:** a second engine on the same copy gets cache hits (`CacheHits` above 0), and the files are under `.ionide/ranvier/rfs`.
 9. **MCP:** the tool list has `rfs_ranvier`, and `--no-ranvier` removes it.
 10. **CLI:** `ranvier` subcommand parsing, as the existing CLI tests do.
@@ -185,7 +263,7 @@ Inputs no test above covers that are most likely to bite:
 
 ## Left to the builder
 
-- **The exact text layout** of `rfs ranvier graph`, `status` and `details`, within the rules above.
+- **The wording of header lines and one-line answers,** and the order of flags, within the format's rules.
 - **How the engine signals in tests** whether it created the service.
 - **Where the `onGraph` stamp counter lives,** and whether `rfs status --json`'s `ranvier` object reuses `GraphProtocol.Status`.
 - **The code action rendering** in `rfs fix`, beyond index, kind, title and edit counts.
