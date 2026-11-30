@@ -1090,6 +1090,12 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
         | Some e -> e.Spec.SourceFiles
         | None -> []
 
+    /// The project file of the project of `graph`, while it is loaded
+    member _.ProjectFileOf(graph: ProjectGraph) : string option =
+        snapshot ()
+        |> Array.tryFind (fun e -> obj.ReferenceEquals(e.Graph, graph))
+        |> Option.map _.Spec.ProjectFile
+
     /// The projects, transitively, that reference the project of `graph`
     member _.ReferencingProjects(graph: ProjectGraph) : ProjectGraph list = referencingIn (snapshot ()) graph
 

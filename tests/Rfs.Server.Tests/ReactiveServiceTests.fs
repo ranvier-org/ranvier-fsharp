@@ -313,6 +313,51 @@ let private execute (lsp: LspClient) (command: string) (arguments: JsonNode) : T
         return result
     }
 
+let private flag (path: string list) (n: JsonNode) : bool = (below path n).GetValue<bool>()
+
+/// The ranvier.graph argument, as VS Code passes it: one array holding the request object
+let private graphArgsWith (scope: string) (path: string) (maxNodes: int) (noHazards: bool) : JsonNode =
+    let request = JsonObject()
+    request["scope"] <- JsonValue.Create scope
+    request["uri"] <- JsonValue.Create(Paths.toUri path)
+
+    if maxNodes > 0 then
+        request["maxNodes"] <- JsonValue.Create maxNodes
+
+    if noHazards then
+        request["noHazards"] <- JsonValue.Create true
+
+    JsonArray([| request :> JsonNode |])
+
+let private graphArgs (scope: string) (path: string) (maxNodes: int) : JsonNode = graphArgsWith scope path maxNodes false
+
+/// The ranvier.details argument for the `kind` at `at`, a range as ranvier.graph gives it
+let private detailsArgs (kind: string) (at: JsonNode) : JsonNode =
+    let request = JsonObject()
+    request["kind"] <- JsonValue.Create kind
+    request["at"] <- at.DeepClone()
+    JsonArray([| request :> JsonNode |])
+
+let private projectNamed (name: string) (status: JsonNode) : JsonNode =
+    match [ for p in (below [ "projects" ] status).AsArray() do if text [ "name" ] p = name then yield p ] with
+    | [ one ] -> one
+    | found -> failtest $"expected one project %s{name}, found %d{found.Length}"
+
+/// The one entry of `member` in a ranvier.graph answer at `path`, on the line of `marker`
+let private entryAt (s: Session) (path: string) (marker: string) (memberName: string) (graph: JsonNode) : JsonNode =
+    let line = markerLine s path marker + 1
+
+    match
+        [ for e in (below [ memberName ] graph).AsArray() do
+              if num [ "at"; "line" ] e = line && String.Equals(text [ "at"; "file" ] e, path, StringComparison.OrdinalIgnoreCase) then
+                  yield e ]
+    with
+    | [ one ] -> one
+    | found -> failtest $"expected one of %s{memberName} at %s{marker}, found %d{found.Length}"
+
+let private nodeAt (s: Session) (path: string) (marker: string) (graph: JsonNode) = entryAt s path marker "nodes" graph
+let private writeAt (s: Session) (path: string) (marker: string) (graph: JsonNode) = entryAt s path marker "writes" graph
+
 [<Tests>]
 let tests =
     testSequenced
@@ -1384,14 +1429,134 @@ let tests =
                   do! lsp.Notify("initialized", JsonObject())
                   let advertised = below [ "capabilities"; "executeCommandProvider"; "commands" ] reply
                   let commands = [ for c in advertised.AsArray() -> c.GetValue<string>() ]
-                  Expect.equal commands [ "ranvier.hold"; "ranvier.toggle" ] "both commands, in that order"
+                  Expect.equal
+                      commands
+                      [ "ranvier.hold"; "ranvier.toggle"; "ranvier.status"; "ranvier.graph"; "ranvier.details" ]
+                      "every command, in that order"
 
-                  // An advertised command is one the server routes: each is answered, with null
+                  // An advertised command is one the server routes: with the analysis off each is answered, with null
                   for c in commands do
                       let! answer = execute lsp c null |> within
                       Expect.isNull answer $"%s{c} is answered with null"
               finally
                   owner.Dispose()
+          }
+
+          testTask "ranvier.status lists the analysed project, and its stamp grows with each graph" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! status = execute s.Lsp "ranvier.status" null |> within
+              Expect.equal (num [ "protocol" ] status) 1 "protocol 1"
+              let stamp = num [ "stamp" ] status
+              Expect.isGreaterThan stamp 0 "a graph was built"
+              let app = projectNamed "ReactiveApp" status
+              Expect.isTrue (flag [ "built" ] app) "its graph is built"
+              Expect.isGreaterThan (num [ "nodes" ] app) 0 "it has nodes"
+              Expect.isTrue (String.Equals(text [ "path" ] app, appProject, StringComparison.OrdinalIgnoreCase)) "its project file"
+
+              do! s.Lsp.DidChange(basics, 1, append s basics "\nlet extra () = createSignal 0 // @extra\n")
+              do! eventually "the edit published" (fun () -> hasVersion s basics 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle (serviceOf s)
+              let! after = execute s.Lsp "ranvier.status" null |> within
+              Expect.isGreaterThan (num [ "stamp" ] after) stamp "the edit built the graph again"
+              Expect.equal (num [ "nodes" ] (projectNamed "ReactiveApp" after)) (num [ "nodes" ] app + 1) "with one more node"
+          }
+
+          testTask "ranvier.graph gives a file's nodes, reads and writes" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! graph = execute s.Lsp "ranvier.graph" (graphArgs "file" basics 0) |> within
+              Expect.equal (text [ "scope" ] graph) "file" "the file scope"
+              Expect.isFalse (flag [ "truncated" ] graph) "not truncated"
+              let count = nodeAt s basics "@count" graph
+              Expect.equal (text [ "kind" ] count) "signal" "count is a signal"
+              Expect.equal (text [ "label" ] count) "count" "named count"
+              let doubled = nodeAt s basics "@doubled" graph
+              Expect.equal (text [ "kind" ] doubled) "memo" "doubled is a memo"
+              let effect = nodeAt s basics "@logEffect" graph
+              Expect.equal (text [ "kind" ] effect) "effect" "the effect"
+
+              let reads = [ for r in (below [ "reads" ] graph).AsArray() -> text [ "source" ] r, text [ "reader" ] r, flag [ "must" ] r ]
+              Expect.contains reads (text [ "id" ] count, text [ "id" ] doubled, true) "doubled reads count on every run"
+              Expect.contains reads (text [ "id" ] doubled, text [ "id" ] effect, true) "the effect reads doubled"
+              let s' = nodeAt s basics "@s" graph
+              let mayRead = nodeAt s basics "@mayRead" graph
+              Expect.contains reads (text [ "id" ] s', text [ "id" ] mayRead, false) "a read on some runs is not a must"
+
+              let write1 = writeAt s basics "@write1" graph
+              Expect.equal [ for t in (below [ "targets" ] write1).AsArray() -> t.GetValue<string>() ] [ text [ "id" ] count ] "write1 writes count"
+              // counter is public, so the callers of its body are unseen
+              Expect.equal [ for c in (below [ "contexts" ] write1).AsArray() -> c.GetValue<string>() ] [ "unknown" ] "in an unseen context"
+              let write2 = writeAt s basics "@write2" graph
+              Expect.equal [ for c in (below [ "contexts" ] write2).AsArray() -> c.GetValue<string>() ] [ "batch" ] "in a batch"
+
+              for n in (below [ "nodes" ] graph).AsArray() do
+                  Expect.isTrue (String.Equals(text [ "at"; "file" ] n, basics, StringComparison.OrdinalIgnoreCase)) "every node of Basics.fs's own graph is in Basics.fs"
+          }
+
+          testTask "ranvier.graph keeps at most maxNodes, and only the reads between them" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! graph = execute s.Lsp "ranvier.graph" (graphArgs "file" basics 2) |> within
+              Expect.isTrue (flag [ "truncated" ] graph) "truncated"
+              let ids = [ for n in (below [ "nodes" ] graph).AsArray() -> text [ "id" ] n ]
+              Expect.equal ids.Length 2 "two nodes"
+              Expect.isGreaterThan (num [ "totalNodes" ] graph) 2 "of more"
+
+              for r in (below [ "reads" ] graph).AsArray() do
+                  Expect.contains ids (text [ "source" ] r) "a read's source is kept"
+                  Expect.contains ids (text [ "reader" ] r) "a read's reader is kept"
+          }
+
+          testTask "ranvier.graph's violated hazards are the published Ranvier diagnostics" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              do! eventually "the hazards are published" (fun () -> not (ranvierOf s hazards).IsEmpty)
+              let! graph = execute s.Lsp "ranvier.graph" (graphArgs "file" hazards 0) |> within
+
+              let violated =
+                  [ for h in (below [ "hazards" ] graph).AsArray() do
+                        if text [ "verdict" ] h = "violated" && String.Equals(text [ "at"; "file" ] h, hazards, StringComparison.OrdinalIgnoreCase) then
+                            yield text [ "code" ] h, num [ "at"; "line" ] h - 1 ]
+                  |> List.sort
+
+              let published = ranvierOf s hazards |> List.map (fun d -> d.Code, d.Range.Start.Line) |> List.distinct |> List.sort
+              Expect.equal violated published "the same codes on the same lines"
+              Expect.contains violated ("RVR001", markerLine s hazards "@looper") "the loop's feedback write"
+
+              let! without = execute s.Lsp "ranvier.graph" (graphArgsWith "file" hazards 0 true) |> within
+              Expect.equal ((below [ "hazards" ] without).AsArray().Count) 0 "noHazards leaves them out"
+          }
+
+          testTask "ranvier.details gives the full text of a write and of a signal" {
+              // Under everything the write hint is the full text too
+              let! s = startSessionWith appDir [ appProject ] true (fun server -> enable server; setHints server [ "everything", "on" ]) |> within
+              use _ = disposing s
+              do! openAndSettle s [ basics ]
+              let! graph = execute s.Lsp "ranvier.graph" (graphArgs "file" basics 0) |> within
+              let write1 = writeAt s basics "@write1" graph
+              let! details = execute s.Lsp "ranvier.details" (detailsArgs "write" (below [ "at" ] write1)) |> within
+              let! hint = hintAt s basics "@write1"
+              Expect.equal (text [ "kind" ] details) "write" "a write"
+              Expect.equal ((below [ "lines" ] details).AsArray().[0].GetValue<string>()) (hintText hint) "the write hint's text"
+              let effectLine = markerLine s basics "@logEffect" + 1
+              let linked = [ for l in (below [ "links" ] details).AsArray() do for a in (below [ "at" ] l).AsArray() -> num [ "line" ] a ]
+              Expect.contains linked effectLine "a link goes to the effect it runs"
+
+              let count = nodeAt s basics "@count" graph
+              let! signal = execute s.Lsp "ranvier.details" (detailsArgs "node" (below [ "at" ] count)) |> within
+              Expect.equal (text [ "title" ] signal) "signal count" "titled by kind and label"
+              let line = (below [ "lines" ] signal).AsArray().[0].GetValue<string>()
+              Expect.stringContains line "read by 1 memo" "read by doubled"
+              Expect.stringContains line "written in" "with its writes"
+
+              let! nothing = execute s.Lsp "ranvier.details" (detailsArgs "write" (below [ "at" ] count)) |> within
+              Expect.isNull nothing "no write at a signal's create call"
           }
 
           testTask "by default a binding line has no hint" {

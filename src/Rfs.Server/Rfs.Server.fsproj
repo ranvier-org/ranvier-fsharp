@@ -14,6 +14,7 @@
     <Compile Include="Config.fs" />
     <Compile Include="HintDisplay.fs" />
     <Compile Include="Paths.fs" />
+    <Compile Include="GraphProtocol.fs" />
     <Compile Include="StackGuard.fs" />
     <Compile Include="Workspace.fs" />
     <Compile Include="Documents.fs" />
@@ -49,6 +50,7 @@
     <Compile Include="Features/CodeActions.fs" />
     <Compile Include="Features/Formatting.fs" />
     <Compile Include="Features/Why.fs" />
+    <Compile Include="GraphExport.fs" />
     <Compile Include="Server.fs" />
   </ItemGroup>
   <ItemGroup>

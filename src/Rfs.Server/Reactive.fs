@@ -1001,6 +1001,10 @@ type internal ReactiveService
             with :? ObjectDisposedException ->
                 ()
 
+    /// Whether the project is analysed: it references Ranvier, so the service offers its files and builds its graph
+    member _.IsAnalysed(graph: ProjectGraph) : bool =
+        lock gate (fun () -> attached.ContainsKey graph)
+
     /// The last complete graph of a project, if one was built
     member _.GraphOf(graph: ProjectGraph) : ReactiveGraph voption =
         lock gate (fun () ->
@@ -1095,12 +1099,19 @@ type internal ReactiveService
     interface IDisposable with
         member this.Dispose() = this.Dispose()
 
+/// Each graph's hazard checks, computed once: the diagnostics and the ranvier.graph answers read the same list
+module internal HazardCache =
+    let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<ReactiveGraph, Hazards.Hazard list>()
+
+    let all (graph: ReactiveGraph) : Hazards.Hazard list =
+        cache.GetValue(graph, fun g -> Hazards.all g)
+
 /// What the Ranvier analysis publishes as editor diagnostics (spec §6.4 item 9)
 module internal RanvierDiagnostics =
     /// The violated hazards of a project's graph as warnings on their writes, with the path the job ran with. An
     /// unknown or proven verdict publishes nothing.
     let ofGraph (graph: ReactiveGraph) : (string * Rfs.Lsp.Diagnostic) list =
-        [ for h in Hazards.all graph do
+        [ for h in HazardCache.all graph do
               match h.Verdict with
               | Hazards.Verdict.Violated ->
                   let at = h.At
