@@ -30,7 +30,7 @@ type internal FailedProject =
       Reason: string }
 
 [<Sealed>]
-type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string list) =
+type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string list, ?ranvier: RanvierMode) =
     let startUtc = DateTime.UtcNow
     let host = GraphHost.Start $"rfs-%s{WorkspaceRoot.workspaceId workspaceRoot}"
 
@@ -42,6 +42,24 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
     let client = new RanvierClient((fun _ _ -> async.Return(Ok())), dummyRequestSender)
     let workspace = new Workspace(host, client)
     let gate = new SemaphoreSlim(1, 1)
+    let mode = defaultArg ranvier (RanvierMode.fromEnvironment ())
+    let documents = Documents(host)
+    let mutable service: ReactiveService option = None
+    let mutable heldWalks: ManualResetEventSlim = null
+    // Any thread: bumped by each project load and each graph the analysis builds
+    let mutable graphStamp = 0
+    // How long no file has been offered before the analysis runs: short, as the daemon has no keystrokes to wait out
+    let quietFor = TimeSpan.FromMilliseconds 100.
+
+    do
+        workspace.OnLoaded(fun graph ->
+            Interlocked.Increment &graphStamp |> ignore
+
+            match Volatile.Read &service with
+            | Some s -> s.Loaded graph
+            | None -> ()
+
+            Task.CompletedTask)
 
     let diskStamps = ConcurrentDictionary<string, FileDiskStamp>(StringComparer.OrdinalIgnoreCase)
     let promotedByGraph = ConditionalWeakTable<ProjectGraph, ConcurrentDictionary<string, byte>>()
@@ -139,6 +157,28 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
                 WorkspacePeek.projectsOf found
 
+    /// Starts the analysis once a project references Ranvier, and posts QueueAll (it runs on the graph thread) for every settled file of the analysed projects
+    let ensureRanvier () =
+        if mode <> RanvierMode.Off then
+            if (Volatile.Read &service).IsNone && workspace.Projects |> List.exists RanvierReference.ofGraph then
+                let cacheDir () =
+                    if mode = RanvierMode.On then
+                        Some(Path.Combine(workspaceRoot, ".ionide", "ranvier", "rfs"))
+                    else
+                        None
+
+                let started =
+                    RanvierAgent.start host workspace documents (fun () -> Interlocked.Increment &graphStamp |> ignore) cacheDir quietFor
+
+                if not (isNull heldWalks) then
+                    started.HoldWalks heldWalks
+
+                Volatile.Write(&service, Some started)
+
+            match Volatile.Read &service with
+            | Some s -> host.Post(fun () -> s.QueueAll())
+            | None -> ()
+
     let loadCoreAsync (forceReload: bool) =
         task {
             if forceReload || not loaded then
@@ -160,6 +200,7 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                 snapshotAllTrackedFiles ()
                 loaded <- true
                 coldLoadMs <- sw.ElapsedMilliseconds
+                ensureRanvier ()
         }
 
     let promoteIfEligible (fullPath: string) =
@@ -183,6 +224,9 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
             let changes = ResizeArray<string * FileChangeType>()
             let modifiedSources = ResizeArray<string>()
+            let changedSources = ResizeArray<string>()
+            let isSource (path: string) =
+                path.EndsWith(".fs", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase)
             let added, removed, solutionChanged = scanMembership ()
             let isManifest path = WorkspaceFiles.isSolution path || WorkspaceFiles.isProject path
             let manifests = Seq.append added removed |> Seq.filter isManifest |> Seq.toList
@@ -194,7 +238,9 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                 do! loadCoreAsync true
             else
                 for path in added do
-                    if not (isManifest path) then changes.Add(path, FileChangeType.Created)
+                    if not (isManifest path) then
+                        changes.Add(path, FileChangeType.Created)
+                        if isSource path then changedSources.Add path
                 for path in removed do
                     if not (isManifest path) then changes.Add(path, FileChangeType.Deleted)
 
@@ -217,8 +263,9 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                 changes.Add(path, FileChangeType.Changed)
                                 diskStamps[path] <- { WriteTicks = fi.LastWriteTimeUtc.Ticks; Length = fi.Length; ContentHash = h }
 
-                                if path.EndsWith(".fs", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase) then
+                                if isSource path then
                                     modifiedSources.Add path
+                                    changedSources.Add path
                     with _ ->
                         ()
 
@@ -230,6 +277,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
                     if f.EndsWith(".fs", StringComparison.OrdinalIgnoreCase) then
                         modifiedSources.Add f
+
+                    if isSource f then changedSources.Add f
 
             if changes.Count > 0 then
                 do! workspace.FilesChanged(List.ofSeq changes)
@@ -243,6 +292,11 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
             for f in focusSet do
                 promoteIfEligible f
+
+            if changedSources.Count > 0 then
+                match Volatile.Read &service with
+                | Some s -> s.Changed(changedSources |> Seq.distinct |> List.ofSeq)
+                | None -> ()
         }
 
     let withLock (work: unit -> Task<'T>) : Task<'T> =
@@ -462,6 +516,22 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
         loop, (fun () -> count)
 
     member _.WorkspaceRoot = workspaceRoot
+    member _.RanvierMode: RanvierMode = mode
+    member internal _.Ranvier: ReactiveService option = Volatile.Read &service
+    member internal _.GraphStamp: int = Volatile.Read &graphStamp
+
+    /// The gate the analysis's walks wait on: kept for a service that starts later
+    member internal _.HoldWalks(walkGate: ManualResetEventSlim) : unit =
+        heldWalks <- walkGate
+
+        match Volatile.Read &service with
+        | Some s -> s.HoldWalks walkGate
+        | None -> ()
+
+    member internal _.FirstGraphs: struct (int * int) =
+        match Volatile.Read &service with
+        | Some s -> RanvierAgent.firstGraphs s workspace
+        | None -> struct (0, 0)
     member _.ColdLoadMs = coldLoadMs
 
     /// Counters for `rfs tui`, read without loading or rescanning the workspace. While a request holds the engine,
@@ -1057,6 +1127,13 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
             })
 
     member _.Dispose() =
+        try
+            match Volatile.Read &service with
+            | Some s -> s.Dispose()
+            | None -> ()
+        with _ ->
+            ()
+
         try
             workspace.Dispose()
         with _ ->

@@ -6,6 +6,8 @@
     <Compile Include="PositionResolverTests.fs" />
     <Compile Include="CheckReportTests.fs" />
     <Compile Include="SemanticEngineTests.fs" />
+    <Compile Include="ReactiveWorkspace.fs" />
+    <Compile Include="RanvierTests.fs" />
     <Compile Include="McpServerTests.fs" />
     <Compile Include="DaemonAndReaperTests.fs" />
     <Compile Include="MonitorTests.fs" />
