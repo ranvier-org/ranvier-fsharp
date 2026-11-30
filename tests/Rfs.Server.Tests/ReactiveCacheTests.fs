@@ -133,34 +133,43 @@ let tests =
               File.WriteAllText(path, "not a cache")
               Expect.equal (reason (ReactiveCache.read dir "P" "pk")) "not a cache file" "another file"
 
-          testCase "the project key moves with the options and a reference's file, not a referenced project's output"
+          testCase "the reference stamp moves with the options and an assembly's file, not with one the checker holds"
           <| fun () ->
               let dir = tempDir ()
               let assembly = Path.Combine(dir, "Lib.dll")
               File.WriteAllText(assembly, "v1")
+              File.SetLastWriteTimeUtc(assembly, DateTime.UtcNow.AddHours -2.)
               let output = Path.Combine(dir, "Other", "bin", "Other.dll")
               Directory.CreateDirectory(Path.GetDirectoryName output) |> ignore
               File.WriteAllText(output, "v1")
+              File.SetLastWriteTimeUtc(output, DateTime.UtcNow.AddHours -2.)
               let options = [ "--define:DEBUG"; "-r:" + assembly; "-r:" + output ]
-              let referenced = [| Path.Combine(dir, "Other", "Other.fsproj"), "sources" |]
-              let key () = ReactiveCache.projectKey (spec "C:\\p\\P.fsproj" "net10.0" options) referenced
-              let first = key ()
+              let since = DateTime.UtcNow.AddHours -1.
+              let stamp (options: string list) (framework: string) = ReactiveCache.referenceStamp (spec "C:\\p\\P.fsproj" framework options) [ output ] since
+              let first = stamp options "net10.0"
 
-              Expect.equal (key ()) first "the same project gives the same key"
+              Expect.isTrue first.IsSome "assemblies older than the graph give a stamp"
+              Expect.equal (stamp options "net10.0") first "the same project gives the same stamp"
+              Expect.notEqual (stamp ("--define:RELEASE" :: options.Tail) "net10.0") first "another define"
+              Expect.notEqual (stamp options "net9.0") first "another framework"
 
-              Expect.notEqual
-                  (ReactiveCache.projectKey (spec "C:\\p\\P.fsproj" "net10.0" ("--define:RELEASE" :: options.Tail)) referenced)
-                  first
-                  "another define"
+              File.SetLastWriteTimeUtc(output, DateTime.UtcNow.AddMinutes -90.)
+              Expect.equal (stamp options "net10.0") first "a build of a project the checker holds: its sources count instead"
 
-              Expect.notEqual (ReactiveCache.projectKey (spec "C:\\p\\P.fsproj" "net9.0" options) referenced) first "another framework"
-              Expect.notEqual (ReactiveCache.projectKey (spec "C:\\p\\P.fsproj" "net10.0" options) [| fst referenced[0], "other sources" |]) first "the referenced project's sources"
+              File.SetLastWriteTimeUtc(assembly, DateTime.UtcNow.AddMinutes -90.)
+              Expect.notEqual (stamp options "net10.0") first "an assembly rewritten before the graph read it"
 
-              File.SetLastWriteTimeUtc(output, DateTime.UtcNow.AddMinutes 5.)
-              Expect.equal (key ()) first "a build of the referenced project"
+              File.SetLastWriteTimeUtc(assembly, DateTime.UtcNow)
+              Expect.isTrue (stamp options "net10.0").IsNone "one rewritten since: the graph's checks read an older one, so no stamp"
 
-              File.SetLastWriteTimeUtc(assembly, DateTime.UtcNow.AddMinutes 5.)
-              Expect.notEqual (key ()) first "a referenced assembly rewritten"
+          testCase "the project key moves with its stamp and with a referenced project's sources"
+          <| fun () ->
+              let referenced = [| "C:\\p\\Other.fsproj", "sources" |]
+              let first = ReactiveCache.projectKey "stamp" referenced
+              Expect.equal (ReactiveCache.projectKey "stamp" referenced) first "the same inputs give the same key"
+              Expect.notEqual (ReactiveCache.projectKey "other stamp" referenced) first "another stamp"
+              Expect.notEqual (ReactiveCache.projectKey "stamp" [| fst referenced[0], "other sources" |]) first "the referenced sources"
+              Expect.notEqual (ReactiveCache.projectKey "stamp" [||]) first "no reference"
 
           testCase "two projects of one name, and one project's two frameworks, have their own files"
           <| fun () ->

@@ -86,18 +86,16 @@ module internal ReactiveCache =
 
         keys
 
-    /// What every file's check reads besides the project's texts: the target framework, the compiler options in order,
-    /// each referenced assembly's size and last write time, and each referenced project the workspace loaded, by its
-    /// project file and the key of its sources (`referenced`). That project's output, under its folder, is left out: the
-    /// checker reads its sources, and a build would otherwise miss every file.
-    let projectKey (spec: ProjectSpec) (referenced: (string * string)[]) : string =
+    /// What every file's check reads of the project besides texts: the target framework, the compiler options in order,
+    /// and each referenced assembly's size and last write time. The assemblies the checker reads from projects it holds
+    /// (`inMemory`, their `-r:` paths) are left out: their sources count instead (projectKey), and a build would
+    /// otherwise miss every file. ValueNone when an assembly was written after `since`, when the graph read them: the
+    /// checker reads no assembly again, so its results are of an older one than the file holds, and none is cached.
+    let referenceStamp (spec: ProjectSpec) (inMemory: string seq) (since: DateTime) : string voption =
+        let skip = HashSet<string>(inMemory, StringComparer.OrdinalIgnoreCase)
         let text = StringBuilder()
         let line (s: string) = text.Append(s).Append('\n') |> ignore
-
-        let folders =
-            referenced
-            |> Array.map (fun (project, _) -> Path.GetDirectoryName(Path.GetFullPath project) + string Path.DirectorySeparatorChar)
-
+        let mutable newer = false
         line spec.TargetFramework
 
         for option in spec.OtherOptions do
@@ -106,19 +104,30 @@ module internal ReactiveCache =
             if option.StartsWith("-r:", StringComparison.Ordinal) then
                 let path = option.Substring 3
 
-                if not (folders |> Array.exists (fun f -> path.StartsWith(f, StringComparison.OrdinalIgnoreCase))) then
+                if not (skip.Contains path) then
                     try
                         let info = FileInfo path
 
                         if info.Exists then
+                            if info.LastWriteTimeUtc > since then
+                                newer <- true
+
                             line $"{info.Length} {info.LastWriteTimeUtc.Ticks}"
                         else
                             line "missing"
                     with _ ->
                         line "unreadable"
 
+        if newer then ValueNone else ValueSome(sha (text.ToString()))
+
+    /// The project key: its reference stamp, and each project it references that the checker holds, by its project file
+    /// and the key of its sources (`referenced`), which hold that project's own references in turn
+    let projectKey (stamp: string) (referenced: (string * string)[]) : string =
+        let text = StringBuilder()
+        text.Append(stamp).Append('\n') |> ignore
+
         for project, key in referenced |> Array.sortBy (fun (p, _) -> p.ToLowerInvariant()) do
-            line $"{project.ToLowerInvariant()} {key}"
+            text.Append(project.ToLowerInvariant()).Append(' ').Append(key).Append('\n') |> ignore
 
         sha (text.ToString())
 
@@ -157,13 +166,7 @@ module internal ReactiveCache =
         | 9uy -> DeclarationKind.Augmentation
         | tag -> raise (InvalidDataException $"unknown declaration kind tag {tag}")
 
-    let private count (r: BinaryReader) =
-        let n = r.ReadInt32()
-
-        if n < 0 then
-            raise (InvalidDataException $"a count of {n}")
-
-        n
+    let private count (r: BinaryReader) = Codec.count r
 
     let private writeUnit (w: BinaryWriter) (u: UnitEntry) =
         match u.Key with

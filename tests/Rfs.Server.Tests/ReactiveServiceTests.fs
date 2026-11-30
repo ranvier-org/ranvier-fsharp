@@ -1954,6 +1954,28 @@ let cacheTests =
               Expect.equal (hazardsOn s) coldHazards "the same hazards"
           }
 
+          testTask "a file changed since misses, and so does every file after it" {
+              let! root, cold, _ = coldRun ()
+
+              // Hazards.fs, fourth in compile order, opened with another text before the project loads: the graph starts on it
+              let! s = startSessionWith root [ appProject ] false withCache |> within
+              use _ = disposing s
+              do! s.Lsp.DidOpen(hazards, File.ReadAllText hazards + "\n// changed since the cache was written\n")
+              do! s.Load()
+              let reactive = serviceOf s
+              do! idle reactive
+
+              let order = File.ReadAllLines appProject |> Array.filter (fun l -> l.Contains "<Compile Include") |> Array.map (fun l -> l.Split('"')[1])
+              let before = order |> Array.findIndex (fun f -> f = "Hazards.fs")
+              Expect.equal reactive.CacheHits before "the files before it come from the cache"
+              Expect.equal reactive.Requested (sourceFiles - before) "it and the files after it are asked for"
+              do! eventually "Hazards.fs published" (fun () -> hasVersion s hazards 0)
+              do! s.Server.Publisher.Barrier()
+              do! idle reactive
+              let! graph = projectGraphText s
+              Expect.equal graph cold "the same project graph: a comment at the end moves no node"
+          }
+
           testTask "a damaged cache is a cold start" {
               let! root, cold, _ = coldRun ()
               let file = Directory.GetFiles(cacheFolder root, "*.bin")[0]

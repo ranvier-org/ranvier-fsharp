@@ -295,6 +295,8 @@ So with unchanged code, the hints, lenses, hazards and graph come when the proje
 
 The folder holds a `.gitignore`, so its files are never committed. Turn the cache off with the `RanvierCache` key (`"FSharp.ranvierCache": false`). With the cache off, or the analysis off, nothing is read or written.
 
+What a type provider reads at compile time, such as a sample file or a database schema, is not part of the key. After changing one, delete `.ionide/ranvier`.
+
 ##### The graph commands (`ranvier.status`, `ranvier.graph`, `ranvier.details`)
 
 The server also gives the analysis's graph to an editor, through three `workspace/executeCommand` commands. A client such as Ionide registers each advertised command as an editor command, so an extension can run them without a connection of its own. With the analysis off, each one answers `null`.

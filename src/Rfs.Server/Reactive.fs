@@ -152,6 +152,8 @@ type private Plan =
       Stamp: string
       /// FileView.Inputs: the text version of the file and of each file before it that the result is of
       Inputs: int64[]
+      /// FileView.Generation: the graph's restarts when the result was read
+      Generation: int64
       Units: PlannedUnit[]
       /// The file's text names InternalsVisibleTo
       Friends: bool
@@ -292,6 +294,7 @@ module private ReactivePlan =
                     let headerEnd = if spans.Length > 0 then fst spans[0] - 1 else starts.Length
                     envStamp view (slice view.Text starts 1 headerEnd)
                   Inputs = view.Inputs
+                  Generation = view.Generation
                   Units = units
                   Friends = namesFriends view.Text
                   Uses =
@@ -347,6 +350,14 @@ type private RunningJob(key: FileKey, cancellation: CancellationTokenSource) =
     member _.Cancellation = cancellation
     /// FileView.Identity of the result the job read; null before. Under the service's gate.
     member val Reading: obj = null with get, set
+
+/// A graph's files with their latest texts and versions, and those of each graph in its closure, read in one turn of
+/// the graph thread with its generation (ProjectGraph.Restarts) and whether its references are current then
+[<NoEquality; NoComparison>]
+type private TextsSnapshot =
+    { Texts: Dictionary<ProjectGraph, struct (string * string * int64)[]>
+      Restarts: int64
+      ReferencesCurrent: bool }
 
 /// What attaching an analysed graph made: its Checked subscription and the root of its settled-results effect
 [<NoEquality; NoComparison>]
@@ -438,6 +449,8 @@ type internal ReactiveService
     let looked = HashSet<ProjectGraph>(HashIdentity.Reference)
     // Under gate: each graph's pending cache write
     let writes = Dictionary<ProjectGraph, CancellationTokenSource>(HashIdentity.Reference)
+    // Under gate: each graph's reference stamp (ReactiveCache.referenceStamp), read once
+    let stamps = Dictionary<ProjectGraph, string voption>(HashIdentity.Reference)
     // Under gate: the cache files a miss or a failed write was logged for
     let cacheLogged = HashSet<string>(StringComparer.OrdinalIgnoreCase)
     // Under gate: the cache reads under way, which Idle waits for
@@ -520,6 +533,7 @@ type internal ReactiveService
                     looking.Remove graph |> ignore
                     looked.Remove graph |> ignore
                     lastJoined.Remove graph |> ignore
+                    stamps.Remove graph |> ignore
 
                     match writes.TryGetValue graph with
                     | true, pending ->
@@ -591,83 +605,105 @@ type internal ReactiveService
             ct
         )
 
-    /// The workspace's graphs of the projects the graph references: of the framework its reference resolved to, else
-    /// the first loaded
-    let referencedOf (graph: ProjectGraph) : ProjectGraph list =
-        let spec = graph.Spec
-        let loaded = workspace.Projects
+    /// The graphs whose assemblies the graph's checks read from the projects the checker holds, not from files: those it
+    /// references, transitively (ProjectGraph.References, as the workspace resolved them)
+    let closureOf (graph: ProjectGraph) : ProjectGraph list =
+        let seen = HashSet<ProjectGraph>(HashIdentity.Reference)
 
-        [ for i, project in List.indexed spec.ReferencedProjects do
-              let framework = if i < spec.ReferencedFrameworks.Length then spec.ReferencedFrameworks[i] else "?"
+        let rec visit (g: ProjectGraph) =
+            for r in g.References do
+                if seen.Add r then
+                    visit r
 
-              let candidates =
-                  loaded
-                  |> List.filter (fun g -> String.Equals(g.Spec.ProjectFile, project, StringComparison.OrdinalIgnoreCase))
+        visit graph
+        List.ofSeq seen
 
-              match candidates |> List.tryFind (fun g -> g.Spec.TargetFramework = framework) with
-              | Some g -> yield g
-              | None ->
-                  match candidates with
-                  | g :: _ -> yield g
-                  | [] -> () ]
-
-    /// Graph thread: the files, latest texts and versions of the graph and of each graph it references, transitively
-    let textsNow (graph: ProjectGraph) : Dictionary<ProjectGraph, struct (string * string * int64)[]> =
+    /// Graph thread: the files, latest texts and versions of the graph and of each graph in its closure, with its
+    /// generation and whether its references are current, all in one turn
+    let textsNow (graph: ProjectGraph) : TextsSnapshot =
         let all = Dictionary<ProjectGraph, struct (string * string * int64)[]>(HashIdentity.Reference)
 
-        let rec visit (g: ProjectGraph) (depth: int) =
-            if depth < 32 && not (all.ContainsKey g) then
-                let paths = g.FilesOf
-                let texts = g.TextsNow paths.Length
+        let read (g: ProjectGraph) =
+            let paths = g.FilesOf
+            let texts = g.TextsNow paths.Length
 
-                all[g] <-
-                    Array.init texts.Length (fun i ->
-                        let struct (text, version) = texts[i]
-                        struct (paths[i], text, version))
+            all[g] <-
+                Array.init texts.Length (fun i ->
+                    let struct (text, version) = texts[i]
+                    struct (paths[i], text, version))
 
-                for r in referencedOf g do
-                    visit r (depth + 1)
+        read graph
 
-        visit graph 0
-        all
+        for r in closureOf graph do
+            read r
+
+        { Texts = all
+          Restarts = graph.Restarts
+          ReferencesCurrent = graph.ReferencesCurrentNow() }
 
     let hashOf (text: string) : string =
         hashes.GetValue(text, fun t -> ReactiveCache.textHash t)
 
-    /// The graph's project key and each of its files' text keys, from a textsNow snapshot: off the graph thread, as the
-    /// project key reads the referenced assemblies' file times
-    let rec keysOf (texts: Dictionary<ProjectGraph, struct (string * string * int64)[]>) (graph: ProjectGraph) (depth: int) : string * string[] =
-        let referenced =
-            [| if depth < 32 then
-                   for r in referencedOf graph do
-                       if texts.ContainsKey r then
-                           let projectKey, keys = keysOf texts r (depth + 1)
-                           yield r.Spec.ProjectFile, (if keys.Length = 0 then projectKey else Array.last keys) |]
+    /// The graph's reference stamp, read once: the checker reads no assembly again for it. Pool: it reads file times.
+    let stampOf (graph: ProjectGraph) : string voption =
+        match lock gate (fun () -> match stamps.TryGetValue graph with | true, s -> ValueSome s | _ -> ValueNone) with
+        | ValueSome stamp -> stamp
+        | ValueNone ->
+            let inMemory = closureOf graph |> List.choose (fun g -> Rfs.Projects.ProjectSpec.referencePath graph.Spec g.Spec)
+            let stamp = ReactiveCache.referenceStamp graph.Spec inMemory graph.CreatedUtc
+            lock gate (fun () -> stamps[graph] <- stamp)
+            stamp
 
-        let projectKey = ReactiveCache.projectKey graph.Spec referenced
-        let own = texts[graph] |> Array.map (fun (struct (path, text, _)) -> path, hashOf text)
-        projectKey, ReactiveCache.chain projectKey own
+    /// The graph's project key and each of its files' text keys, from a textsNow snapshot. ValueNone when a reference
+    /// stamp of it or of a graph it references is (an assembly newer than the graph's checks read). Pool.
+    let rec keysOf (snapshot: TextsSnapshot) (graph: ProjectGraph) (depth: int) : struct (string * string[]) voption =
+        match stampOf graph with
+        | ValueNone -> ValueNone
+        | ValueSome stamp ->
+            let referenced =
+                [ for r in graph.References ->
+                      if depth < 32 && snapshot.Texts.ContainsKey r then
+                          match keysOf snapshot r (depth + 1) with
+                          | ValueSome(struct (projectKey, keys)) ->
+                              ValueSome(r.Spec.ProjectFile, (if keys.Length = 0 then projectKey else Array.last keys))
+                          | ValueNone -> ValueNone
+                      else
+                          ValueNone ]
 
-    /// The text key of the texts a result is of (its FileView.Inputs) while they are still the latest: ValueNone when
-    /// one changed since, or with no cache. An entry with none is not cached.
-    let keyOf (key: FileKey) (inputs: int64[]) : Task<string voption> =
+            if referenced |> List.exists ValueOption.isNone then
+                ValueNone
+            else
+                let projectKey =
+                    ReactiveCache.projectKey stamp (referenced |> List.map ValueOption.get |> Array.ofList)
+
+                let own = snapshot.Texts[graph] |> Array.map (fun (struct (path, text, _)) -> path, hashOf text)
+                ValueSome(struct (projectKey, ReactiveCache.chain projectKey own))
+
+    /// The text key of the texts a result is of while they are what it read: its own texts (FileView.Inputs) the
+    /// latest, no restart since (FileView.Generation), and the projects it references settled on the assemblies its
+    /// context holds, so their latest texts give the signatures it read. ValueNone otherwise, or with no cache: an
+    /// entry with none is not cached.
+    let keyOf (key: FileKey) (inputs: int64[]) (generation: int64) : Task<string voption> =
         task {
             if inputs.Length = 0 || (cacheDir ()).IsNone then
                 return ValueNone
             else
                 try
-                    let! texts = host.Read(fun () -> textsNow key.Graph)
-                    let own = texts[key.Graph]
+                    let! snapshot = host.Read(fun () -> textsNow key.Graph)
+                    let own = snapshot.Texts[key.Graph]
                     let last = inputs.Length - 1
 
                     let same =
-                        own.Length > last
+                        snapshot.Restarts = generation
+                        && snapshot.ReferencesCurrent
+                        && own.Length > last
                         && (let struct (path, _, _) = own[last] in String.Equals(path, key.Path, StringComparison.OrdinalIgnoreCase))
                         && Array.forall2 (fun (struct (_, _, version)) input -> version = input) own[..last] inputs
 
                     if same then
-                        let _, keys = keysOf texts key.Graph 0
-                        return ValueSome keys[last]
+                        match keysOf snapshot key.Graph 0 with
+                        | ValueSome(struct (_, keys)) -> return ValueSome keys[last]
+                        | ValueNone -> return ValueNone
                     else
                         return ValueNone
                 with _ ->
@@ -748,7 +784,7 @@ type internal ReactiveService
                             i <- i + 1
 
                         if not moved then
-                            let! textKey = keyOf key plan.Inputs
+                            let! textKey = keyOf key plan.Inputs plan.Generation
                             let entry = ReactivePlan.entry plan entries
                             commit key { entry with TextKey = textKey }
 
@@ -906,11 +942,19 @@ type internal ReactiveService
                                     | _ -> [||]
                                 | _ -> [||])
 
-                        if entries.Length > 0 then
-                            let! texts = host.Read(fun () -> textsNow graph)
-                            let projectKey, _ = keysOf texts graph 0
-                            ReactiveCache.write dir name projectKey entries
-                            Interlocked.Increment &cacheWrites |> ignore
+                        // The cache may have been turned off, and the graph replaced by a reload, since the write was set
+                        let live = workspace.Projects |> List.exists (fun g -> obj.ReferenceEquals(g, graph))
+
+                        match cacheDir () with
+                        | Some dir when entries.Length > 0 && live ->
+                            let! snapshot = host.Read(fun () -> textsNow graph)
+
+                            match keysOf snapshot graph 0 with
+                            | ValueSome(struct (projectKey, _)) ->
+                                ReactiveCache.write dir name projectKey entries
+                                Interlocked.Increment &cacheWrites |> ignore
+                            | ValueNone -> ()
+                        | _ -> ()
                     with
                     | :? OperationCanceledException
                     | :? ObjectDisposedException -> ()
@@ -1208,19 +1252,25 @@ type internal ReactiveService
             let name = ReactiveCache.fileName graph.Spec
 
             try
-                let! texts = host.Read(fun () -> textsNow graph)
-                let projectKey, keys = keysOf texts graph 0
+                let! snapshot = host.Read(fun () -> textsNow graph)
 
-                match ReactiveCache.read dir name projectKey with
-                | Error "no cache file" -> ()
-                | Error why -> logCache name $"missed: {why}"
-                | Ok entries ->
+                // With an assembly newer than the graph's checks read, nothing is cached for it
+                let read =
+                    match keysOf snapshot graph 0 with
+                    | ValueSome(struct (projectKey, keys)) -> ValueSome(keys, ReactiveCache.read dir name projectKey)
+                    | ValueNone -> ValueNone
+
+                match read with
+                | ValueNone
+                | ValueSome(_, Error "no cache file") -> ()
+                | ValueSome(_, Error why) -> logCache name $"missed: {why}"
+                | ValueSome(keys, Ok entries) ->
                     match lock gate (fun () -> match attached.TryGetValue graph with | true, a -> ValueSome a | _ -> ValueNone) with
                     | ValueNone -> ()
                     | ValueSome attachment ->
                         // Read here, off the gate, so the join finds it read
                         attachment.GeneratedFriends.Force() |> ignore
-                        let own = texts[graph]
+                        let own = snapshot.Texts[graph]
 
                         lock gate (fun () ->
                             if not disposed && attached.ContainsKey graph then
@@ -1263,6 +1313,9 @@ type internal ReactiveService
     /// Graph thread: attaches the graph if it is analysed and queues its files. The first time, while there is a cache,
     /// its file is read first: the files it gives are not queued, and the rest are queued once it is read.
     let queueGraph (graph: ProjectGraph) =
+        // A reload's graph replaces its project's: the old one's entries, stamp and pending write go first
+        dropGone ()
+
         if attach graph then
             let dir = cacheDir ()
 
@@ -1274,7 +1327,7 @@ type internal ReactiveService
 
             match read with
             | ValueSome true ->
-                let reading =
+                let readCache () : Task<unit> =
                     task {
                         let! struct (hits, complete) = lookup dir.Value graph
 
@@ -1307,7 +1360,10 @@ type internal ReactiveService
                         with :? ObjectDisposedException ->
                             ()
                     }
-                    :> Task
+
+                // On the pool: here, on the graph thread, host.Read runs inline, and the file, the keys and the join
+                // would all run on it
+                let reading = Task.Run<unit>(readCache) :> Task
 
                 lock gate (fun () ->
                     if not reading.IsCompleted then
@@ -1358,7 +1414,8 @@ type internal ReactiveService
                 with _ ->
                     ()
 
-                do! host.Read ignore
+            // A read that ended before the list was taken may have its post still queued
+            do! host.Read ignore
 
             do! host.WhenSettled((fun () -> ValueSome()), CancellationToken.None, true)
 
@@ -1432,6 +1489,7 @@ type internal ReactiveService
                     queued.Clear()
                     fromCache.Clear()
                     lastJoined.Clear()
+                    stamps.Clear()
                     // Their delays end with the lifetime
                     writes.Clear()
                     quiet ()

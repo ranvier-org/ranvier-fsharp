@@ -356,6 +356,8 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
     let linesContext =
         lazy (DeclarationChecker.CreateProject(ProjectSpec.toFcsOptions spec) |> Async.RunSynchronously)
 
+    let createdUtc = DateTime.UtcNow
+
     /// Whether the projects this one references are settled, and its context is for their assemblies. Graph thread.
     let referencesCurrent () =
         references.IsEmpty
@@ -1094,6 +1096,19 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
                         ValueNone
                     else
                         ValueSome(FileNow.Changed({ Parse = p.Parse; Text = p.Text; Docs = p.Docs; Version = p.Version }, (files[i] :?> IReadableFile).LastPublished()))
+
+    /// Graph thread: whether the projects this one references are settled and its context is for their assemblies, so a
+    /// result of the current generation (Restarts) read their signatures as their latest texts give them. False when
+    /// making the context failed.
+    member internal _.ReferencesCurrentNow() : bool =
+        try
+            referencesCurrent ()
+        with _ ->
+            false
+
+    /// When the graph was made, just after its context read the assemblies its options reference: it reads none again,
+    /// so one written since is newer than what its checks read
+    member internal _.CreatedUtc: DateTime = createdUtc
 
     /// Graph thread, inside one turn: the latest text and its version of each of the first `count` files, in FilesOf
     /// order, as ReadFile reads FileView.Inputs: a result whose Inputs equal these versions is of these texts

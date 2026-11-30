@@ -127,6 +127,37 @@ This happens on the graph thread, in `queueGraph`, before it offers anything.
 
 8. **AstroShowcase restart** with the cache warm, against cold. Measure the time from initialize to a built graph, and the CPU once settled.
 
+## Changes after review
+
+An independent review of the first build found four defects. Each is fixed, and each fix has a test where one can show it.
+
+**The lookup ran on the graph thread.**
+- *Cause:* `GraphHost.Read`, called on that thread, runs inline, as Ranvier's `DispatchAsync` does.
+- *Effect:* the file read, the keys and the join all ran on the graph thread.
+- *Fix:* the read now starts on the pool.
+
+**A key could name inputs its result did not read.**
+- *The old key:* it read the referenced projects and assemblies at the moment it was computed.
+- *The new rule:* a job's key is now made only when all of these hold in the same graph turn:
+  - its file's text and every earlier text are at the versions the result read (`FileView.Inputs`);
+  - the graph has not restarted since (`FileView.Generation`);
+  - the projects it references are settled on the assemblies its context holds (`ProjectGraph.ReferencesCurrentNow`).
+- *Assemblies:* each `-r:` assembly's size and time are now read once per graph. The checker reads no assembly again during a session. If an assembly was written after the graph was made (`ProjectGraph.CreatedUtc`), nothing is cached for that graph.
+
+**Referenced projects were resolved by guessing.**
+- *The old rule:* a project was matched by its file name, and another framework's graph was taken when this one's was missing. That graph's whole folder was then left out of the key.
+- *The new rule:* `ProjectGraph.References` and its closure are exactly the projects the checker reads in memory. Their `-r:` paths come from `ProjectSpec.referencePath`.
+
+**The view replaced its saved graph with an empty answer.**
+- *Cause:* while a project loads, the server answers with no node and an unbuilt project. The view took that as live, and saved it over `view.json`.
+- *Fix:* such an answer is now neither drawn over the saved graph nor saved. The view asks the server's status again every 2 s until the stamp moves.
+
+**Smaller fixes**
+- The codec refuses a count longer than the rest of the file, and nesting deeper than 64 levels.
+- A write checks again that the cache is still on and the graph still loaded.
+- A replaced graph is dropped before a reload's graph is queued.
+- The view's saved graph is matched by the answer object, not by its stamp.
+
 ## Left to the builder
 
 - **How to count checks in tests:** a hook on the service or on the workspace.

@@ -19,13 +19,27 @@ let private writeList (w: BinaryWriter) (item: 'T -> unit) (items: 'T list) =
     w.Write(List.length items)
     List.iter item items
 
+/// A count read from the stream: each item takes at least a byte, so a count past what is left is damage, not a size
+let count (r: BinaryReader) : int =
+    let n = r.ReadInt32()
+    let stream = r.BaseStream
+
+    if n < 0 || (stream.CanSeek && int64 n > stream.Length - stream.Position) then
+        raise (InvalidDataException $"a count of {n}")
+
+    n
+
 let private readList (r: BinaryReader) (item: unit -> 'T) : 'T list =
-    let count = r.ReadInt32()
+    List.init (count r) (fun _ -> item ())
 
-    if count < 0 then
-        raise (InvalidDataException $"a list of {count} items")
+// Keys and references nest (Returns, FieldRead); damage past this depth fails the read rather than the stack
+let private deepest = 64
 
-    List.init count (fun _ -> item ())
+let private deeper (depth: int) =
+    if depth > deepest then
+        raise (InvalidDataException $"nested past {deepest} levels")
+
+    depth + 1
 
 let private bad (what: string) (tag: byte) : 'T =
     raise (InvalidDataException $"unknown {what} tag {tag}")
@@ -114,17 +128,19 @@ let rec private writeKey (w: BinaryWriter) (file: string) (k: SymbolKey) =
         w.Write 5uy
         writeString w typeKey
 
-let rec private readKey (r: BinaryReader) (file: string) : SymbolKey =
+let rec private readKeyAt (depth: int) (r: BinaryReader) (file: string) : SymbolKey =
     match r.ReadByte() with
     | 0uy -> Global(readString r)
     | 1uy -> Local(readSite r file)
     | 2uy ->
         let holder = readString r
         Field(holder, readString r)
-    | 3uy -> Returns(readKey r file)
+    | 3uy -> Returns(readKeyAt (deeper depth) r file)
     | 4uy -> InstanceOf(readString r)
     | 5uy -> PropsOf(readString r)
     | tag -> bad "symbol key" tag
+
+let private readKey (r: BinaryReader) (file: string) : SymbolKey = readKeyAt 0 r file
 
 let rec private writeRef (w: BinaryWriter) (file: string) (n: NodeRef) =
     match n with
@@ -154,7 +170,7 @@ let rec private writeRef (w: BinaryWriter) (file: string) (n: NodeRef) =
         w.Write 6uy
         writeKey w file key
 
-let rec private readRef (r: BinaryReader) (file: string) : NodeRef =
+let rec private readRefAt (depth: int) (r: BinaryReader) (file: string) : NodeRef =
     match r.ReadByte() with
     | 0uy -> Node(readSite r file)
     | 1uy -> Bound(readKey r file)
@@ -164,12 +180,14 @@ let rec private readRef (r: BinaryReader) (file: string) : NodeRef =
     | 3uy -> Unknown(readString r)
     | 4uy -> Holder(readString r)
     | 5uy ->
-        let from = readRef r file
+        let from = readRefAt (deeper depth) r file
         let holder = readString r
         let field = readString r
         FieldRead(from, holder, field, r.ReadBoolean())
     | 6uy -> ViewOf(readKey r file)
     | tag -> bad "node reference" tag
+
+let private readRef (r: BinaryReader) (file: string) : NodeRef = readRefAt 0 r file
 
 let private writeFrame (w: BinaryWriter) (file: string) (f: Frame) =
     match f with
