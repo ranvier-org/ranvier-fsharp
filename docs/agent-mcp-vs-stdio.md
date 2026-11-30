@@ -81,7 +81,7 @@ Agent / User
 | `rfs refs <file>[:<line>[:<col>]] [<line>] [--symbol <name>] [--uses-only\|--incoming\|--outgoing] [--max <n>]` | Workspace-wide semantic references and call hierarchy. |
 | `rfs search [<query>] [--file <file>] [--max <n>]` | File syntax outline (when `--file` is set) or symbol search across loaded projects. |
 | `rfs rename <file>[:<line>[:<col>]] [<line>] <new-name> [--symbol <name>] [--dry-run]` | Cross-project semantic rename with post-edit diagnostic verification. |
-| `rfs mcp [--workspace <dir>] [--no-always-load]` | Start stdio MCP server exposing `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`. |
+| `rfs mcp [--workspace <dir>] [--no-always-load] [--no-ranvier]` | Start stdio MCP server exposing `rfs_check`, `rfs_symbol`, `rfs_references`, `rfs_search`, `rfs_rename`, `rfs_status`, `rfs_ranvier` (`--no-ranvier` leaves out the last). |
 | `rfs daemon status \| reap [--force] [--include-lsp] \| kill [--all]` | Inspect, reap stale processes, or shut down workspace daemons. |
 
 ### MCP Client Configuration
@@ -150,7 +150,7 @@ Experiments had two parts (`claude --model haiku`, isolated `--strict-mcp-config
 | `ranvier-fsharp` | `search` | 128 | 17 | 13 | 7.5x – 9.8x | 103 B |
 | `ranvier-fsharp` | `check` (1st edit) | 233 | 51 | 46 | 4.6x – 5.1x | 83 B |
 
-- **MCP Handshake & Schema Cost**: `6` tools total `3,044 B` (`~761` approx tokens, handshake `184–282 ms`) in `alwaysLoad` mode, or `2,894 B` (`~723` approx tokens, handshake `178–184 ms`) when `_meta["anthropic/alwaysLoad"]` is omitted.
+- **MCP Handshake & Schema Cost** (measured for the first `6` tools, before `rfs_ranvier`): `6` tools total `3,044 B` (`~761` approx tokens, handshake `184–282 ms`) in `alwaysLoad` mode, or `2,894 B` (`~723` approx tokens, handshake `178–184 ms`) when `_meta["anthropic/alwaysLoad"]` is omitted.
 - **Incremental `ProjectGraph` Promotion Counts** after 2 synthetic edits + revert:
   - `QuestPDF.FSharp`: `promotedFiles=2`, `declCheckedCount=37`, `adoptedChecks=37`, `fileLevelChecks=78`.
   - `SageTUI`: `promotedFiles=2`, `declCheckedCount=33`, `adoptedChecks=33`, `fileLevelChecks=69`.

@@ -515,13 +515,40 @@ Add to `.mcp.json` (use `["mcp", "--no-always-load"]` on small or mixed-language
 
 ### Core Operations
 
-- **Diagnostics (`rfs check` / `rfs_check`)**: Incremental file, project, or downstream errors/warnings from disk.
+- **Diagnostics (`rfs check` / `rfs_check`)**: Incremental file, project, or downstream errors/warnings from disk. In a project that references Ranvier, violated reactive hazards (`RVR001` feedback, `RVR002` unbatched writes, `RVR003` dead write) appear as `<path>:<line>:<col> warning RVR00n: <message>`. `--no-ranvier` turns them off for one check.
 - **Type & Definition (`rfs symbol` / `rfs_symbol`)**: Inferred signature, XML doc, definition, type definition, and implementations (1-based `line` + `--symbol <name>`).
 - **References & Calls (`rfs refs` / `rfs_references`)**: Workspace-wide uses and incoming/outgoing call hierarchy.
 - **Search & Outline (`rfs search` / `rfs_search`)**: File outline or cross-project symbol search.
 - **Semantic Rename (`rfs rename` / `rfs_rename`)**: Cross-project rename (`--dry-run` preview or apply + immediate re-check).
-- **Workspace & Daemon Control (`rfs status` / `rfs_status`, `rfs daemon status|reap|kill`)**: Health, RAM, Ranvier counters, and safe stale-process reaping.
+- **Ranvier reactive graph (`rfs ranvier` / `rfs_ranvier`)**: Five actions: `status`, `graph [<file>] [--project <p>] [--max <n>]`, `at <file>:<line>[:<col>]`, `find <name> [<file>] [--project <p>]` and `hazards [<file>] [--project <p>] [--code <RVR00n>] [--all]`. The output is text, not JSON; see [the format study](docs/research/2026-11-30-ranvier-graph-format-study.md) for why. Sample:
+
+  ```text
+  $ rfs ranvier at Hazards.fs:16
+  Hazards.fs
+  16:5 set y in twoWrites [top] -> effect at line 13
+    RVR002 violated: Unbatched writes: if `x` and `y` both change, the effect at line 13 runs twice and sees the state in between. Wrap the writes in `batch`.
+
+  $ rfs ranvier find loop
+  Hazards.fs
+  6:20 signal loop at-init
+    read by: effect at line 7
+    set by: 7:46 looper
+  ```
+- **Workspace & Daemon Control (`rfs status` / `rfs_status`, `rfs daemon status|reap|kill`)**: Health, RAM, Ranvier counters, and safe stale-process reaping. With the analysis on, `rfs status` adds a line such as `ranvier: on; 1 projects analysed (1 built); 0 of 7 files from the cache`.
 - **Process Monitor (`rfs tui`, also `rfs monitor` / `rfs top`)**: A live terminal view of every `rfs` and `ranvierautocomplete` process, with automatic cleanup of the ones nothing can use any more. See below.
+
+#### Ranvier analysis in rfs
+
+- **When it runs:** for a project whose references include `Ranvier.dll`, directly or transitively. Other projects are not analysed.
+- **Why text:** the output is lines, one fact per line, with a legend; see [the format study](docs/research/2026-11-30-ranvier-graph-format-study.md).
+- **Hazards in `check`:** a violated check is a warning, so `--errors-only` hides it and the exit code does not change. `rfs check --no-ranvier` leaves them out of one check. `rfs mcp --no-ranvier` leaves the `rfs_ranvier` tool out (seven MCP tools with it, six without).
+- **Notes `check` may print:**
+  - `ranvier: the first analysis is under way (<k> of <n> projects built); hazards are not shown yet`
+  - `ranvier: the analysis is still running after 30 s; hazards are not shown`
+  - `ranvier: <project> has errors; its hazards are shown once they are fixed`
+- **`RFS_RANVIER`:** `on` (default), `nocache` (analyse, but do not read or write the cache) or `off` (no analysis). The daemon reads it when it starts, so a change needs `rfs daemon kill`; ask the user first.
+- **Cost (from documentation: `results/reactive/cache.md`, PR 27's AstroShowcase figures):** the analysis adds about 13 s of CPU to a cold start and 1.7 to 3.4 s to a warm one. The working set was 570 MB with an empty cache against 429 MB with the analysis off. Edit latency is compared in `results/reactive/cost-gate.md`.
+- **Cache:** `<workspace>/.ionide/ranvier/rfs/`, with a `.gitignore` holding `*`, so it is never committed. Delete the folder to start cold.
 
 ### Process Monitor (`rfs tui` · `rfs monitor` · `rfs top`)
 
