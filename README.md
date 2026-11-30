@@ -547,7 +547,7 @@ Add to `.mcp.json` (use `["mcp", "--no-always-load"]` on small or mixed-language
   - `ranvier: the analysis is still running after 30 s; hazards are not shown`
   - `ranvier: <project> has errors; its hazards are shown once they are fixed`
 - **`RFS_RANVIER`:** `on` (default), `nocache` (analyse, but do not read or write the cache) or `off` (no analysis). The daemon reads it when it starts, so a change needs `rfs daemon kill`; ask the user first.
-- **Cost (from documentation: `results/reactive/cache.md`, PR 27's AstroShowcase figures):** the analysis adds about 13 s of CPU to a cold start and 1.7 to 3.4 s to a warm one. The working set was 570 MB with an empty cache against 429 MB with the analysis off. Edit latency is compared in `results/reactive/cost-gate.md`.
+- **Cost (from documentation: `results/reactive/cache.md`):** timed there is the startup of the `ranvierautocomplete` LSP server on a copy of AstroShowcase, measured at `ee821a2`; the `rfs` daemon was not timed. With the analysis on, a cold start used about 13 s more CPU and a warm one 1.7 to 3.4 s more. The working set was 570 MB with an empty cache against 429 MB with the analysis off. The daemon runs the same analysis, so it probably costs about the same (inference, not measured). Its own figures are in `results/reactive/rfs.md`. Edit latency in the LSP server is compared in `results/reactive/cost-gate.md`.
 - **Cache:** `<workspace>/.ionide/ranvier/rfs/`, with a `.gitignore` holding `*`, so it is never committed. Delete the folder to start cold.
 
 ### Process Monitor (`rfs tui` · `rfs monitor` · `rfs top`)
