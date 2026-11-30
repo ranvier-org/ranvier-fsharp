@@ -44,7 +44,7 @@ type Project =
 
 type Status =
     {| protocol: int
-       // Grows each time the analysis builds a project's graph: an unchanged stamp is an unchanged answer.
+       // Grows each time the analysis builds a project's graph or a project loads: an unchanged stamp is an unchanged answer.
        stamp: int
        projects: Project[] |}
 
@@ -146,7 +146,7 @@ type Graph =
 
 /// The ranvier.graph argument. Every field may be missing.
 type GraphRequest =
-    {| /// "file" (the default), "project" or "workspace".
+    {| // "file" (the default), "project" or "workspace".
        scope: string
        // The document the file and project scopes are of.
        uri: string
@@ -157,7 +157,7 @@ type GraphRequest =
 
 /// The ranvier.details argument.
 type DetailsRequest =
-    {| /// "node", "write" or "field".
+    {| // "node", "write" or "field".
        kind: string
        at: Range |}
 

@@ -1533,6 +1533,42 @@ let tests =
               Expect.equal ((below [ "hazards" ] without).AsArray().Count) 0 "noHazards leaves them out"
           }
 
+          testTask "ranvier.graph gives every hazard check of the file, one per target, with its verdict" {
+              let! s = startSessionWith appDir [ appProject ] true enable |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              let! graph = execute s.Lsp "ranvier.graph" (graphArgs "file" hazards 0) |> within
+
+              let built =
+                  match (serviceOf s).GraphOf(graphOf s) with
+                  | ValueSome g -> g
+                  | ValueNone -> failtest "ReactiveApp's graph is built"
+
+              let inHazards (file: string) = String.Equals(file, hazards, StringComparison.OrdinalIgnoreCase)
+
+              let expected =
+                  [ for h in Rfs.Reactive.Hazards.all built do
+                        if inHazards h.At.File then
+                            let verdict =
+                                match h.Verdict with
+                                | Rfs.Reactive.Hazards.Verdict.Proven -> "proven"
+                                | Rfs.Reactive.Hazards.Verdict.Violated -> "violated"
+                                | Rfs.Reactive.Hazards.Verdict.Unknown _ -> "unknown"
+
+                            yield h.Code, h.At.Line, h.At.Column, verdict, h.Message ]
+                  |> List.distinct
+                  |> List.sort
+
+              let given =
+                  [ for h in (below [ "hazards" ] graph).AsArray() do
+                        if inHazards (text [ "at"; "file" ] h) then
+                            yield text [ "code" ] h, num [ "at"; "line" ] h, num [ "at"; "column" ] h, text [ "verdict" ] h, text [ "message" ] h ]
+                  |> List.sort
+
+              Expect.isNonEmpty expected "the file has hazard checks"
+              Expect.equal given expected "the answer has each check the graph makes"
+          }
+
           testTask "ranvier.details gives the full text of a write and of a signal" {
               // Under everything the write hint is the full text too
               let! s = startSessionWith appDir [ appProject ] true (fun server -> enable server; setHints server [ "everything", "on" ]) |> within

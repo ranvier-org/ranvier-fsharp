@@ -399,7 +399,8 @@ let graph (service: ReactiveService) (workspace: Workspace) (stamp: int) (argume
                 exported
                 |> Seq.collect _.Hazards.Value
                 |> Seq.filter (fun h -> writeIds.Contains h.write)
-                |> distinctBy (fun h -> h.code + "\u0000" + h.write)
+                // One check per target: a write of two targets has two of one code, with their own verdicts
+                |> distinctBy (fun h -> h.code + "\u0000" + h.write + "\u0000" + h.verdict + "\u0000" + h.message)
 
         let projectsOut =
             [| for entry in entries ->

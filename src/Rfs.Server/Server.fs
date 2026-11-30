@@ -44,11 +44,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     let mutable shown: HintDisplay.HintShown = HintDisplay.shown display
     // Made by the first hold and set to the next hide time; disposed when the analysis goes off
     let mutable holdTimer: Timer = null
-    // Any thread: how many project graphs the analysis has built, the stamp of the ranvier.graph answers
+    // Any thread: how many project graphs the analysis has built and projects have loaded, the stamp of the ranvier.graph
+    // answers
     let mutable graphStamp = 0
 
     do
         workspace.OnLoaded(fun graph ->
+            // A load replaces the project's graph, which the analysis drops before building the new one
+            Interlocked.Increment &graphStamp |> ignore
             let analysis = Volatile.Read &reactive
 
             task {
