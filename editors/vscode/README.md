@@ -83,7 +83,7 @@ The vertices are drawn by kind: signal, editable, memo, effect, async value, bou
 - **A red border** marks a write with a violated hazard check.
 - **A dashed border** marks a vertex the graph cannot fully see: it escapes, has readers the graph cannot see, or reads something unresolved.
 
-![An RVR001 feedback write: the light bulb offers "Show RVR001 in the reactive graph", and the graph draws the write's edge back to the signal it reads in red](media/screenshots/hazards.png)
+![An RVR001 feedback write: its hover gives the warning and what the write runs, and the graph draws the write's edge back to the signal it reads in red](media/screenshots/hazards.png)
 
 Keys in the view:
 - **F** fits the graph to the view.
