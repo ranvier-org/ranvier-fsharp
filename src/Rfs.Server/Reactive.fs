@@ -444,6 +444,10 @@ type internal ReactiveService
     let lookups = HashSet<Task>(HashIdentity.Reference)
     // Under gate: a cache read stored entries while a drain ran: it goes round once more, to join them
     let mutable rejoin = false
+    // Under gate: each join's turn, taken with its fragments, and each graph's last stored: a join that ends after a
+    // later one (a cache read's and a drain's) stores nothing
+    let mutable joinTurn = 0L
+    let lastJoined = Dictionary<ProjectGraph, int64>(HashIdentity.Reference)
     // For tests: entries the cache gave, cache files written, and files queueGraph asked to settle
     let mutable cacheHits = 0
     let mutable cacheWrites = 0
@@ -515,6 +519,7 @@ type internal ReactiveService
                     unjoined.Remove graph |> ignore
                     looking.Remove graph |> ignore
                     looked.Remove graph |> ignore
+                    lastJoined.Remove graph |> ignore
 
                     match writes.TryGetValue graph with
                     | true, pending ->
@@ -764,12 +769,12 @@ type internal ReactiveService
     /// stored since its last join and no job of it is queued. An implementation file with no entry gives an Opaque
     /// fragment, so the graph is not Complete while the analysis lacks a file (a file whose units are all skipped has
     /// an entry and no fragment).
-    let toJoin (graph: ProjectGraph) : struct (Fragment list * bool) voption =
+    let toJoinWhen (whileQueued: bool) (graph: ProjectGraph) : struct (Fragment list * bool * int64) voption =
         match attached.TryGetValue graph with
         | true, attachment when
             not disposed
             && unjoined.Contains graph
-            && not (queued.Keys |> Seq.exists (fun k -> obj.ReferenceEquals(k.Graph, graph)))
+            && (whileQueued || not (queued.Keys |> Seq.exists (fun k -> obj.ReferenceEquals(k.Graph, graph))))
             ->
             unjoined.Remove graph |> ignore
 
@@ -792,8 +797,12 @@ type internal ReactiveService
                           yield ReactivePlan.missing path ]
                 |> List.sortBy (fun f -> f.File, f.StartLine)
 
-            ValueSome(struct (fragments, attachment.GeneratedFriends.Value || entries |> List.exists _.Friends))
+            joinTurn <- joinTurn + 1L
+            ValueSome(struct (fragments, attachment.GeneratedFriends.Value || entries |> List.exists _.Friends, joinTurn))
         | _ -> ValueNone
+
+    /// Under gate: toJoinWhen, waiting while a job of the graph is queued
+    let toJoin (graph: ProjectGraph) = toJoinWhen false graph
 
     let quietly (ex: exn) =
         match ex with
@@ -801,16 +810,22 @@ type internal ReactiveService
         | :? ObjectDisposedException -> true
         | _ -> isDisposed ()
 
-    let join (graph: ProjectGraph) (fragments: Fragment list) (friends: bool) =
+    let join (graph: ProjectGraph) (fragments: Fragment list) (friends: bool) (turn: int64) =
         let built = worker.Run(fun () -> Join.buildWith friends fragments)
         Interlocked.Increment &joinsRun |> ignore
 
         let stored =
             lock gate (fun () ->
-                let stored = not disposed && attached.ContainsKey graph
+                let newer =
+                    match lastJoined.TryGetValue graph with
+                    | true, last -> turn > last
+                    | _ -> true
+
+                let stored = not disposed && attached.ContainsKey graph && newer
 
                 if stored then
                     graphs[graph] <- built
+                    lastJoined[graph] <- turn
 
                 stored)
 
@@ -904,7 +919,7 @@ type internal ReactiveService
                 |> ignore
 
     /// Under gate, once the queue is empty: what toJoin gives for each project with fragments stored since its join
-    let joins () : (ProjectGraph * struct (Fragment list * bool)) list =
+    let joins () : (ProjectGraph * struct (Fragment list * bool * int64)) list =
         if queue.Count > 0 then
             []
         else
@@ -968,9 +983,9 @@ type internal ReactiveService
                         current.Cancellation.Dispose()
                         current <- lock gate take
 
-                    for graph, struct (fragments, friends) in lock gate joins do
+                    for graph, struct (fragments, friends, turn) in lock gate joins do
                         try
-                            join graph fragments friends
+                            join graph fragments friends turn
                             scheduleWrite graph
                         with ex ->
                             if not (quietly ex) then
@@ -1185,10 +1200,11 @@ type internal ReactiveService
             Task.Run(fun () -> drain ()) |> ignore
 
     /// Pool: stores, for each file of the graph with no entry yet, the entry its cache file holds under the text key the
-    /// graph's latest texts give; the files it stored
-    let lookup (dir: string) (graph: ProjectGraph) : Task<HashSet<string>> =
+    /// graph's latest texts give; the files it stored, and whether every implementation file has an entry now
+    let lookup (dir: string) (graph: ProjectGraph) : Task<struct (HashSet<string> * bool)> =
         task {
             let hits = HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            let mutable complete = false
             let name = ReactiveCache.fileName graph.Spec
 
             try
@@ -1232,12 +1248,16 @@ type internal ReactiveService
 
                                 if hits.Count > 0 then
                                     unjoined.Add graph |> ignore
-                                    cacheHits <- cacheHits + hits.Count)
+                                    cacheHits <- cacheHits + hits.Count
+
+                                complete <-
+                                    graph.Spec.SourceFiles
+                                    |> List.forall (fun path -> ReactivePlan.isSignature path || byPath.ContainsKey path))
             with ex ->
                 if not (quietly ex) then
                     logCache name $"could not be read: {ex.Message}"
 
-            return hits
+            return struct (hits, complete)
         }
 
     /// Graph thread: attaches the graph if it is analysed and queues its files. The first time, while there is a cache,
@@ -1256,14 +1276,33 @@ type internal ReactiveService
             | ValueSome true ->
                 let reading =
                     task {
-                        let! hits = lookup dir.Value graph
+                        let! struct (hits, complete) = lookup dir.Value graph
+
+                        // Every file's entry is there: the graph is joined now, not after the checks the open files'
+                        // results wait for, which keep a drain from joining while they offer files. A job queued since
+                        // brings the same entry or a newer one, which the drain joins after it.
+                        let joined =
+                            complete
+                            && hits.Count > 0
+                            && (match lock gate (fun () -> toJoinWhen true graph) with
+                                | ValueSome(struct (fragments, friends, turn)) ->
+                                    try
+                                        join graph fragments friends turn
+                                        true
+                                    with ex ->
+                                        if not (quietly ex) then
+                                            log "joining the project graph failed" ex
+
+                                        false
+                                | ValueNone -> false)
+
                         lock gate (fun () -> looking.Remove graph |> ignore)
 
                         try
                             host.Post(fun () ->
                                 queueFiles graph
 
-                                if hits.Count > 0 then
+                                if hits.Count > 0 && not joined then
                                     kick ())
                         with :? ObjectDisposedException ->
                             ()
@@ -1392,6 +1431,7 @@ type internal ReactiveService
                     queue.Clear()
                     queued.Clear()
                     fromCache.Clear()
+                    lastJoined.Clear()
                     // Their delays end with the lifetime
                     writes.Clear()
                     quiet ()
