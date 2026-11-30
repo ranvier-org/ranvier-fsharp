@@ -880,10 +880,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                         match state with
                         | AnalysisState.Ready -> None
                         | AnalysisState.FirstWalk(built, total) ->
-                            Some $"ranvier: the graph may be behind (the first analysis is under way (%d{built} of %d{total} projects built))
-"
-                        | AnalysisState.StillRunning -> Some "ranvier: the graph may be behind (the analysis is still running after 30 s)
-"
+                            Some $"ranvier: the graph may be behind (the first analysis is under way (%d{built} of %d{total} projects built))\n"
+                        | AnalysisState.StillRunning -> Some "ranvier: the graph may be behind (the analysis is still running after 30 s)\n"
 
                     let root = workspaceRoot
                     let stamp = Volatile.Read &graphStamp

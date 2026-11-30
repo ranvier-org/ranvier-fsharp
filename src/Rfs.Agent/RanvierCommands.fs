@@ -157,7 +157,7 @@ module internal RanvierCommands =
             |> Result.map (fun request -> RanvierFormat.graph root (graphOf request) max)
         | RanvierQuery.Hazards(scope, code, all) ->
             requestOf workspace root scope
-            |> Result.map (fun request -> RanvierFormat.hazards root (graphOf request) code all 200)
+            |> Result.map (fun request -> RanvierFormat.hazards root (graphOf request) code all 100)
         | RanvierQuery.Find(name, scope) ->
             requestOf workspace root scope
             |> Result.map (fun request ->
