@@ -530,7 +530,7 @@ let private nodeTitle (row: NodeRow) =
 
 let private nodeView: TemplateView<unit -> NodeRow> =
     g (
-        g.attribute ("class", fun (row: unit -> NodeRow) -> Some(nodeClass (row ()))),
+        g.className (fun (row: unit -> NodeRow) -> nodeClass (row ())),
         g.attribute ("transform", fun (row: unit -> NodeRow) -> let b = (row ()).Box in Some $"translate({num b.X},{num b.Y})"),
         g.data ("id", fun (row: unit -> NodeRow) -> Some (row ()).Vertex.Id),
         g.onClick (fun (row: unit -> NodeRow) _ ->
@@ -559,7 +559,7 @@ let private nodeView: TemplateView<unit -> NodeRow> =
 
 let private edgeView: TemplateView<unit -> EdgeRow> =
     path (
-        path.attribute ("class", fun (row: unit -> EdgeRow) -> Some(edgeClass (row ()))),
+        path.className (fun (row: unit -> EdgeRow) -> edgeClass (row ())),
         path.attribute ("d", fun (row: unit -> EdgeRow) -> Some (row ()).Route.Path),
         path.attribute ("marker-end", "url(#arrow)")
     ) {
@@ -614,7 +614,7 @@ let private canvas: TemplateView<App> =
                     a.S.Selected.Value <- null
             | None -> ())
     ) {
-        svg (svg.attribute ("class", "graph"), svg.attribute ("width", "100%"), svg.attribute ("height", "100%")) {
+        svg (svg.className "graph", svg.attribute ("width", "100%"), svg.attribute ("height", "100%")) {
             defs () {
                 marker (
                     marker.id "arrow",
@@ -625,19 +625,19 @@ let private canvas: TemplateView<App> =
                     marker.attribute ("markerHeight", "7"),
                     marker.attribute ("orient", "auto-start-reverse")
                 ) {
-                    path (path.attribute ("d", "M 0 0 L 10 5 L 0 10 z"), path.attribute ("class", "arrow")) { () }
+                    path (path.attribute ("d", "M 0 0 L 10 5 L 0 10 z"), path.className "arrow") { () }
                 }
             }
 
             g (
-                g.attribute ("class", "world"),
+                g.className "world",
                 g.style (fun (a: App) ->
                     let v = a.S.ViewBox.Value
                     let transition = if a.S.Smooth.Value then "transition: transform 240ms ease-out;" else ""
                     $"transform: translate({num v.X}px, {num v.Y}px) scale({v.K}); transform-origin: 0 0; {transition}")
             ) {
-                g (g.attribute ("class", "edges")) { forEach (fun (r: EdgeRow) -> r.Key) (fun (a: App) -> a.Edges.Value) edgeView }
-                g (g.attribute ("class", "nodes")) { forEach (fun (r: NodeRow) -> r.Vertex.Id) (fun (a: App) -> a.Nodes.Value) nodeView }
+                g (g.className "edges") { forEach (fun (r: EdgeRow) -> r.Key) (fun (a: App) -> a.Edges.Value) edgeView }
+                g (g.className "nodes") { forEach (fun (r: NodeRow) -> r.Vertex.Id) (fun (a: App) -> a.Nodes.Value) nodeView }
             }
         }
     }
@@ -647,10 +647,10 @@ let private canvas: TemplateView<App> =
 let private scopeButton (scope: string) (label: string) : TemplateView<App> =
     button (
         button.``type`` "button",
-        button.attribute ("class", fun (a: App) ->
+        button.className (fun (a: App) ->
             let current = a.S.Wire.Value |> Option.map _.scope |> Option.defaultValue "file"
-            Some(if current = scope then "seg active" else "seg")),
-        button.attribute ("title", $"The graph of the {label.ToLowerInvariant()}"),
+            if current = scope then "seg active" else "seg"),
+        button.title $"The graph of the {label.ToLowerInvariant()}",
         button.onClick (fun (_: App) _ -> Host.post {| fromView "scope" with scope = scope |})
     ) {
         label
@@ -659,10 +659,10 @@ let private scopeButton (scope: string) (label: string) : TemplateView<App> =
 let private kindView: TemplateView<unit -> KindRow> =
     button (
         button.``type`` "button",
-        button.attribute ("class", fun (row: unit -> KindRow) ->
+        button.className (fun (row: unit -> KindRow) ->
             let r = row ()
-            Some("chip kind-" + VertexKind.name r.Kind + (if r.S.Hidden.Value.Contains r.Kind then " off" else ""))),
-        button.attribute ("title", fun (row: unit -> KindRow) -> Some $"Show or hide the {VertexKind.plural (row ()).Kind}"),
+            "chip kind-" + VertexKind.name r.Kind + (if r.S.Hidden.Value.Contains r.Kind then " off" else "")),
+        button.title (fun (row: unit -> KindRow) -> $"Show or hide the {VertexKind.plural (row ()).Kind}"),
         button.onClick (fun (row: unit -> KindRow) _ ->
             let r = row ()
             let hidden = r.S.Hidden.Value
@@ -683,8 +683,8 @@ let private toolbar: TemplateView<App> =
         input (
             input.className "search",
             input.``type`` "search",
-            input.attribute ("placeholder", "Filter by name, kind or file"),
-            input.attribute ("aria-label", "Filter the vertices"),
+            input.props.placeholder "Filter by name, kind or file",
+            input.ariaLabel "Filter the vertices",
             input.ref (fun (a: App) -> a.S.SearchBox),
             input.props.value (fun (a: App) -> a.S.Search.Value),
             input.onInput (fun (a: App) e -> a.S.Search.Value <- (unbox<Ranvier.Dom.HTMLInputElement> e.currentTarget).value)
@@ -693,11 +693,11 @@ let private toolbar: TemplateView<App> =
         div (div.className "kinds") { forEach (fun (r: KindRow) -> VertexKind.name r.Kind) (fun (a: App) -> a.Kinds.Value) kindView }
 
         div (div.className "actions") {
-            button (button.``type`` "button", button.attribute ("title", "Fit the graph to the view (F)"), button.onClick (fun (a: App) _ -> fit a.S a.Drawn.Value)) { "Fit" }
-            button (button.``type`` "button", button.attribute ("title", "Ask the server again"), button.onClick (fun (_: App) _ -> Host.post (fromView "refresh"))) { "Refresh" }
-            button (button.``type`` "button", button.attribute ("title", "Export as Mermaid"), button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "mermaid" |})) { "Mermaid" }
-            button (button.``type`` "button", button.attribute ("title", "Export as Graphviz DOT"), button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "dot" |})) { "DOT" }
-            button (button.``type`` "button", button.attribute ("title", "Export the server's answer as JSON"), button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "json" |})) { "JSON" }
+            button (button.``type`` "button", button.title "Fit the graph to the view (F)", button.onClick (fun (a: App) _ -> fit a.S a.Drawn.Value)) { "Fit" }
+            button (button.``type`` "button", button.title "Ask the server again", button.onClick (fun (_: App) _ -> Host.post (fromView "refresh"))) { "Refresh" }
+            button (button.``type`` "button", button.title "Export as Mermaid", button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "mermaid" |})) { "Mermaid" }
+            button (button.``type`` "button", button.title "Export as Graphviz DOT", button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "dot" |})) { "DOT" }
+            button (button.``type`` "button", button.title "Export the server's answer as JSON", button.onClick (fun (_: App) _ -> Host.post {| fromView "export" with format = "json" |})) { "JSON" }
         }
     }
 
@@ -707,7 +707,7 @@ let private noteView: TemplateView<unit -> NoteRow> =
 
         button (
             button.``type`` "button",
-            button.attribute ("class", fun (row: unit -> NoteRow) -> Some(if isNull (row ()).Action then "link hidden" else "link")),
+            button.className (fun (row: unit -> NoteRow) -> if isNull (row ()).Action then "link hidden" else "link"),
             button.onClick (fun (row: unit -> NoteRow) _ ->
                 let r = row ()
 
@@ -732,7 +732,7 @@ let private linkView: TemplateView<unit -> LinkRow> =
 
         button (
             button.``type`` "button",
-            button.attribute ("class", fun (row: unit -> LinkRow) -> Some("link kind-" + VertexKind.name (row ()).Vertex.Kind)),
+            button.className (fun (row: unit -> LinkRow) -> "link kind-" + VertexKind.name (row ()).Vertex.Kind),
             button.onClick (fun (row: unit -> LinkRow) _ ->
                 let r = row ()
                 r.S.Selected.Value <- r.Vertex.Id)
@@ -744,7 +744,7 @@ let private linkView: TemplateView<unit -> LinkRow> =
     }
 
 let private detailView: TemplateView<unit -> DetailRow> =
-    p (p.attribute ("class", fun (row: unit -> DetailRow) -> Some(if (row ()).Muted then "line muted" else "line"))) {
+    p (p.className (fun (row: unit -> DetailRow) -> if (row ()).Muted then "line muted" else "line")) {
         fun (row: unit -> DetailRow) -> (row ()).Text
     }
 
@@ -811,9 +811,9 @@ let private selectedPanel: TemplateView<App> =
                 fun (a: App) -> if not (isNull a.S.Focus.Value) && a.S.Focus.Value = a.S.Selected.Value then "Show everything" else "Focus on it"
             }
 
-            button (button.``type`` "button", button.attribute ("title", "One step fewer"), button.onClick (fun (a: App) _ -> a.S.Depth.Value <- max 1 (a.S.Depth.Value - 1))) { "−" }
+            button (button.``type`` "button", button.title "One step fewer", button.onClick (fun (a: App) _ -> a.S.Depth.Value <- max 1 (a.S.Depth.Value - 1))) { "−" }
             span (span.className "depth") { fun (a: App) -> $"{a.S.Depth.Value} steps" }
-            button (button.``type`` "button", button.attribute ("title", "One step more"), button.onClick (fun (a: App) _ -> a.S.Depth.Value <- min 12 (a.S.Depth.Value + 1))) { "+" }
+            button (button.``type`` "button", button.title "One step more", button.onClick (fun (a: App) _ -> a.S.Depth.Value <- min 12 (a.S.Depth.Value + 1))) { "+" }
         }
     }
 
@@ -843,7 +843,7 @@ let private side: TemplateView<App> =
 let view: TemplateView<App> =
     div (
         div.className "app",
-        div.attribute ("tabindex", "0"),
+        div.props.tabIndex 0,
         div.onKeydown (fun (a: App) e ->
             let tag: string = e.target?tagName
 
@@ -872,7 +872,7 @@ let view: TemplateView<App> =
     ) {
         toolbar
 
-        div (div.attribute ("class", fun (a: App) -> Some(if a.S.Busy.Value then "progress busy" else "progress"))) { () }
+        div (div.className (fun (a: App) -> if a.S.Busy.Value then "progress busy" else "progress")) { () }
 
         show (fun (a: App) -> not (isNull a.S.Error.Value)) (div (div.className "error") { fun (a: App) -> a.S.Error.Value })
 
