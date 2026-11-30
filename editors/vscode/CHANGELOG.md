@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+The Marketplace listing: an icon, a banner, a shorter description and screenshots in the README. The extension itself is unchanged.
+
 ## 0.1.0
 
 The first release:
