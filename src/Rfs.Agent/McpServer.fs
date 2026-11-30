@@ -107,6 +107,11 @@ module internal McpServerHost =
                 """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"}},"required":["file"]}"""
                 "types"
               makeTool
+                "rfs_format"
+                "Format an F# file, or a 1-based line range of it, with Fantomas at four spaces and write it to disk; set check=true to only report whether the file would change. Needs Fantomas (dotnet tool install fantomas)."
+                """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"},"check":{"type":"boolean","description":"Report only; leave the file unchanged (default false)"}},"required":["file"]}"""
+                "format"
+              makeTool
                 "rfs_status"
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
                 """{"type":"object","properties":{"reload":{"type":"boolean"}}}"""

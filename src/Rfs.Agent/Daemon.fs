@@ -241,6 +241,33 @@ module internal DaemonDispatch =
                         resp["error"] <- JsonValue.Create "types requires 'file' (string)."
                         return resp
 
+                | "format" ->
+                    match JsonUtil.str req "file", JsonUtil.lineRange req with
+                    | _, Error msg ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create msg
+                        return resp
+                    | Some file, Ok lines ->
+                        let check = JsonUtil.boolOpt req "check" |> Option.defaultValue false
+                        let! res = engine.FormatCoreAsync(file, lines, check, ct)
+
+                        match res with
+                        | Ok(txt, differs) ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                            // The CLI's exit code reads the error count: a file that would change counts as one, so --check fails a script
+                            if check && differs then
+                                resp["errors"] <- JsonValue.Create 1
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | None, _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "format requires 'file' (string)."
+                        return resp
+
                 | other ->
                     resp["ok"] <- JsonValue.Create false
                     resp["error"] <- JsonValue.Create $"Unknown daemon operation: '%s{other}'."

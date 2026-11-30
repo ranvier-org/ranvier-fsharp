@@ -388,5 +388,61 @@ let tests =
                 finally
                     deleteTemp root
             }
+
+            testTask "format --check says a file would change and leaves it alone, and format rewrites it" {
+                let fantomasFound =
+                    task {
+                        let options: Ionide.LanguageServerProtocol.Types.FormattingOptions =
+                            { TabSize = 4u
+                              InsertSpaces = true
+                              TrimTrailingWhitespace = None
+                              InsertFinalNewline = None
+                              TrimFinalNewlines = None }
+
+                        let probe = Path.Combine(Path.GetTempPath(), "rfs-fantomas-probe.fs")
+                        let! res = Rfs.Server.Formatting.defaultRunner probe "module P\nlet  x=1\n" false options CancellationToken.None
+                        return res.IsSome
+                    }
+
+                if not (fantomasFound.GetAwaiter().GetResult()) then
+                    skiptest "no Fantomas resolves on this machine"
+                else
+                    let root = copyMultiTemp ()
+
+                    try
+                        let appProj = Path.Combine(root, "App", "App.fsproj")
+                        let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                        Fixtures.build appProj
+                        File.AppendAllText(libFs, "\nlet  y=1\n")
+                        let before = File.ReadAllBytes libFs
+                        let engine = new SemanticEngine(root)
+
+                        try
+                            do! engine.EnsureLoadedAsync()
+
+                            match! engine.FormatAsync(libFs, None, true, CancellationToken.None) with
+                            | Error e -> failtest $"format --check failed: {e}"
+                            | Ok txt ->
+                                printfn "rfs format --check: %s" txt
+                                Expect.stringContains txt "would change" "reports the change"
+
+                            Expect.equal (File.ReadAllBytes libFs) before "--check leaves the bytes unchanged"
+
+                            match! engine.FormatAsync(libFs, None, false, CancellationToken.None) with
+                            | Error e -> failtest $"format failed: {e}"
+                            | Ok txt ->
+                                printfn "rfs format: %s" txt
+                                Expect.stringContains txt "edit(s)" "counts the edits"
+
+                            Expect.isTrue ((File.ReadAllText libFs).Contains "let y = 1") "the file is formatted on disk"
+
+                            match! engine.FormatAsync(libFs, None, true, CancellationToken.None) with
+                            | Error e -> failtest $"second --check failed: {e}"
+                            | Ok txt -> Expect.stringContains txt "is formatted" "a formatted file passes --check"
+                        finally
+                            (engine :> IDisposable).Dispose()
+                    finally
+                        deleteTemp root
+            }
         ]
     )

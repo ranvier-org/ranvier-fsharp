@@ -56,7 +56,7 @@ let private callTool (client: McpClient) (name: string) (argsJson: string) =
 [<Tests>]
 let tests =
     testList "McpServerHost" [
-        testTask "lists all 8 rfs_* tools with anthropic/alwaysLoad when alwaysLoad=true" {
+        testTask "lists all 9 rfs_* tools with anthropic/alwaysLoad when alwaysLoad=true" {
             let dummyDispatch _ _ = Task.FromResult(Ok "ok")
 
             do!
@@ -67,9 +67,9 @@ let tests =
                         let names = tools |> Seq.map _.Name |> Set.ofSeq
 
                         let expected =
-                            set [ "rfs_check"; "rfs_symbol"; "rfs_references"; "rfs_search"; "rfs_rename"; "rfs_fix"; "rfs_types"; "rfs_status" ]
+                            set [ "rfs_check"; "rfs_symbol"; "rfs_references"; "rfs_search"; "rfs_rename"; "rfs_fix"; "rfs_types"; "rfs_format"; "rfs_status" ]
 
-                        Expect.equal names expected "exact 8 MCP tools registered"
+                        Expect.equal names expected "exact 9 MCP tools registered"
 
                         for tool in tools do
                             Expect.isNotNull tool.ProtocolTool.Meta $"{tool.Name} has Meta"
@@ -84,21 +84,21 @@ let tests =
                 withInProcessClient false dummyDispatch (fun client ->
                     task {
                         let! tools = client.ListToolsAsync()
-                        Expect.equal tools.Count 8 "8 tools registered"
+                        Expect.equal tools.Count 9 "9 tools registered"
 
                         for tool in tools do
                             Expect.isNull tool.ProtocolTool.Meta $"{tool.Name} has null Meta when deferred"
                     })
         }
 
-        testTask "lists rfs_ranvier as the ninth tool with the format legend, and omits it when ranvier=false" {
+        testTask "lists rfs_ranvier as the tenth tool with the format legend, and omits it when ranvier=false" {
             let dummyDispatch _ _ = Task.FromResult(Ok "ok")
 
             do!
                 withInProcessClientR true true dummyDispatch (fun client ->
                     task {
                         let! tools = client.ListToolsAsync()
-                        Expect.equal tools.Count 9 "9 tools registered"
+                        Expect.equal tools.Count 10 "10 tools registered"
                         let tool = tools |> Seq.find (fun t -> t.Name = "rfs_ranvier")
                         Expect.stringContains tool.Description RanvierFormat.legend "description holds the legend"
                         let required = tool.ProtocolTool.InputSchema.GetProperty("required").EnumerateArray() |> Seq.map _.GetString() |> List.ofSeq
@@ -113,13 +113,13 @@ let tests =
                 withInProcessClientR true false dummyDispatch (fun client ->
                     task {
                         let! tools = client.ListToolsAsync()
-                        Expect.equal tools.Count 8 "8 tools registered"
+                        Expect.equal tools.Count 9 "9 tools registered"
                         Expect.isFalse (tools |> Seq.exists (fun t -> t.Name = "rfs_ranvier")) "no rfs_ranvier"
                         Expect.isFalse (client.ServerInstructions.Contains "rfs_ranvier") "the instructions leave rfs_ranvier out"
                     })
         }
 
-        testTask "routes all 8 tool calls and maps Ok/Error results cleanly" {
+        testTask "routes all 9 tool calls and maps Ok/Error results cleanly" {
             let seenOps = ResizeArray<string * string>()
 
             let dispatch (req: JsonObject) (_: CancellationToken) : Task<Result<string, string>> =
@@ -143,7 +143,8 @@ let tests =
                               "rfs_status", """{"reload":false}"""
                               "rfs_rename", """{"file":"src/Lib.fs","line":12,"newName":"baz","apply":false}"""
                               "rfs_fix", """{"file":"src/Lib.fs","line":12,"apply":"1"}"""
-                              "rfs_types", """{"file":"src/Lib.fs","lines":"1-20"}""" ]
+                              "rfs_types", """{"file":"src/Lib.fs","lines":"1-20"}"""
+                              "rfs_format", """{"file":"src/Lib.fs","check":true}""" ]
 
                         for name, args in calls do
                             let! res = callTool client name args
@@ -157,7 +158,7 @@ let tests =
                                 Expect.stringStarts textBlock.Text "dispatched:" $"{name} routed"
 
                         let ops = seenOps |> Seq.map fst |> Set.ofSeq
-                        Expect.equal ops (set [ "check"; "symbol"; "references"; "search"; "status"; "rename"; "fix"; "types" ]) "all 8 daemon ops dispatched"
+                        Expect.equal ops (set [ "check"; "symbol"; "references"; "search"; "status"; "rename"; "fix"; "types"; "format" ]) "all 9 daemon ops dispatched"
                     })
         }
     ]

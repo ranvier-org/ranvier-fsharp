@@ -1469,6 +1469,71 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                     return Ok(sb.ToString())
             })
 
+    /// Formats a file (or a line range) with Fantomas at four spaces. Returns the report line and whether the file differs from its
+    /// formatted form (so `--check` can fail a build); `check` leaves the file alone.
+    member _.FormatCoreAsync(rawFile: string, lines: (int * int) option, check: bool, ct: CancellationToken) : Task<Result<string * bool, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let options: FormattingOptions =
+                            { TabSize = 4u
+                              InsertSpaces = true
+                              TrimTrailingWhitespace = None
+                              InsertFinalNewline = None
+                              TrimFinalNewlines = None }
+
+                        let! editsOpt =
+                            match lines with
+                            | None -> Formatting.formatDocument None graph fullPath options ct
+                            | Some(a, b) ->
+                                let srcLines = (File.ReadAllText fullPath).Split('\n') |> Array.map (fun l -> l.TrimEnd '\r')
+                                let last = min srcLines.Length b
+                                let first = min a last
+
+                                let range: Ionide.LanguageServerProtocol.Types.Range =
+                                    { Start = { Line = uint32 (first - 1); Character = 0u }
+                                      End = { Line = uint32 (last - 1); Character = uint32 srcLines[last - 1].Length } }
+
+                                Formatting.formatRange None graph fullPath range options ct
+
+                        match editsOpt with
+                        | None ->
+                            return
+                                Error
+                                    $"Could not format %s{relPath fullPath}: no Fantomas found, or it failed on this file. Install it with `dotnet tool install fantomas` (a local tool in .config/dotnet-tools.json, or --global) and retry."
+                        | Some edits when check ->
+                            let differs = edits.Length > 0
+                            return Ok((if differs then $"%s{relPath fullPath} would change" else $"%s{relPath fullPath} is formatted"), differs)
+                        | Some edits when edits.Length = 0 -> return Ok($"formatted %s{relPath fullPath}: 0 edit(s)", false)
+                        | Some edits ->
+                            let! errCount, errLines = applyEditsToDisk (Map.ofList [ fullPath, List.ofArray edits ])
+                            let sb = StringBuilder()
+                            sb.Append($"formatted %s{relPath fullPath}: %d{edits.Length} edit(s)") |> ignore
+
+                            if errCount > 0 then
+                                sb.Append($", %d{errCount} compiler error(s) after check") |> ignore
+
+                                for l in errLines do
+                                    sb.AppendLine().Append l |> ignore
+
+                            return Ok(sb.ToString(), false)
+            })
+
+    member this.FormatAsync(rawFile: string, lines: (int * int) option, check: bool, ct: CancellationToken) : Task<Result<string, string>> =
+        task {
+            let! r = this.FormatCoreAsync(rawFile, lines, check, ct)
+            return r |> Result.map fst
+        }
+
     member _.TypesAsync(rawFile: string, lines: (int * int) option, ct: CancellationToken) : Task<Result<string, string>> =
         withLock (fun () ->
             task {

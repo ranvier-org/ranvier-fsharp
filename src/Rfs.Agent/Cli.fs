@@ -72,6 +72,7 @@ module internal Cli =
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
               "  fix <file>:<line>[:<col>] [--symbol <name>] [--apply <n|title>]   list the code actions offered there; --apply applies one"
               "  types <file> [--lines <a>-<b>]   inferred types and parameter names of a file (inlay hints)"
+              "  format <file> [--lines <a>-<b>] [--check]   format with Fantomas; --check only reports, exit 1 if the file would change"
               "  status [--json] [--reload]"
               "  ranvier status | graph [<file>] | at <file>:<line>[:<col>] | find <name> [<file>] | hazards [<file>]   (run `rfs ranvier` for usage)"
               ""
@@ -687,6 +688,21 @@ module internal Cli =
                         req["file"] <- JsonValue.Create file
                         lines |> Option.iter (fun (a, b) -> req["lines"] <- JsonValue.Create $"%d{a}-%d{b}")
                         return! callDaemon wsRoot req false
+
+                | "format" :: formatArgs ->
+                    match parseFileLinesArgs "format" formatArgs with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, lines, check) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "format"
+                        req["file"] <- JsonValue.Create file
+                        req["check"] <- JsonValue.Create check
+                        lines |> Option.iter (fun (a, b) -> req["lines"] <- JsonValue.Create $"%d{a}-%d{b}")
+                        // --check exits 1 when the file would change: the daemon reports that as one error
+                        return! callDaemon wsRoot req check
 
                 | unknown :: _ ->
                     Console.Error.WriteLine $"Unknown command '%s{unknown}'. Run 'rfs --help' for usage."
