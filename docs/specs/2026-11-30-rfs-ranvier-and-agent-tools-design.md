@@ -102,6 +102,11 @@ The daemon answers a new operation, `ranvier`, with an `action` field. The CLI's
 
 ### The format
 
+**Why this format.** A study measured it against JSON, YAML, TOON tables and Graphviz DOT, on three real graphs and a merged graph of 183 nodes ([the study](../research/2026-11-30-ranvier-graph-format-study.md)):
+- **Accuracy:** sonnet answered all 36 questions on the large graph right from every codec. Haiku got all 83 of its questions right from every compact codec, except one miss with compact JSON plus `wakes`, and three from the wire JSON.
+- **Cost:** this format was the smallest at the same accuracy. On the 183-node graph it is about a seventh of the wire JSON and about half of compact JSON (o200k counts, measured there).
+- **`wakes`:** a local 9B model answered "what runs again after this write" far better when `wakes` was printed than when it had to follow the reads itself. With `wakes`, this format matched compact JSON on the large graph and beat TOON, YAML, DOT and the wire JSON.
+
 **Rules**
 
 1. **One line per item.** An item's details go on indented lines under it, two spaces deep.
@@ -117,9 +122,10 @@ The daemon answers a new operation, `ranvier`, with an `action` field. The CLI's
 **Item shapes**
 
 - **Node:** `<line>:<col> <kind> <label>[ <flags>][ <- <reads>]`. A read the node makes on some runs only is marked `?`.
-- **Write:** `<line>:<col> set <targets>[ from <value reads>][ in <definition>] [<contexts and flags>][ -> <wakes>]`.
+- **Write:** `<line>:<col> set <targets>[ from <value reads>][ in <definition>][ by <writer>] [<contexts and flags>][ -> <wakes>]`.
   - The value reads appear only for a computed value.
-  - `wakes` lists the computations reachable from the targets along reads, memos included.
+  - `by` names the computation whose tracked body runs the write.
+  - `wakes` lists the computations reachable from the targets along reads, memos included: memos, effects, bindings and async nodes alike.
 - **Field:** `<line>:<col> field <Holder>.<field> holds <nodes>`.
 - **Hazard:** `<line>:<col> <code> <message>`. An unknown one prints `<code> unknown <message>`, with its reason on a `why:` line under it.
 - **Under `at` and `find`,** each item adds its neighbours:
@@ -128,6 +134,12 @@ The daemon answers a new operation, `ranvier`, with an `action` field. The CLI's
   - any item: `why:` lines for whatever the graph cannot see.
 
 **Caps:** `--max` items per list for `graph` (default 200), 20 items for `at` and `find`, and 100 checks for `hazards`.
+
+**Legend.** One paragraph gives the item shapes, the flag words and what `wakes` and `by` mean. It goes into the `rfs_ranvier` tool description and the `rfs ranvier` usage text, not into answers. *My call: every codec in the study was read with such a paragraph in front of it. The tool description is sent once per session, but a legend in the answer would cost about 250 tokens every time.*
+
+**Not adopted,** after the study:
+- **Unnamed nodes as `<kind>@<line>`, with `; reads` and `; wakes` keywords:** the 9B model did worse with them. It copied the `kind@…` handle into answers that asked for a single word.
+- **TOON tables:** they were 1.2× this format's size on the large graph. On the small graphs the 9B model scored lower with them than with any other compact codec.
 
 **A sketch** of `graph`, `at` and `find` on the `ReactiveApp` fixture's `Hazards.fs`. The positions, counts and messages here are made up. The real ones come from the analysis.
 

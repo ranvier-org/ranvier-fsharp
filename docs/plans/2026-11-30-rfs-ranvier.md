@@ -219,7 +219,9 @@
 
     At most 20 items, then `+<n> more`.
   - `hazards: root: string -> P.Graph -> code: string option -> all: bool -> max: int -> string`: violated checks, then unknown ones with `why:`, then, with `all`, proven ones. They are grouped by file under a header with the counts.
+  - `legend: string`: the design's legend paragraph, for Task 6. It names the item shapes, the node flags `many`, `escapes`, `unseen-readers`, `reads-unknown`, `custom-eq` and `at-init`, the contexts `top`, `batch`, `tracked` and `unknown`, the write flags `repeats`, `unseen` and `posted`, a trailing `?`, and what `by` and `wakes` mean.
 - **References** follow design rule 3. "The answer" means the nodes of the `P.Graph` passed in. An unknown write target prints as `?`, and a read made on some runs only as `<ref>?`.
+- **Writes** print ` by <writer>` after the definition when the wire `writer` is a node of the answer. *The format study's codec carried it. The design's write shape gained it from the study.*
 
 - [ ] **Step 1: Write the failing tests** (design test 5). Each builds a small `P.Graph` by hand.
   - Two nodes labelled `x` in `A.fs` print as `x@3` and `x@7` when a third node reads both.
@@ -228,6 +230,8 @@
   - `graph` with `max = 1` over three nodes ends its `nodes:` section with `+2 more`.
   - `violated:` comes before `nodes:`.
   - `wakes` of a write to `s`, where memo `m` reads `s` and effect `e` reads `m`, is `[m; e]`.
+  - In `graph`, a write in `twoWrites` whose writer is effect `e` prints `<l>:<c> set s in twoWrites by e [tracked] -> m, e`.
+  - `legend` holds `by`, `wakes`, `unseen-readers` and `posted`.
   - `items` for a signal shows `read by:` and `set by: <l>:<c> <definition>`. For a write with a proven check, it shows `<code> proven`.
   - `hazards` with `code = Some "RVR003"` lists only RVR003. Without `all`, no proven check appears.
 - [ ] **Step 2: Run them and see them fail.**
@@ -332,10 +336,11 @@
 - The `rfs_ranvier` schema:
   - `action` is required, an enum of `status|graph|at|find|hazards`;
   - the other properties are `file`, `project`, `line`, `column`, `name`, `max`, `code` and `all`;
-  - the description: "Ranvier reactive graph of projects that reference Ranvier, as compact text: status; graph of a file, project or workspace (violated hazards first); at a 1-based file line, every node, write and field with its neighbours; find a node by name; hazards with verdicts and reasons."
+  - the description: "Ranvier reactive graph of projects that reference Ranvier, as compact text: status; graph of a file, project or workspace (violated hazards first); at a 1-based file line, every node, write and field with its neighbours; find a node by name; hazards with verdicts and reasons. " followed by `RanvierFormat.legend`.
+- The `rfs ranvier` usage text ends with `RanvierFormat.legend`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - **Design test 9:** `createOptions dispatch true true` lists `rfs_ranvier` among seven tools. With `ranvier = false`, there are six and no `rfs_ranvier`.
+  - **Design test 9:** `createOptions dispatch true true` lists `rfs_ranvier` among seven tools, and its description holds `RanvierFormat.legend`. With `ranvier = false`, there are six and no `rfs_ranvier`.
   - **Design test 10:**
     - `graph src/App.fs --max 50` gives `op ranvier`, `action graph`, `file` and `max 50`.
     - `at App.fs:12:5` gives line 12 and column 5.
