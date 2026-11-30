@@ -3,7 +3,7 @@
   "displayName": "Ranvier for F#",
   "description": "The Ranvier reactive graph of your F# code, drawn and searchable: an interactive graph view, a tree, hazard navigation and hint controls, over Ionide and ranvierautocomplete.",
   "version": "0.1.0",
-  "publisher": "ranvier-org",
+  "publisher": "ranvier",
   "license": "MIT",
   "repository": {
     "type": "git",
