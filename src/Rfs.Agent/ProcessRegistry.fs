@@ -71,6 +71,27 @@ type internal ParentState =
     | Detached
     | Unknown
 
+module internal Win32ErrorMode =
+
+    [<DllImport("kernel32.dll")>]
+    extern uint32 private GetErrorMode()
+
+    [<DllImport("kernel32.dll")>]
+    extern uint32 private SetErrorMode(uint32 uMode)
+
+    let private semFailCriticalErrors = 0x0001u
+    let private semNoGpFaultErrorBox = 0x0002u
+    let private semNoOpenFileErrorBox = 0x8000u
+
+    /// Suppresses Win32 WER and AeDebug (`vsjitdebugger.exe`) modal crash dialogs for this process and its children.
+    let suppressCrashDialogs () =
+        if OperatingSystem.IsWindows() then
+            try
+                let prev = GetErrorMode()
+                SetErrorMode(prev ||| semFailCriticalErrors ||| semNoGpFaultErrorBox ||| semNoOpenFileErrorBox) |> ignore
+            with _ ->
+                ()
+
 module internal ProcessRegistry =
 
     [<Struct; StructLayout(LayoutKind.Sequential)>]
@@ -146,6 +167,21 @@ module internal ProcessRegistry =
     let ensureDirs () =
         Directory.CreateDirectory(daemonsDir ()) |> ignore
         Directory.CreateDirectory(procsDir ()) |> ignore
+
+    let tryCheckStateDirWritable () : Result<unit, string> =
+        try
+            ensureDirs ()
+            let probe = Path.Combine(procsDir (), $".write-probe.%d{Environment.ProcessId}.%d{Guid.NewGuid().GetHashCode()}")
+            File.WriteAllText(probe, "")
+
+            try
+                File.Delete probe
+            with _ ->
+                ()
+
+            Ok()
+        with ex ->
+            Error ex.Message
 
     let daemonLeasePath (workspaceId: string) =
         Path.Combine(daemonsDir (), $"%s{workspaceId}.json")
@@ -379,18 +415,30 @@ module internal ProcessRegistry =
             ()
 
     let listProcessRecords () : ProcessRecord list =
-        ensureDirs ()
+        let dir = procsDir ()
 
-        Directory.EnumerateFiles(procsDir (), "*.json", SearchOption.TopDirectoryOnly)
-        |> Seq.choose tryReadProcessRecord
-        |> List.ofSeq
+        try
+            if not (Directory.Exists dir) then
+                []
+            else
+                Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                |> Seq.choose tryReadProcessRecord
+                |> List.ofSeq
+        with _ ->
+            []
 
     let listDaemonLeases () : DaemonLease list =
-        ensureDirs ()
+        let dir = daemonsDir ()
 
-        Directory.EnumerateFiles(daemonsDir (), "*.json", SearchOption.TopDirectoryOnly)
-        |> Seq.choose tryReadDaemonLease
-        |> List.ofSeq
+        try
+            if not (Directory.Exists dir) then
+                []
+            else
+                Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                |> Seq.choose tryReadDaemonLease
+                |> List.ofSeq
+        with _ ->
+            []
 
     [<NoComparison; NoEquality>]
     type private PidProbe =
@@ -533,14 +581,24 @@ module internal ProcessRegistry =
         (probeUnresponsiveDaemons: bool)
         : Task<ReapReport> =
         task {
-            ensureDirs ()
             let actions = ResizeArray<ReapAction>()
             let mutable checkedCount = 0
             let nowTicks = DateTime.UtcNow.Ticks
             let selfPid = Environment.ProcessId
 
+            let procFiles =
+                try
+                    let pDir = procsDir ()
+
+                    if Directory.Exists pDir then
+                        Directory.GetFiles(pDir, "*.json", SearchOption.TopDirectoryOnly)
+                    else
+                        [||]
+                with _ ->
+                    [||]
+
             // 1. Inspect `procs/*.json`
-            for file in Directory.EnumerateFiles(procsDir (), "*.json", SearchOption.TopDirectoryOnly) do
+            for file in procFiles do
                 checkedCount <- checkedCount + 1
 
                 match tryReadProcessRecord file with
