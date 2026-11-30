@@ -171,11 +171,7 @@ module private ReactivePlan =
     let private model = ApiModel.core
 
     /// Only projects with a -r: option whose file name is Ranvier.dll are analysed
-    let referencesRanvier (graph: ProjectGraph) =
-        graph.Spec.OtherOptions
-        |> List.exists (fun o ->
-            o.StartsWith("-r:", StringComparison.Ordinal)
-            && String.Equals(Path.GetFileName(o.Substring 3), "Ranvier.dll", StringComparison.OrdinalIgnoreCase))
+    let referencesRanvier (graph: ProjectGraph) = RanvierReference.ofGraph graph
 
     let isSignature (path: string) =
         path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase)
@@ -401,11 +397,12 @@ type internal ReactiveService
         documents: Documents,
         onGraph: ProjectGraph -> ReactiveGraph -> unit,
         /// The folder of the cache of each file's entry (ReactiveCache), or None while there is none: read at each use
-        cacheDir: unit -> string option
+        cacheDir: unit -> string option,
+        /// How long no file has been offered before the queued jobs run, then the joins; 500 ms by default
+        ?quietFor: TimeSpan
     ) =
     let gate = obj ()
-    // How long no file has been offered before the queued jobs run, then the joins
-    let quietFor = TimeSpan.FromMilliseconds 500.
+    let quietFor = defaultArg quietFor (TimeSpan.FromMilliseconds 500.)
     let mutable disposed = false
     let lifetime = new CancellationTokenSource()
     let worker = ReactiveWorker()
@@ -1193,17 +1190,25 @@ type internal ReactiveService
             else
                 graph.TrySettledDiagnostics path |> ValueOption.map (fun _ -> true)
 
-        task {
-            try
-                let! settled = host.WhenSettled(settled, lifetime.Token, true)
+        let waiting =
+            task {
+                try
+                    let! settled = host.WhenSettled(settled, lifetime.Token, true)
 
-                if settled then
-                    host.Post(fun () -> offer graph path (identityOf graph path))
-            with _ ->
-                // Cancelled with the service, the host disposed, or the file's check failed: nothing to offer
-                ()
-        }
-        |> ignore
+                    if settled then
+                        host.Post(fun () -> offer graph path (identityOf graph path))
+                with _ ->
+                    // Cancelled with the service, the host disposed, or the file's check failed: nothing to offer
+                    ()
+            }
+            :> Task
+
+        waiting
+
+    /// Has Idle wait for the wait of a changed file, so its offer is made by the time Idle completes
+    let trackSettle (waiting: Task) =
+        lock gate (fun () -> if not waiting.IsCompleted then lookups.Add waiting |> ignore)
+        waiting.ContinueWith(fun (_: Task) -> lock gate (fun () -> lookups.Remove waiting |> ignore)) |> ignore
 
     /// Graph thread: offers each of the graph's files whose result is settled; one that is not is offered when it
     /// settles, so the graph does not stay without it. A file whose entry the cache gave is left alone: asking whether
@@ -1224,7 +1229,7 @@ type internal ReactiveService
 
                 match (try graph.TrySettledDiagnostics path with _ -> ValueNone) with
                 | ValueSome _ -> offer graph path (identityOf graph path)
-                | ValueNone -> offerWhenSettled graph path
+                | ValueNone -> offerWhenSettled graph path |> ignore
 
     /// Starts a drain, or has the running one go round once more, so the entries a cache read stored are joined
     let kick () =
@@ -1385,6 +1390,23 @@ type internal ReactiveService
         if not (isDisposed ()) then
             try
                 host.Post(fun () -> queueGraph graph)
+            with :? ObjectDisposedException ->
+                ()
+
+    /// Files changed on disk and already given to the workspace: offers each one that is not a signature file, for each
+    /// attached graph that owns it, now when its result is settled and when it settles otherwise. Any thread; does
+    /// nothing once the service is disposed.
+    member internal _.Changed(paths: string list) : unit =
+        if not (isDisposed ()) then
+            try
+                host.Post(fun () ->
+                    for path in paths do
+                        if not (ReactivePlan.isSignature path) then
+                            for graph in workspace.OwnersNow path do
+                                if lock gate (fun () -> attached.ContainsKey graph) then
+                                    match (try graph.TrySettledDiagnostics path with _ -> ValueNone) with
+                                    | ValueSome _ -> offer graph path (identityOf graph path)
+                                    | ValueNone -> trackSettle (offerWhenSettled graph path))
             with :? ObjectDisposedException ->
                 ()
 
