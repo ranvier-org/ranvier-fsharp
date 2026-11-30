@@ -328,5 +328,24 @@ let tests =
                 let withAll = RanvierFormat.hazards root g (Some "RVR003") true 100
                 Expect.stringContains withAll "all good" "proven with all"
             }
+            test "a node outside the answer prints as @path:line, not ?" {
+                let s = node "A.fs" 2 4 "signal" "s"
+                let out = node "B.fs" 4 4 "signal" "out"
+                let m = node "A.fs" 6 4 "memo" "m"
+                let w = write "A.fs" 8 4 [ out ]
+                let text = RanvierFormat.graph root (graph [ s; m ] [ read out m true; read out s false ] [ w ] []) 100
+                hasLine "  6:5 memo m <- @B.fs:4" text
+                hasLine "  8:5 set @B.fs:4 [top] -> m" text
+                let text2 = RanvierFormat.graph root (graph [ s; m ] [ read out s false ] [] []) 100
+                hasLine "  2:5 signal s <- @B.fs:4?" text2
+            }
+
+            test "items gives a path to a write in another file" {
+                let s = node "A.fs" 2 4 "signal" "s"
+                let wb = writeWith (write "B.fs" 15 4 [ s ]) "helper" null [| "top level" |]
+                let wa = writeWith (write "A.fs" 8 4 [ s ]) "twoWrites" null [| "top level" |]
+                let text = RanvierFormat.items root (graph [ s ] [] [ wb; wa ] []) [ s.id ] Map.empty
+                hasLine "  set by: B.fs:15:5 helper, 8:5 twoWrites" text
+            }
         ]
     )

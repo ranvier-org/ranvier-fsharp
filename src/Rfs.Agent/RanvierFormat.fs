@@ -57,7 +57,15 @@ type private Index(root: string, g: P.Graph) =
     /// or @path:line when it is in a file other than fromFile. A node the answer does not hold is "?".
     member _.Handle(fromFile: string option, id: string) : string =
         match nodes.TryGetValue id with
-        | false, _ -> "?"
+        | false, _ ->
+            // Outside the answer: its position from the id, n:<fullpath>:<line>:<col>:<endLine>:<endCol>.
+            let parts = id.Split ':'
+
+            if id.StartsWith "n:" && parts.Length >= 6 && Int32.TryParse parts[parts.Length - 4] |> fst then
+                let path = String.Join(":", parts[1 .. parts.Length - 5])
+                $"@{rel path}:{parts[parts.Length - 4]}"
+            else
+                "?"
         | true, n ->
             let f = rel n.at.file
 
@@ -273,7 +281,9 @@ let items (root: string) (g: P.Graph) (ids: string list) (why: Map<string, strin
             let setBy =
                 g.writes
                 |> Array.filter (fun w -> Array.contains n.id w.targets)
-                |> Array.map (fun w -> pos w.at + (if isSet w.definition then " " + w.definition else ""))
+                |> Array.map (fun w ->
+                    let at = if ix.Rel w.at.file = ix.Rel n.at.file then pos w.at else $"{ix.Rel w.at.file}:{pos w.at}"
+                    at + (if isSet w.definition then " " + w.definition else ""))
                 |> List.ofArray
 
             let lines =
@@ -360,7 +370,7 @@ let hazards (root: string) (g: P.Graph) (code: string option) (all: bool) (max: 
 let legend: string =
     "Ranvier reactive graph. Positions are line:col, both 1-based, in the file the item is listed under. A node is "
     + "named by its label; label@line when two nodes in one file share a label; label@File.fs:line for a node in "
-    + "another file; ? for one the graph cannot name. Items: `l:c kind label [flags] [<- reads]` for a node (a "
+    + "another file; @path:line for a node outside this answer; ? for one the graph cannot name. Items: `l:c kind label [flags] [<- reads]` for a node (a "
     + "trailing ? on a read = read on some runs only); `l:c set targets [from reads] [in definition] [by writer] "
     + "[contexts and flags] [-> wakes]` for a write; `l:c field Holder.field holds nodes`; `l:c CODE message` for a "
     + "violated hazard check, `CODE unknown message` for one the graph cannot decide, with its reason on a why: "
