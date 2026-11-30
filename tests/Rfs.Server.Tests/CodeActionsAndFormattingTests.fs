@@ -1446,7 +1446,7 @@ let formattingAndWireTests =
               let fakeBinDir = Directory.CreateTempSubdirectory "rfs-fakefantomas-"
 
               try
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
                   let dummyFs = Path.Combine(emptyDir.FullName, "Sample.fs")
                   File.WriteAllText(dummyFs, "module Sample\nlet  x=1\n")
 
@@ -1465,7 +1465,7 @@ let formattingAndWireTests =
                   Expect.isLessThan sw.Elapsed.TotalSeconds 3.0 "Missing Fantomas probe returns fast"
 
                   // 2. Real out-of-process executable script named `fantomas.cmd` (Windows) / `fantomas` (Unix)
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
                   let pidMarker = Path.Combine(fakeBinDir.FullName, "child.pid")
 
                   if RuntimeInformation.IsOSPlatform OSPlatform.Windows then
@@ -1563,7 +1563,7 @@ sed -i 's/let  x=1/let x = 1/g' "$targetFile"
 
                   Expect.isFalse childAlive $"Cancelled Fantomas child process (PID %d{childPid}) was killed"
               finally
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
 
                   try
                       emptyDir.Delete true
@@ -2428,7 +2428,7 @@ let badObj () = { new AbstractOp() with member _.ToString() = "" }
               let fakeBinDir = Directory.CreateTempSubdirectory "rfs-edcfg-bin-"
 
               try
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
 
                   // Ancestor chain: wsDir/.editorconfig (root = true, indent_size = 2) -> wsDir/src/.editorconfig (max_line_length = 88, no root=true) -> wsDir/src/sub/Code.fs
                   let srcDir = Directory.CreateDirectory(Path.Combine(wsDir.FullName, "src"))
@@ -2506,7 +2506,7 @@ exit 0
                   Expect.stringContains chainOut.Value "indent_size = 2" "Parent .editorconfig preserved above child in temp hierarchy"
                   Expect.stringContains chainOut.Value "hitRoot=True" "Upward walk stopped at root=true inside tempDir"
 
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
 
                   let! noRootOut =
                       Formatting.runWithSearchPath (Some fakeBinDir.FullName) noRootFs "module Standalone\nlet x = 1\n" false fmtOpts CancellationToken.None
@@ -2516,7 +2516,7 @@ exit 0
                   Expect.stringContains noRootOut.Value "indent_size = 6" "Copied .editorconfig content preserved"
                   Expect.stringContains noRootOut.Value "hitRoot=True" "Topmost copied .editorconfig guarded with root=true"
               finally
-                  Formatting.clearToolCacheForTests ()
+                  Formatting.clearToolCache ()
 
                   try
                       wsDir.Delete true
