@@ -1,6 +1,12 @@
+<!-- This page is also Ranvier.FSharp.Agent's README on nuget.org, which resolves no relative paths: keep its links and images absolute. -->
+
+<img alt="rfs: F# for coding agents" src="https://raw.githubusercontent.com/ranvier-org/ranvier-fsharp/main/brand/og/rfs.png">
+
 # `Ranvier.FSharp.Agent` (`rfs`) — Full Documentation
 
-`Ranvier.FSharp.Agent` installs the `rfs` CLI tool and Model Context Protocol (MCP) server for AI coding agents working in F# repositories. Both interfaces share a single persistent, declaration-incremental workspace daemon built on [`Ranvier.FSharp.Checker`](../README.md) (`ProjectGraph`) with automatic stale-process reaping.
+`Ranvier.FSharp.Agent` installs the `rfs` CLI tool and Model Context Protocol (MCP) server for AI coding agents working in F# repositories. Both interfaces share a single persistent, declaration-incremental workspace daemon built on [`Ranvier.FSharp.Checker`](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/libraries.md) (`ProjectGraph`) with automatic stale-process reaping.
+
+Part of [ranvier-fsharp](https://github.com/ranvier-org/ranvier-fsharp), with the [`ranvierautocomplete`](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/ranvierautocomplete.md) language server, the [Ranvier for F#](https://github.com/ranvier-org/ranvier-fsharp/blob/main/editors/vscode/README.md) VS Code extension and the [`Ranvier.FSharp.*`](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/libraries.md) libraries.
 
 ---
 
@@ -59,9 +65,9 @@ dotnet tool install -g Ranvier.FSharp.Agent --add-source ./artifacts/nupkg
 
 ### Agent Skills & Minimal Agent Instructions
 
-- Model-invoked F# usage skill (`<200` words): [skills/rfs/SKILL.md](../skills/rfs/SKILL.md)
-- Guided setup skill (`<300` words): [skills/setup-rfs/SKILL.md](../skills/setup-rfs/SKILL.md)
-- Purely agent-relevant operational reference (no marketing or benchmark prose): [docs/rfs-agent.md](rfs-agent.md)
+- Model-invoked F# usage skill (`<200` words): [skills/rfs/SKILL.md](https://github.com/ranvier-org/ranvier-fsharp/blob/main/skills/rfs/SKILL.md)
+- Guided setup skill (`<300` words): [skills/setup-rfs/SKILL.md](https://github.com/ranvier-org/ranvier-fsharp/blob/main/skills/setup-rfs/SKILL.md)
+- Purely agent-relevant operational reference (no marketing or benchmark prose): [docs/rfs-agent.md](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/rfs-agent.md)
 
 ---
 
@@ -103,7 +109,7 @@ $$
 - **Small or mixed-language repos (`rfs mcp --no-always-load`)**: Omits `anthropic/alwaysLoad` so MCP clients using deferred tool search only pull `rfs_*` schemas when F# tasks occur (`1.09x` $V_{80T}$ on `QuestPDF.FSharp` A, `1.18x` $V_{80C}$ on `QuestPDF.FSharp` B).
 - **Automated swarms / Cost-Weighted (`rfs` CLI)**: `0` MCP schema tokens on non-F# turns and lowest token cost (`0.88x` total tokens overall, `1.28x` $V_{80T}$ / `1.33x` $V_{80C}$ on large read-only analysis, `1.27x` $V_{80C}$ on large edit loops).
 
-Full per-trial measurements and latency breakdowns are in [docs/agent-mcp-vs-stdio.md](agent-mcp-vs-stdio.md).
+Full per-trial measurements and latency breakdowns are in [docs/agent-mcp-vs-stdio.md](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/agent-mcp-vs-stdio.md).
 
 ---
 
@@ -168,6 +174,29 @@ All file line/column arguments are **1-based** and can be written either as `<fi
 | `daemon` | `rfs daemon status` \| `reap [--force] [--include-lsp]` \| `kill [--all]` \| `run [--idle-timeout <sec>] [--foreground]` | Inspects leases/processes, reaps stale/orphaned records, shuts down one workspace daemon or all daemons (`--all`), or runs the daemon process directly. |
 | Meta | `rfs --version`, `rfs --help`, `rfs help` | Prints installed `Ranvier.FSharp.Agent` version or CLI usage. |
 
+### The Ranvier analysis
+
+- **When it runs:** for a project whose references include `Ranvier.dll`, directly or transitively. Other projects are not analysed. `RFS_RANVIER` (see Environment Variables) turns it off.
+- **Notes `check` may print:**
+  - `ranvier: the first analysis is under way (<k> of <n> projects built); hazards are not shown yet`
+  - `ranvier: the analysis is still running after 30 s; hazards are not shown`
+  - `ranvier: <project> has errors; its hazards are shown once they are fixed`
+- **Why text:** `rfs ranvier` prints lines, one fact per line, with a legend in its usage and in the `rfs_ranvier` description; see [the format study](research/2026-11-30-ranvier-graph-format-study.md). Sample:
+
+  ```text
+  $ rfs ranvier at Hazards.fs:16
+  Hazards.fs
+  16:5 set y in twoWrites [top] -> effect at line 13
+    RVR002 violated: Unbatched writes: if `x` and `y` both change, the effect at line 13 runs twice and sees the state in between. Wrap the writes in `batch`.
+
+  $ rfs ranvier find loop
+  Hazards.fs
+  6:20 signal loop at-init
+    read by: effect at line 7
+    set by: 7:46 looper
+  ```
+- **Cost:** the daemon's own figures are in `results/reactive/rfs.md` (measured there). The LSP server's startup cost is in `results/reactive/cache.md`, and its edit latency in `results/reactive/cost-gate.md`.
+
 ---
 
 ## 6. MCP Tool Reference
@@ -208,10 +237,67 @@ Override auto-discovery with a semicolon- or comma-separated list of project pat
 
 ---
 
-## 8. Troubleshooting
+## 8. Process Monitor (`rfs tui` · `rfs monitor` · `rfs top`)
+
+Agents start `rfs` daemons, `rfs mcp` servers and `ranvierautocomplete` language servers, and each one can hold hundreds of megabytes. When an agent session ends without stopping them, they stay behind. `rfs tui` shows all of them live: kind, PID, parent, CPU, memory, I/O, idle time, uptime and workspace. A details pane shows the selected process's command line and log tail, plus a daemon's loaded projects and files. `rfs monitor` and `rfs top` are the same command.
+
+```text
+ rfs monitor  3 running · 1.1G · CPU 0.4% · 1 flagged · 1 to clean   │ auto-clean on · every 1s · sample 30 ms
+╭─┤processes 3├─────────────────────────────────────────────────────────────────────────┤sort state ↓├───╮
+│KIND   PID    PARENT              CPU%  MEM    IDLE   STATE                   ↓WORKSPACE                │
+│lsp    20412  4410 exited         0.0   310M   ≥41m   clean: parent gone       —                        │
+│mcp    18800  claude 17020        0.0   95M    ≥3m    check: older rfs build   work\repo-two            │
+│daemon 21044  detached            0.2   702M   12s    ok                       work\repo-one            │
+```
+
+The example is illustrative. **Auto-clean** acts only on certain findings, and checks each one again just before acting:
+
+- a record or lease in the state directory (`%LOCALAPPDATA%\ranvier-fsharp`, or `$RFS_STATE_DIR`) whose process exited, or whose PID another process now holds. The record is deleted; that other process is never touched.
+- an `rfs mcp` or `ranvierautocomplete` whose client exited. Both talk over stdin/stdout, so nothing can reach them again; they are stopped.
+- a temp file left behind by an interrupted record write.
+
+**Flagged** rows (yellow) are judgment calls left to you: a daemon or MCP server started from a different rfs build, a daemon still running a minute past its own idle timeout, a record not refreshed in four heartbeat intervals, or (on Linux) a server re-parented to init. `k` stops the selected process: a daemon gets its `shutdown` request, then a kill after 5 s. `c` stops every flagged process. Both ask first. `a` or `--no-auto-clean` turns auto-clean off.
+
+Watching keeps nothing alive. A daemon does not count the monitor's pings, or the `monitor` request that reads its counters, as use, so its idle clock keeps running (daemons from rfs 0.1.4 on). The monitor reads counters only from daemons built from its own rfs, because older daemons would count the request.
+
+| Key | Action |
+| :--- | :--- |
+| ↑ ↓ PgUp PgDn Home End, mouse | Select a process |
+| `s` / `r` / click a heading | Sort / reverse |
+| `k` | Stop the selected process |
+| `c` | Stop every flagged process |
+| `a` | Auto-clean on / off |
+| `/` | Filter by kind, PID, state, parent, workspace or command line |
+| `+` / `-` | Poll interval, 250–10000 ms (default 1000; `--interval-ms`) |
+| `p` or Space / `u` | Pause / sample now |
+| `?` / `q` or Ctrl+C | Help / quit |
+
+Scripts and agents cannot drive a terminal UI, so use one snapshot instead:
+
+```bash
+rfs top --once            # one table, ASCII only
+rfs top --once --json     # one JSON snapshot
+rfs top --once --clean    # apply auto-clean too, and print what it removed
+```
+
+With redirected input or output, `rfs tui` prints one snapshot. `rfs tui --render=120x36` draws one frame of live data as text, with auto-clean off, to check the layout without a terminal. Windows and Linux report parents, command lines and I/O. macOS reports neither parents nor I/O, so nothing is stopped automatically there. Linux re-parents orphans to init, so an orphaned stdio server is flagged rather than stopped.
+
+---
+
+## 9. Troubleshooting
 
 - **`projects: 0 loaded, N failed` on a fresh clone**: Run `dotnet restore` (or one initial `dotnet build`), then run `rfs status --reload`.
 - **Newly added `.fs` file or NuGet package is not recognized**: Call `rfs status --reload` (`rfs_status(reload=true)`) after saving `.fsproj` or `Directory.Packages.props`.
 - **Wrong worktree analyzed**: Ensure file paths point inside the active git worktree or pass `--workspace <worktree-root>`.
 - **Multiple or stale daemons after an abrupt kill**: Run `rfs daemon status` to inspect active leases and `rfs daemon reap` to clean dead leases and orphaned MCP processes safely without disturbing unrelated live processes.
 - **Upgrading `Ranvier.FSharp.Agent`**: Run `dotnet tool update -g Ranvier.FSharp.Agent`. Running daemons built from an older `rfs.dll` are automatically replaced on the next command via binary-stamp mismatch detection.
+
+---
+
+## Acknowledgements
+
+ranvier-fsharp builds on the work of the [Ionide](https://ionide.io) maintainers and contributors. Its language server surface, protocol handling, workspace loading, analyzers and code actions are largely based on and adapted from [FsAutoComplete (FSAC)](https://github.com/ionide/FsAutoComplete) (Apache-2.0), with [Ionide.LanguageServerProtocol](https://github.com/ionide/LanguageServerProtocol), [Ionide.ProjInfo](https://github.com/ionide/proj-info) and [ionide-vscode-fsharp](https://github.com/ionide/ionide-vscode-fsharp) (MIT). The full credits are in the repository's [Acknowledgements & Attribution](https://github.com/ranvier-org/ranvier-fsharp#acknowledgements--attribution), and the upstream notices in [THIRD-PARTY-NOTICES.md](https://github.com/ranvier-org/ranvier-fsharp/blob/main/THIRD-PARTY-NOTICES.md), which every package carries.
+
+## License
+
+[MIT](https://github.com/ranvier-org/ranvier-fsharp/blob/main/LICENSE), copyright (c) 2026 Shayan Habibi.

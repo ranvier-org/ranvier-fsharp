@@ -1,10 +1,16 @@
 {
   "name": "ranvier-fsharp",
   "displayName": "Ranvier for F#",
-  "description": "The Ranvier reactive graph of your F# code, drawn and searchable: an interactive graph view, a tree, hazard navigation and hint controls, over Ionide and ranvierautocomplete.",
-  "version": "0.1.0",
-  "publisher": "ranvier-org",
+  "description": "The reactive graph of your Ranvier F# code: what each signal write runs, what wakes each effect, and which writes are hazards.",
+  "version": "0.1.1",
+  "publisher": "ranvier",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0D1118",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/ranvier-org/ranvier-fsharp/tree/main/editors/vscode#readme",
   "repository": {
     "type": "git",
     "url": "https://github.com/ranvier-org/ranvier-fsharp",
@@ -23,9 +29,11 @@
   ],
   "keywords": [
     "fsharp",
+    "f#",
     "ranvier",
     "reactive",
     "signals",
+    "dependency graph",
     "ionide"
   ],
   "extensionDependencies": [
@@ -385,7 +393,7 @@
     "test:webview": "node tests/webview/run.mjs",
     "test": "npm run test:core && npm run test:host && npm run test:webview",
     "check:fickl": "node scripts/check-fickl.mjs",
-    "package": "vsce package --no-dependencies -o dist/ranvier-fsharp.vsix"
+    "package": "vsce package --no-dependencies --baseContentUrl https://github.com/ranvier-org/ranvier-fsharp/blob/HEAD/editors/vscode --baseImagesUrl https://github.com/ranvier-org/ranvier-fsharp/raw/HEAD/editors/vscode -o dist/ranvier-fsharp.vsix"
   },
   "devDependencies": {
     "@types/vscode": "1.100.0",

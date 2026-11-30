@@ -17,6 +17,10 @@
       "title": "rfs & F# Tooling",
       "items": [
         "index.md",
+        "ranvierautocomplete.md",
+        "ranvier-analysis.md",
+        "libraries.md",
+        "building.md",
         "rfs.md",
         "rfs-agent.md",
         "colors.md",

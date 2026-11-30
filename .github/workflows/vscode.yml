@@ -3,10 +3,15 @@ name: VS Code extension
 # Builds, tests and packages editors/vscode: Fickl compiles the F# projects, esbuild bundles them, and the tests run the
 # core on .NET, the host against a stand-in vscode module and the view in jsdom. The server's wire format is shared, so
 # a change to it runs this too.
+#
+# A vscode-v<version> tag also publishes the tested .vsix to the VS Code Marketplace, through trusted publishing: the
+# publisher ranvier's policy names this repository and this file, so do not rename it without updating the policy.
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
+    # Path filters are not applied to tag pushes
+    tags: ['vscode-v*']
     paths:
       - editors/vscode/**
       - src/Rfs.Server/GraphProtocol.fs
@@ -79,3 +84,62 @@ jobs:
           name: ranvier-fsharp-vsix
           path: editors/vscode/dist/ranvier-fsharp.vsix
           if-no-files-found: error
+
+  publish:
+    name: Publish to the Marketplace
+    needs: extension
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/vscode-v')
+    runs-on: ubuntu-latest
+    permissions:
+      # The GitHub release
+      contents: write
+      # The OIDC token vsce exchanges for a Marketplace credential
+      id-token: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - name: Checkout ranvier-fsharp
+        uses: actions/checkout@v7
+
+      - name: The tag names package.json's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "vscode-v$version" ]; then
+            echo "::error::The tag $TAG does not name package.json's version, $version."
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Download the tested .vsix
+        uses: actions/download-artifact@v8
+        with:
+          name: ranvier-fsharp-vsix
+          path: editors/vscode/dist
+
+      - name: Publish with trusted publishing
+        run: npx vsce publish --oidc --packagePath dist/ranvier-fsharp.vsix
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        # The asset keeps its file name; a #label after it only sets the name shown on the release page
+        run: |
+          version=${TAG#vscode-v}
+          cp dist/ranvier-fsharp.vsix "dist/ranvier-fsharp-$version.vsix"
+          gh release create "$TAG" "dist/ranvier-fsharp-$version.vsix" \
+            --title "Ranvier for F# (VS Code) v$version" \
+            --notes "The VS Code extension, also on the Marketplace as ranvier.ranvier-fsharp. Changes: editors/vscode/CHANGELOG.md. It needs ranvierautocomplete 0.1.9 or later." \
+            --latest=false

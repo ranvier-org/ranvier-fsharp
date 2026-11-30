@@ -40,6 +40,15 @@ if ($ToolOnly -and $AgentOnly) {
 }
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+
+# Puts a bundle's documents beside it: the tool's docs page as README.md, then the license and the notices.
+function Copy-BundleDocs([string] $Dir, [string] $ReadmePage) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot "docs/$ReadmePage") -Destination (Join-Path $Dir 'README.md') -Force
+    foreach ($doc in 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $Dir $doc) -Force
+    }
+}
+
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 $ForkDir = [System.IO.Path]::GetFullPath($ForkDir)
 $fcsDir = [System.IO.Path]::Combine($ForkDir, 'artifacts', 'bin', 'FSharp.Compiler.Service', 'Release', 'net10.0')
@@ -124,9 +133,7 @@ try {
         if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
         dotnet publish $toolProj -c $Configuration --no-build -o $publishDir $fcsProp @verArgs
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Ranvier.AutoComplete) failed with exit code $LASTEXITCODE" }
-        foreach ($doc in 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
-            Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $publishDir $doc) -Force
-        }
+        Copy-BundleDocs $publishDir 'ranvierautocomplete.md'
 
         foreach ($rid in $allRids) {
             $ridDir = [System.IO.Path]::Combine($OutputDir, "publish-$rid")
@@ -134,9 +141,7 @@ try {
             if (Test-Path $ridDir) { Remove-Item -Recurse -Force $ridDir }
             dotnet publish $toolProj -c $Configuration -r $rid --self-contained false -o $ridDir $fcsProp @verArgs
             if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Ranvier.AutoComplete $rid) failed with exit code $LASTEXITCODE" }
-            foreach ($doc in 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
-                Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $ridDir $doc) -Force
-            }
+            Copy-BundleDocs $ridDir 'ranvierautocomplete.md'
         }
     }
 
@@ -145,9 +150,7 @@ try {
         if (Test-Path $publishRfsDir) { Remove-Item -Recurse -Force $publishRfsDir }
         dotnet publish $agentProj -c $Configuration --no-build -o $publishRfsDir $fcsProp @verArgs
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Ranvier.FSharp.Agent) failed with exit code $LASTEXITCODE" }
-        foreach ($doc in 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
-            Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $publishRfsDir $doc) -Force
-        }
+        Copy-BundleDocs $publishRfsDir 'rfs.md'
 
         foreach ($rid in $allRids) {
             $ridRfsDir = [System.IO.Path]::Combine($OutputDir, "publish-rfs-$rid")
@@ -155,9 +158,7 @@ try {
             if (Test-Path $ridRfsDir) { Remove-Item -Recurse -Force $ridRfsDir }
             dotnet publish $agentProj -c $Configuration -r $rid --self-contained false -o $ridRfsDir $fcsProp @verArgs
             if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Ranvier.FSharp.Agent $rid) failed with exit code $LASTEXITCODE" }
-            foreach ($doc in 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
-                Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $ridRfsDir $doc) -Force
-            }
+            Copy-BundleDocs $ridRfsDir 'rfs.md'
         }
     }
 

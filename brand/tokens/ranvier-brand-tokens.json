@@ -1,0 +1,53 @@
+{
+  "name": "Ranvier brand tokens",
+  "version": "1.1",
+  "defaultTheme": "dark",
+  "themes": {
+    "dark": {
+      "colors": {
+        "canvas": "#0D1118",
+        "surface": "#171E28",
+        "raised": "#202936",
+        "border": "#33414F",
+        "border-strong": "#586B78",
+        "text": "#EBF3F7",
+        "muted": "#9BAAB5",
+        "contour": "#64D9EE",
+        "accent-text": "#64D9EE",
+        "violet": "#9D8CFF",
+        "pending": "#F4B971",
+        "value": "#7CE3B0",
+        "error": "#F4868B",
+        "on-accent": "#0D1118"
+      },
+      "gradients": {
+        "accent": "linear-gradient(115deg, #64D9EE 0%, #6D9FFB 53%, #9D8CFF 100%)"
+      }
+    },
+    "light": {
+      "colors": {
+        "canvas": "#F7F9FB",
+        "surface": "#FFFFFF",
+        "raised": "#EFF3F7",
+        "border": "#CBD7E0",
+        "border-strong": "#7C91A0",
+        "text": "#17232D",
+        "muted": "#526574",
+        "contour": "#087F99",
+        "accent-text": "#08758F",
+        "violet": "#6953C5",
+        "pending": "#A85D11",
+        "value": "#187E54",
+        "error": "#AD3543",
+        "on-accent": "#FFFFFF"
+      },
+      "gradients": {
+        "accent": "linear-gradient(115deg, #08758F 0%, #376BAF 53%, #6953C5 100%)"
+      }
+    }
+  },
+  "usage": {
+    "accent": "one accent moment per page: primary landing action, focus of the hero demo",
+    "semantic": "pending, value, and error remain flat colors with distinct glyphs and labels"
+  }
+}
