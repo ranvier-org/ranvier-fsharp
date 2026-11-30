@@ -217,5 +217,38 @@ const shift = (g, by) => {
   check(v.$(`.node[data-id="${ids.count}"]`)?.classList.contains("selected"), "the hazard selects its write's target");
 }
 
+{
+  // Past the render limit with no violated hazard, the view opens on the best-connected vertex. Picking it takes time
+  // linear in the graph, so drawing a neighbourhood of a large graph costs less than drawing all of it.
+  const copies = (k) => {
+    const out = { ...graph, nodes: [], reads: [], writes: [], fields: [], hazards: [] };
+    for (let i = 0; i < k; i++) {
+      const id = (x) => (x == null ? x : `${x}#${i}`);
+      out.nodes.push(...graph.nodes.map((n) => ({ ...n, id: id(n.id) })));
+      out.reads.push(...graph.reads.map((r) => ({ ...r, source: id(r.source), reader: id(r.reader) })));
+      out.writes.push(...graph.writes.map((w) => ({ ...w, id: id(w.id), targets: w.targets.map(id), writer: id(w.writer) })));
+      out.fields.push(...graph.fields.map((f) => ({ ...f, id: id(f.id), nodes: f.nodes.map(id) })));
+    }
+    return { ...out, totalNodes: out.nodes.length };
+  };
+  const big = copies(400);
+  const draw = async (renderLimit) => {
+    const v = start(undefined);
+    await tick();
+    const t = performance.now();
+    v.window.dispatchEvent(new v.window.MessageEvent("message", { data: { tag: "graph", graph: big, options: { ...options, renderLimit }, fit: true } }));
+    while (v.$$(".node").length === 0) await new Promise((r) => setTimeout(r, 0));
+    const ms = performance.now() - t;
+    const drawn = v.$$(".node").length;
+    v.window.close();
+    return { ms, drawn };
+  };
+  await draw(100000); // warm-up
+  const all = await draw(100000);
+  const near = await draw(600);
+  check(all.drawn === 2000 && near.drawn > 0 && near.drawn < 600, `all of it, then a neighbourhood (${all.drawn}, ${near.drawn})`);
+  check(near.ms < all.ms, `a neighbourhood of 2000 vertices draws faster than all of them (${near.ms.toFixed(0)} ms vs ${all.ms.toFixed(0)} ms)`);
+}
+
 console.log(`webview: ${passes} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

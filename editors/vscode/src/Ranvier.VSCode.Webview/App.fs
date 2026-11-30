@@ -183,7 +183,7 @@ let private shown (s: Shared) (decoded: Graph) : Graph * NoteRow[] =
                 | Some h -> h.write
                 | None ->
                     focused.Vertices
-                    |> Array.maxBy (fun v -> let up, down = around focused v.Id in up.Length + down.Length)
+                    |> Array.maxBy (fun v -> degree focused v.Id)
                     |> _.Id
 
             let near = restrict focused (neighbourhood focused Direction.Both 2 start)

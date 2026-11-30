@@ -107,6 +107,32 @@ let graphTests =
               Expect.equal [ for k, v in down -> k, v.Id ] [ EdgeKind.Reads, doubled.id ] "read by doubled"
           }
 
+          test "around and degree read the index, which follows a filter and a restrict" {
+              // Each vertex's neighbours, by a pass over every edge: what the index stands in for
+              let scan (g: Graph) (id: string) =
+                  [ for e in g.Edges do if e.To = id then yield e.Kind, e.From ],
+                  [ for e in g.Edges do if e.From = id then yield e.Kind, e.To ]
+
+              let viaIndex (g: Graph) (id: string) =
+                  let up, down = around g id
+                  [ for k, v in up -> k, v.Id ], [ for k, v in down -> k, v.Id ]
+
+              let full = ofWire Shown.all basic
+              let filtered = filter full (set [ VertexKind.Signal; VertexKind.Memo; VertexKind.Write ]) ""
+              let restricted = restrict full (System.Collections.Generic.HashSet [ count.id; doubled.id; model.id ])
+
+              for g in [ full; filtered; restricted; empty ] do
+                  for v in g.Vertices do
+                      Expect.equal (viaIndex g v.Id) (scan g v.Id) $"{v.Label}'s neighbours"
+                      let up, down = scan g v.Id
+                      Expect.equal (degree g v.Id) (up.Length + down.Length) $"{v.Label}'s degree"
+
+              Expect.equal (degree full count.id) 3 "count: written, held and read"
+              Expect.equal (degree filtered count.id) 2 "without the field"
+              Expect.equal (around restricted log.id) ([], []) "a vertex left out has none"
+              Expect.equal (degree full "n:nope") 0 "nor has an unknown id"
+          }
+
           test "inFile is in source order" {
               let g = ofWire Shown.all basic
               Expect.equal (inFile g file |> Array.map _.Id |> List.ofArray) [ model.id; count.id; doubled.id; log.id; write1.id ] "by line"

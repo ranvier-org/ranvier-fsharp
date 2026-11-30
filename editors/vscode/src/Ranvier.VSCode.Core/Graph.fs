@@ -124,7 +124,12 @@ type Graph =
       Truncated: bool
       TotalNodes: int
       Stamp: int
-      Scope: string }
+      Scope: string
+      /// Each vertex's incoming edges, with the vertex at the other end, in edge order; built with the graph, so a
+      /// vertex's neighbours cost a lookup rather than a pass over every edge
+      Up: IReadOnlyDictionary<string, (EdgeKind * Vertex) list>
+      /// Each vertex's outgoing edges, likewise
+      Down: IReadOnlyDictionary<string, (EdgeKind * Vertex) list> }
 
 /// What a decoded graph shows besides the nodes and their reads
 type Shown = { Writes: bool; Fields: bool }
@@ -137,6 +142,31 @@ module Shown =
 let private items (a: 'T[]) : 'T[] = if isNull (box a) then [||] else a
 
 let private isSet (s: string) = not (isNull s) && s <> ""
+
+/// The incoming and outgoing edges of each vertex, in one pass over the edges; an edge whose other end is not a vertex
+/// is left out
+let private adjacency (edges: Edge[]) (byId: IReadOnlyDictionary<string, Vertex>) =
+    let up = Dictionary<string, (EdgeKind * Vertex) list>()
+    let down = Dictionary<string, (EdgeKind * Vertex) list>()
+
+    let push (d: Dictionary<string, (EdgeKind * Vertex) list>) (key: string) (item: EdgeKind * Vertex) =
+        d[key] <- item :: (match d.TryGetValue key with
+                           | true, l -> l
+                           | _ -> [])
+
+    // Backwards, so each list, built by consing, ends up in edge order
+    for i in edges.Length - 1 .. -1 .. 0 do
+        let e = edges[i]
+
+        match byId.TryGetValue e.From with
+        | true, source -> push up e.To (e.Kind, source)
+        | _ -> ()
+
+        match byId.TryGetValue e.To with
+        | true, target -> push down e.From (e.Kind, target)
+        | _ -> ()
+
+    up :> IReadOnlyDictionary<_, _>, down :> IReadOnlyDictionary<_, _>
 
 /// The part of a path after its last separator
 let fileName (path: string) : string =
@@ -249,15 +279,20 @@ let ofWire (shown: Shown) (g: P.Graph) : Graph =
             for n in items f.nodes do
                 edge f.id n EdgeKind.Holds
 
+    let edges = edges.ToArray()
+    let up, down = adjacency edges byId
+
     { Vertices = vertices.ToArray()
-      Edges = edges.ToArray()
+      Edges = edges
       ById = byId
       Hazards = hazards
       Complete = g.complete
       Truncated = g.truncated
       TotalNodes = g.totalNodes
       Stamp = g.stamp
-      Scope = if isSet g.scope then g.scope else "file" }
+      Scope = if isSet g.scope then g.scope else "file"
+      Up = up
+      Down = down }
 
 /// An empty graph, for before the first answer
 let empty: Graph =
@@ -269,29 +304,14 @@ let empty: Graph =
       Truncated = false
       TotalNodes = 0
       Stamp = 0
-      Scope = "file" }
+      Scope = "file"
+      Up = Dictionary<string, (EdgeKind * Vertex) list>()
+      Down = Dictionary<string, (EdgeKind * Vertex) list>() }
 
-/// The ids each vertex has an edge from
-let incoming (g: Graph) : IReadOnlyDictionary<string, string list> =
-    let d = Dictionary<string, string list>()
-
-    for e in Array.rev g.Edges do
-        d[e.To] <- e.From :: (match d.TryGetValue e.To with
-                              | true, l -> l
-                              | _ -> [])
-
-    d
-
-/// The ids each vertex has an edge to
-let outgoing (g: Graph) : IReadOnlyDictionary<string, string list> =
-    let d = Dictionary<string, string list>()
-
-    for e in Array.rev g.Edges do
-        d[e.From] <- e.To :: (match d.TryGetValue e.From with
-                              | true, l -> l
-                              | _ -> [])
-
-    d
+let private edgesAt (d: IReadOnlyDictionary<string, (EdgeKind * Vertex) list>) (id: string) =
+    match d.TryGetValue id with
+    | true, l -> l
+    | _ -> []
 
 [<RequireQualifiedAccess>]
 type Direction =
@@ -306,30 +326,17 @@ let neighbourhood (g: Graph) (direction: Direction) (depth: int) (start: string)
     let found = HashSet<string>()
 
     if g.ById.ContainsKey start then
-        let ins = incoming g
-        let outs = outgoing g
         let mutable frontier = [ start ]
         let mutable step = 0
         found.Add start |> ignore
 
         let next (id: string) =
-            let up =
-                if direction <> Direction.Downstream then
-                    match ins.TryGetValue id with
-                    | true, l -> l
-                    | _ -> []
-                else
-                    []
-
-            let down =
-                if direction <> Direction.Upstream then
-                    match outs.TryGetValue id with
-                    | true, l -> l
-                    | _ -> []
-                else
-                    []
-
-            up @ down
+            [ if direction <> Direction.Downstream then
+                  for _, v in edgesAt g.Up id do
+                      yield v.Id
+              if direction <> Direction.Upstream then
+                  for _, v in edgesAt g.Down id do
+                      yield v.Id ]
 
         while not frontier.IsEmpty && (depth < 0 || step < depth) do
             frontier <- [ for id in frontier do for n in next id do if found.Add n then yield n ]
@@ -345,10 +352,15 @@ let restrict (g: Graph) (keep: HashSet<string>) : Graph =
     for v in vertices do
         byId[v.Id] <- v
 
+    let edges = g.Edges |> Array.filter (fun e -> keep.Contains e.From && keep.Contains e.To)
+    let up, down = adjacency edges byId
+
     { g with
         Vertices = vertices
-        Edges = g.Edges |> Array.filter (fun e -> keep.Contains e.From && keep.Contains e.To)
-        ById = byId }
+        Edges = edges
+        ById = byId
+        Up = up
+        Down = down }
 
 /// Whether the vertex's label, kind or file name holds `text`, ignoring case; any vertex for empty text
 let matches (text: string) (v: Vertex) : bool =
@@ -413,21 +425,11 @@ let inFile (g: Graph) (file: string) : Vertex[] =
 
 /// The direct neighbours of a vertex, each with the edge's kind, in edge order
 let around (g: Graph) (id: string) : (EdgeKind * Vertex) list * (EdgeKind * Vertex) list =
-    let upstream =
-        [ for e in g.Edges do
-              if e.To = id then
-                  match g.ById.TryGetValue e.From with
-                  | true, v -> yield e.Kind, v
-                  | _ -> () ]
+    edgesAt g.Up id, edgesAt g.Down id
 
-    let downstream =
-        [ for e in g.Edges do
-              if e.From = id then
-                  match g.ById.TryGetValue e.To with
-                  | true, v -> yield e.Kind, v
-                  | _ -> () ]
-
-    upstream, downstream
+/// How many edges a vertex has, in and out
+let degree (g: Graph) (id: string) : int =
+    (edgesAt g.Up id).Length + (edgesAt g.Down id).Length
 
 /// An edge's name from one end's side: from the target's (upstream: what leads to it) or the source's
 let edgeName (upstream: bool) (kind: EdgeKind) : string =
