@@ -173,10 +173,12 @@ let tests =
 
           testCase "two projects of one name, and one project's two frameworks, have their own files"
           <| fun () ->
-              let a = ReactiveCache.fileName (spec "C:\\one\\App.fsproj" "net10.0" [])
-              let b = ReactiveCache.fileName (spec "C:\\two\\App.fsproj" "net10.0" [])
-              let c = ReactiveCache.fileName (spec "C:\\one\\App.fsproj" "net9.0" [])
+              // Rooted on this OS: fileName parses the path, and a backslash is no separator on Linux
+              let at (folder: string) = Path.Combine(Path.GetTempPath(), folder, "App.fsproj")
+              let a = ReactiveCache.fileName (spec (at "one") "net10.0" [])
+              let b = ReactiveCache.fileName (spec (at "two") "net10.0" [])
+              let c = ReactiveCache.fileName (spec (at "one") "net9.0" [])
               Expect.stringStarts a "App-" "named after the project"
               Expect.notEqual a b "two folders"
               Expect.notEqual a c "two frameworks"
-              Expect.equal (ReactiveCache.fileName (spec "C:\\ONE\\App.fsproj" "net10.0" [])) a "the path's case aside" ]
+              Expect.equal (ReactiveCache.fileName (spec (at "ONE") "net10.0" [])) a "the path's case aside" ]
