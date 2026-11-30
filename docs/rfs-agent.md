@@ -19,7 +19,7 @@
 
 | Task | MCP Tool & Args | CLI Equivalent | Notes / Defaults |
 | :--- | :--- | :--- | :--- |
-| Type-check after edits | `rfs_check(file?, project?, severity?, downstream?)` | `rfs check [<file\|proj>] [--errors-only\|--all] [--no-downstream] [--no-ranvier] [--fail-on-error]` | Default `severity="warning"`, `downstream=true`. In a project that references Ranvier, violated hazards appear as `warning RVR00n` rows; `--no-ranvier` leaves them out. CLI exits `1` on errors only with `--fail-on-error`, and always when a project failed to load. |
+| Type-check after edits | `rfs_check(file?, project?, severity?, downstream?, ranvier?)` | `rfs check [<file\|proj>] [--errors-only\|--all] [--no-downstream] [--no-ranvier] [--fail-on-error]` | Default `severity="warning"`, `downstream=true`, `ranvier=true`. In a project that references Ranvier, violated hazards appear as `warning RVR00n` rows; `ranvier=false` / `--no-ranvier` leaves them out. CLI exits `1` on errors only with `--fail-on-error`, and always when a project failed to load. |
 | Type signature & definition | `rfs_symbol(file, line, symbol?, column?)` | `rfs symbol <file> <line> [--symbol <name>] [--col <n>]` | Returns inferred type, XML doc, definition, type definition, implementations. |
 | References & callers | `rfs_references(file, line, symbol?, column?, mode?, maxResults?)` | `rfs refs <file> <line> [--symbol <name>] [--uses-only\|--incoming\|--outgoing] [--max <n>]` | `mode` ∈ `all` (default), `uses`, `incoming`, `outgoing`. Run after `check` has 0 upstream errors. |
 | Outline or workspace search | `rfs_search(query?, file?, maxResults?)` | `rfs search [<query>] [--file <f>] [--max <n>]` | Set `file` for syntax outline; omit `file` to search all loaded projects. |

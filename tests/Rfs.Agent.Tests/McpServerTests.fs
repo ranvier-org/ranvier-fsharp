@@ -103,6 +103,10 @@ let tests =
                         Expect.stringContains tool.Description RanvierFormat.legend "description holds the legend"
                         let required = tool.ProtocolTool.InputSchema.GetProperty("required").EnumerateArray() |> Seq.map _.GetString() |> List.ofSeq
                         Expect.equal required [ "action" ] "action is required"
+                        let props = tool.ProtocolTool.InputSchema.GetProperty "properties"
+                        Expect.stringContains (props.GetProperty("all").GetProperty("description").GetString()) "proven" "all lists proven checks"
+                        Expect.stringContains (props.GetProperty("max").GetProperty("description").GetString()) "items per section" "max counts items per section"
+                        Expect.stringContains client.ServerInstructions "rfs_ranvier" "the instructions name rfs_ranvier"
                     })
 
             do!
@@ -111,6 +115,7 @@ let tests =
                         let! tools = client.ListToolsAsync()
                         Expect.equal tools.Count 6 "6 tools registered"
                         Expect.isFalse (tools |> Seq.exists (fun t -> t.Name = "rfs_ranvier")) "no rfs_ranvier"
+                        Expect.isFalse (client.ServerInstructions.Contains "rfs_ranvier") "the instructions leave rfs_ranvier out"
                     })
         }
 
