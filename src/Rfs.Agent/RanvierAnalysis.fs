@@ -69,3 +69,31 @@ module internal RanvierAgent =
                     built <- built + 1
 
         struct (built, total)
+
+    /// The violated hazards of the project's graph, `[]` while it has none. The line and column are 1-based.
+    [<MethodImpl(MethodImplOptions.NoInlining)>]
+    let hazards (service: ReactiveService) (graph: ProjectGraph) : HazardLine list =
+        match service.GraphOf graph with
+        | ValueSome g ->
+            [ for path, d in RanvierDiagnostics.ofGraph g ->
+                  { Path = path
+                    Line = d.Range.Start.Line + 1
+                    Column = d.Range.Start.Character + 1
+                    Code = d.Code
+                    Message = d.Message } ]
+        | ValueNone -> []
+
+    /// One row for each full path (ignoring case), line, column and code
+    let distinct (lines: HazardLine list) : HazardLine list =
+        lines
+        |> List.distinctBy (fun h -> IO.Path.GetFullPath(h.Path).ToUpperInvariant(), h.Line, h.Column, h.Code)
+
+/// Where the analysis stands when `check` asks for the hazards
+[<RequireQualifiedAccess>]
+type internal AnalysisState =
+    /// Every project has its first graph, and no job is queued or running
+    | Ready
+    /// `built` of `total` projects have their first graph
+    | FirstWalk of built: int * total: int
+    /// The wait for the jobs ended at the limit
+    | StillRunning

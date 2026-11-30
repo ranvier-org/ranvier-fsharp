@@ -51,7 +51,8 @@ module internal DaemonDispatch =
                     let projOpt = JsonUtil.str req "project"
                     let sev = JsonUtil.str req "severity" |> Option.defaultValue "warning"
                     let downstream = JsonUtil.boolOpt req "downstream" |> Option.defaultValue true
-                    let! res = engine.CheckDetailedAsync(fileOpt, projOpt, sev, downstream, ct)
+                    let ranvier = JsonUtil.boolOpt req "ranvier" |> Option.defaultValue true
+                    let! res = engine.CheckDetailedAsync(fileOpt, projOpt, sev, downstream, ct, ranvier)
 
                     match res with
                     | Ok outcome ->

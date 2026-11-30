@@ -287,6 +287,7 @@ module internal Cli =
                     let mutable sev = "warning"
                     let mutable downstream = true
                     let mutable failOnError = false
+                    let mutable ranvier = true
                     let mutable cur = checkArgs
 
                     while not cur.IsEmpty do
@@ -299,6 +300,9 @@ module internal Cli =
                             cur <- rest
                         | "--no-downstream" :: rest ->
                             downstream <- false
+                            cur <- rest
+                        | "--no-ranvier" :: rest ->
+                            ranvier <- false
                             cur <- rest
                         | "--fail-on-error" :: rest ->
                             failOnError <- true
@@ -326,6 +330,7 @@ module internal Cli =
                     projOpt |> Option.iter (fun p -> req["project"] <- JsonValue.Create p)
                     req["severity"] <- JsonValue.Create sev
                     req["downstream"] <- JsonValue.Create downstream
+                    req["ranvier"] <- JsonValue.Create ranvier
                     return! callDaemon wsRoot req failOnError
 
                 | "symbol" :: symArgs ->

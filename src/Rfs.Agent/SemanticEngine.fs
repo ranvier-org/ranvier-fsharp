@@ -396,7 +396,7 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
         | "all" -> 3
         | _ -> 1 // error + warning
 
-    let formatDiagnostics (diags: FSharpDiagnostic seq) (maxSevRank: int) (checkedProjectsCount: int) (fileCount: int) (elapsedMs: int64) (declChecks: int64) (fileChecks: int64) : CheckOutcome =
+    let formatDiagnostics (diags: FSharpDiagnostic seq) (hazards: HazardLine list) (notes: string list) (maxSevRank: int) (checkedProjectsCount: int) (fileCount: int) (elapsedMs: int64) (declChecks: int64) (fileChecks: int64) : CheckOutcome =
         let filtered =
             diags
             |> Seq.distinctBy (fun d ->
@@ -410,23 +410,34 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
             |> Array.ofSeq
 
         let errors = filtered |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error) |> Array.length
-        let warnings = filtered |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Warning) |> Array.length
+        let warnings = (filtered |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Warning) |> Array.length) + hazards.Length
+
+        // One row per diagnostic: its sort key and its text. A hazard sorts with the warnings.
+        let rows =
+            [| for d in filtered ->
+                   (severityRank d.Severity, relPath d.FileName, d.StartLine, d.StartColumn),
+                   $"%s{relPath d.FileName}:%d{d.StartLine}:%d{d.StartColumn + 1} %s{severityLabel d.Severity} %s{diagCode d}: %s{singleLineMessage d.Message}"
+               for h in hazards ->
+                   (severityRank FSharpDiagnosticSeverity.Warning, relPath h.Path, h.Line, h.Column - 1),
+                   $"%s{relPath h.Path}:%d{h.Line}:%d{h.Column} warning %s{h.Code}: %s{singleLineMessage h.Message}" |]
+            |> Array.sortBy fst
 
         let shown =
-            filtered
-            |> Array.filter (fun d -> severityRank d.Severity <= maxSevRank)
+            rows
+            |> Array.filter (fun ((rank, _, _, _), _) -> rank <= maxSevRank)
 
         let sb = StringBuilder()
         let maxShown = 120
 
         for i in 0 .. min (shown.Length - 1) (maxShown - 1) do
-            let d = shown[i]
-            let rFile = relPath d.FileName
-            let msg = singleLineMessage d.Message
-            sb.AppendLine($"%s{rFile}:%d{d.StartLine}:%d{d.StartColumn + 1} %s{severityLabel d.Severity} %s{diagCode d}: %s{msg}") |> ignore
+            sb.AppendLine(snd shown[i]) |> ignore
 
         if shown.Length > maxShown then
             sb.AppendLine($"... (+%d{shown.Length - maxShown} more diagnostics truncated)") |> ignore
+
+        if maxSevRank >= 1 then
+            for note in notes do
+                sb.AppendLine note |> ignore
 
         if not failedProjects.IsEmpty then
             for fp in failedProjects do
@@ -440,6 +451,56 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
           Warnings = warnings
           CheckedProjects = checkedProjectsCount
           FailedProjects = failedProjects.Length }
+
+    /// Whether the analysis has its first graphs and no job under way. Waits for the jobs at most 30 s.
+    let awaitAnalysis (s: ReactiveService) (ct: CancellationToken) : Task<AnalysisState> =
+        task {
+            let struct (built, total) = RanvierAgent.firstGraphs s workspace
+
+            if built < total then
+                return AnalysisState.FirstWalk(built, total)
+            else
+                use delayCts = CancellationTokenSource.CreateLinkedTokenSource ct
+                let idle = s.Idle()
+                let delay = Task.Delay(TimeSpan.FromSeconds 30., delayCts.Token)
+                let! winner = Task.WhenAny(idle, delay)
+                let ready = obj.ReferenceEquals(winner, idle) && idle.IsCompletedSuccessfully
+                delayCts.Cancel()
+                return (if ready then AnalysisState.Ready else AnalysisState.StillRunning)
+        }
+
+    /// The hazard rows and notes for the reported projects. `oneFile` limits the hazards to that file.
+    let ranvierReport (reports: (ProjectGraph * FSharpDiagnostic[]) list) (oneFile: string option) (ct: CancellationToken) : Task<HazardLine list * string list> =
+        task {
+            match Volatile.Read &service with
+            | Some s when reports |> List.exists (fun (g, _) -> RanvierReference.ofGraph g) ->
+                match! awaitAnalysis s ct with
+                | AnalysisState.FirstWalk(built, total) ->
+                    return [], [ $"ranvier: the first analysis is under way (%d{built} of %d{total} projects built); hazards are not shown yet" ]
+                | AnalysisState.StillRunning -> return [], [ "ranvier: the analysis is still running after 30 s; hazards are not shown" ]
+                | AnalysisState.Ready ->
+                    let analysed = reports |> List.filter (fun (g, _) -> RanvierReference.ofGraph g)
+                    let hasErrors (diags: FSharpDiagnostic[]) = diags |> Array.exists (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
+
+                    let hazards =
+                        [ for g, diags in analysed do
+                              if not (hasErrors diags) then
+                                  yield! RanvierAgent.hazards s g ]
+
+                    let hazards =
+                        match oneFile with
+                        | Some f -> hazards |> List.filter (fun h -> String.Equals(Path.GetFullPath h.Path, f, StringComparison.OrdinalIgnoreCase))
+                        | None -> hazards
+
+                    let notes =
+                        [ for g, diags in analysed do
+                              if hasErrors diags then
+                                  yield $"ranvier: %s{Path.GetFileNameWithoutExtension g.Spec.ProjectFile} has errors; its hazards are shown once they are fixed" ]
+                        |> List.distinct
+
+                    return RanvierAgent.distinct hazards, notes
+            | _ -> return [], []
+        }
 
     let totals () =
         let graphs = workspace.Projects
@@ -647,16 +708,23 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
         }
 
     /// The text of `CheckDetailedAsync`.
-    member this.CheckAsync(fileOpt: string option, projectOpt: string option, severity: string, downstream: bool, ct: CancellationToken) : Task<Result<string, string>> =
+    member this.CheckAsync(fileOpt: string option, projectOpt: string option, severity: string, downstream: bool, ct: CancellationToken, ?ranvier: bool) : Task<Result<string, string>> =
         task {
-            let! outcome = this.CheckDetailedAsync(fileOpt, projectOpt, severity, downstream, ct)
+            let! outcome = this.CheckDetailedAsync(fileOpt, projectOpt, severity, downstream, ct, ?ranvier = ranvier)
             return outcome |> Result.map (fun o -> o.Text)
         }
 
     /// Diagnostics of a file, a project or the workspace. `Error` when the target cannot be checked at all: an unknown
     /// file or project, or a workspace without projects.
-    member _.CheckDetailedAsync(fileOpt: string option, projectOpt: string option, severity: string, downstream: bool, ct: CancellationToken) : Task<Result<CheckOutcome, string>> =
+    member _.CheckDetailedAsync(fileOpt: string option, projectOpt: string option, severity: string, downstream: bool, ct: CancellationToken, ?ranvier: bool) : Task<Result<CheckOutcome, string>> =
         let filesIn (graphs: ProjectGraph list) = graphs |> List.sumBy (fun g -> g.FilesOf.Length)
+        let withRanvier = defaultArg ranvier true
+
+        let diagnosticsOf (targets: ProjectGraph list) =
+            task {
+                let! dicts = Task.WhenAll(targets |> List.map (fun tg -> tg.AllDiagnostics()))
+                return List.zip targets (dicts |> Array.map (fun d -> d.Values |> Array.concat) |> List.ofArray)
+            }
 
         withLock (fun () ->
             task {
@@ -667,6 +735,18 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                 let sw = Stopwatch.StartNew()
                 let struct (_, _, declBefore, _, fileBefore, _) = totals ()
                 let maxSev = lspSeverityOf severity
+
+                // The one tail of every branch: the reports, the single file when one is reported alone, and the counts of the summary
+                let finish (reports: (ProjectGraph * FSharpDiagnostic[]) list) (oneFile: string option) (projects: int) (files: int) =
+                    task {
+                        let! hazards, notes =
+                            if withRanvier then ranvierReport reports oneFile ct else Task.FromResult(([], []))
+
+                        sw.Stop()
+                        let struct (_, _, declAfter, _, fileAfter, _) = totals ()
+                        let all = reports |> List.collect (fun (_, d) -> List.ofArray d)
+                        return Ok(formatDiagnostics all hazards notes maxSev projects files sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                    }
 
                 match targetPathOpt, projectOpt with
                 | Some fullPath, _ ->
@@ -683,20 +763,15 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                         if downstream then g :: workspace.ReferencingProjects g else [ g ]
                                         |> List.distinct
 
-                                    let! dicts = Task.WhenAll(targets |> List.map (fun tg -> tg.AllDiagnostics()))
-                                    let all = dicts |> Array.collect (fun d -> d.Values |> Array.concat)
-                                    sw.Stop()
-                                    let struct (_, _, declAfter, _, fileAfter, _) = totals ()
-                                    return Ok(formatDiagnostics all maxSev targets.Length (filesIn targets) sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                                    let! reports = diagnosticsOf targets
+                                    return! finish reports None targets.Length (filesIn targets)
                             else
                                 return Error $"File does not belong to any loaded F# project: %s{relPath fullPath}"
                         | owners ->
                             if not downstream && owners.Length = 1 then
                                 let g = owners.Head
                                 let! fileDiags = g.Diagnostics fullPath
-                                sw.Stop()
-                                let struct (_, _, declAfter, _, fileAfter, _) = totals ()
-                                return Ok(formatDiagnostics fileDiags maxSev 1 1 sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                                return! finish [ g, fileDiags ] (Some fullPath) 1 1
                             else
                                 let related =
                                     if downstream then
@@ -705,11 +780,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                         owners
                                     |> List.distinct
 
-                                let! dicts = Task.WhenAll(related |> List.map (fun tg -> tg.AllDiagnostics()))
-                                let all = dicts |> Array.collect (fun d -> d.Values |> Array.concat)
-                                sw.Stop()
-                                let struct (_, _, declAfter, _, fileAfter, _) = totals ()
-                                return Ok(formatDiagnostics all maxSev related.Length (filesIn related) sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                                let! reports = diagnosticsOf related
+                                return! finish reports None related.Length (filesIn related)
 
                 | None, Some projQuery ->
                     let resolvedProj = resolveInputPath projQuery
@@ -726,11 +798,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                     | Some g ->
                         let targets = if downstream then g :: workspace.ReferencingProjects g else [ g ]
                         let targets = List.distinct targets
-                        let! dicts = Task.WhenAll(targets |> List.map (fun tg -> tg.AllDiagnostics()))
-                        let all = dicts |> Array.collect (fun d -> d.Values |> Array.concat)
-                        sw.Stop()
-                        let struct (_, _, declAfter, _, fileAfter, _) = totals ()
-                        return Ok(formatDiagnostics all maxSev targets.Length (filesIn targets) sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                        let! reports = diagnosticsOf targets
+                        return! finish reports None targets.Length (filesIn targets)
 
                 | None, None ->
                     let graphs = workspace.Projects
@@ -738,11 +807,8 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                     if graphs.IsEmpty && failedProjects.IsEmpty then
                         return Error $"No F# project was found under %s{workspaceRoot}. Pass --workspace <dir>, or name the projects in RFS_PROJECTS."
                     else
-                        let! dicts = Task.WhenAll(graphs |> List.map (fun g -> g.AllDiagnostics()))
-                        let all = dicts |> Array.collect (fun d -> d.Values |> Array.concat)
-                        sw.Stop()
-                        let struct (_, _, declAfter, _, fileAfter, _) = totals ()
-                        return Ok(formatDiagnostics all maxSev graphs.Length (filesIn graphs) sw.ElapsedMilliseconds (declAfter - declBefore) (fileAfter - fileBefore))
+                        let! reports = diagnosticsOf graphs
+                        return! finish reports None graphs.Length (filesIn graphs)
             })
 
     member _.SymbolAsync(rawFile: string, line1Based: int, col1BasedOpt: int option, symbolOpt: string option, ct: CancellationToken) : Task<Result<string, string>> =

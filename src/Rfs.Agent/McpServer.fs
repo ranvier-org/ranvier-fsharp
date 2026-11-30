@@ -73,7 +73,7 @@ module internal McpServerHost =
             [ makeTool
                 "rfs_check"
                 "Incremental F# compiler diagnostics across a file, project, or workspace, including downstream referencing projects."
-                """{"type":"object","properties":{"file":{"type":"string","description":"Optional .fs/.fsi/.fsproj path"},"project":{"type":"string","description":"Optional project name or path"},"severity":{"type":"string","enum":["error","warning","all"]},"downstream":{"type":"boolean","description":"Check referencing projects too (default true)"}}}"""
+                """{"type":"object","properties":{"file":{"type":"string","description":"Optional .fs/.fsi/.fsproj path"},"project":{"type":"string","description":"Optional project name or path"},"severity":{"type":"string","enum":["error","warning","all"]},"downstream":{"type":"boolean","description":"Check referencing projects too (default true)"},"ranvier":{"type":"boolean","description":"Report Ranvier hazards (default true)"}}}"""
                 "check"
               makeTool
                 "rfs_symbol"
