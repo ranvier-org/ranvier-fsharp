@@ -2,6 +2,7 @@ module Rfs.Reactive.Tests.ViewTests
 
 open System.IO
 open Expecto
+open FSharp.Compiler.Symbols
 open Rfs.Reactive
 
 /// The project graph of every unit of the Ranvier.View fixture, joined once per run.
@@ -42,6 +43,12 @@ let private writeAt (marker: string) : WriteInfo =
     match graph.Force().Writes |> List.filter (fun w -> onLine marker w.At) with
     | [ w ] -> w
     | found -> failtestf "expected one write on @%s, found %A" marker found
+
+/// The FieldInfo of Views.State's field.
+let private stateField (field: string) : FieldInfo =
+    match graph.Force().Fields |> List.filter (fun i -> i.Holder = "Views.State" && i.Field = field) with
+    | [ i ] -> i
+    | found -> failtestf "expected one FieldInfo for Views.State.%s, found %A" field found
 
 [<Tests>]
 let tests =
@@ -230,4 +237,72 @@ let tests =
                   (Fragment.rebase 3 fragment).Events
                   [ Write(Bound(InstanceOf "T"), at 4, Must, AlwaysDiffers, at 4, [ Handler(at 5); ModuleInit ])
                     Exposes(Local(at 6), PropsOf "P") ]
-                  "every site moved by 2" ]
+                  "every site moved by 2"
+
+          testCase "a node is labelled by the field it is stored into"
+          <| fun () ->
+              let count = infoOf (nodeAt "vcount")
+              Expect.equal count.Label "Count" "setup stores it into State.Count"
+              Expect.equal count.Name "signal at line 29" "Name keeps its kind and line"
+
+          testCase "a module value's node is labelled by the value"
+          <| fun () -> Expect.equal (infoOf (nodeAt "mirror")).Label "mirror" "let private mirror = createSignal 0"
+
+          testCase "a write is in the function that holds it"
+          <| fun () ->
+              Expect.equal (writeAt "vbump").In (Some "bump") "s.Count.Value <- s.Count.Value + 1 is in bump"
+              Expect.equal (writeAt "startWrite").In (Some "setup") "props.Start.Value <- 2 is in setup"
+
+          testCase "a write in a template value's handler is in the value"
+          <| fun () ->
+              Expect.equal (writeAt "hiddenWrite").In (Some "hiddenBar") "the click handler is part of hiddenBar's value"
+
+          testCase "a field lists the nodes stored into it"
+          <| fun () ->
+              for field, decl, node in [ "Count", "fCount", "vcount"; "Hidden", "fHidden", "vhidden" ] do
+                  let info = stateField field
+                  Expect.isTrue (onLine decl info.Decl) $"{field} is declared on @{decl}"
+                  Expect.equal info.Nodes [ nodeAt node ] $"setup stores @{node} into {field}"
+                  Expect.isFalse info.Unknown $"every read of s.{field} is through a State setup builds"
+
+          testCase "a field read through code the graph can't see is unknown"
+          <| fun () ->
+              let spare = stateField "Spare"
+              Expect.isTrue (onLine "fSpare" spare.Decl) "Spare is declared on @fSpare"
+              Expect.equal spare.Nodes [ nodeAt "vspare" ] "setup stores @vspare into Spare"
+              Expect.isTrue spare.Unknown "helper's lambda (@bHelper) reads s.Spare from a parameter the graph can't see"
+
+          testCase "a field that holds no node has no FieldInfo"
+          <| fun () ->
+              let fields = graph.Force().Fields
+              Expect.isEmpty (fields |> List.filter (fun i -> i.Holder = "Views.Item")) "Item's Name holds a string"
+              Expect.isTrue (fields |> List.forall (fun i -> not i.Nodes.IsEmpty)) "every FieldInfo holds a node"
+              Expect.equal fields (List.sortBy (fun i -> i.Decl) fields) "sorted by declaration"
+
+          testCase "a holder type's declaration is a leaf of its own unit"
+          <| fun () ->
+              let project, _ = Fixture.loadView ()
+              let path, results = Fixture.viewCheckResults file
+              let spans = project.DeclarationLines(path, File.ReadAllText path)
+              let units = Extract.units results.ImplementationFile.Value spans
+
+              let declaredAt (name: string) =
+                  results.GetAllUsesOfAllSymbolsInFile()
+                  |> Seq.pick (fun su ->
+                      match su.Symbol with
+                      | :? FSharpEntity when su.IsFromDefinition && su.Symbol.DisplayName = name -> Some su.Range.StartLine
+                      | _ -> None)
+
+              // (the unit's first line, whether the leaf carries no members) for each Entity leaf of the type.
+              let entityLeaves (name: string) =
+                  [ for first, leaves in units do
+                        for d in leaves do
+                            match d with
+                            | FSharpImplementationFileDeclaration.Entity(e, subs) when e.DisplayName = name ->
+                                yield first, subs.IsEmpty
+                            | _ -> () ]
+
+              let line = declaredAt "State"
+              let first, _ = spans |> Array.find (fun (s, e) -> s <= line && line <= e)
+              Expect.equal (entityLeaves "State") [ first, true ] "State's declaration is a leaf of the unit holding its line"
+              Expect.isEmpty (entityLeaves "Item") "Item = { Name: string } is not a holder" ]

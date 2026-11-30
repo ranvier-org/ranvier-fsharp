@@ -88,6 +88,46 @@ type ColorsConfig =
           Spaces = true
           HueUnit = HueUnit.Auto }
 
+/// How one kind of Ranvier hint is shown: never, always, while its key repeats, or until toggled.
+type HintMode =
+    | Off
+    | On
+    | Hold
+    | Toggle
+
+/// A kind of Ranvier hint a command can act on. `Everything` shows every kind.
+type HintSwitch =
+    | Writes
+    | Wakes
+    | Bindings
+    | Fields
+    | Everything
+
+type RanvierHintsConfig =
+    { Writes: HintMode
+      Wakes: HintMode
+      Bindings: HintMode
+      Fields: HintMode
+      Everything: HintMode
+      HoldDelayMs: int }
+
+    static member Default: RanvierHintsConfig =
+        { Writes = On
+          Wakes = On
+          Bindings = Off
+          Fields = Off
+          Everything = Off
+          HoldDelayMs = 700 }
+
+    /// The mode of one switch.
+    member this.Mode(switch: HintSwitch) : HintMode =
+        match switch with
+        | HintSwitch.Writes -> this.Writes
+        | HintSwitch.Wakes -> this.Wakes
+        | HintSwitch.Bindings -> this.Bindings
+        | HintSwitch.Fields -> this.Fields
+        | HintSwitch.Everything -> this.Everything
+
 module private JsonConfigHelpers =
     let tryProp (obj: JObject) (name: string) : JToken option =
         obj.Properties()
@@ -125,6 +165,81 @@ module private JsonConfigHelpers =
         | Some(:? JObject as sub) -> Some sub
         | _ -> None
 
+    let private ignoredSeen = System.Collections.Generic.HashSet<string>()
+
+    let private reportOnce (message: string) =
+        let fresh = lock ignoredSeen (fun () -> ignoredSeen.Add message)
+        if fresh then eprintfn "%s" message
+
+    /// Reports a setting value that was ignored, once per process per distinct message.
+    let reportIgnored (key: string) (value: string) =
+        reportOnce (sprintf "[ranvierautocomplete] FSharp.ranvierHints: ignored %s: %s" key value)
+
+    /// Reports a setting value that was raised to the least the setting takes, once per process per distinct message.
+    let reportAdjusted (key: string) (value: string) (adjusted: string) =
+        reportOnce (sprintf "[ranvierautocomplete] FSharp.ranvierHints: adjusted %s: %s to %s" key value adjusted)
+
+    /// The least holdDelayMs: below it a tap flickers, and the toggle debounce no longer covers key repeat.
+    [<Literal>]
+    let MinHoldDelayMs = 250
+
+    let private show (t: JToken) =
+        if t.Type = JTokenType.String then t.Value<string>() else t.ToString(Newtonsoft.Json.Formatting.None)
+
+    let tryHints (obj: JObject) (current: RanvierHintsConfig) : RanvierHintsConfig =
+        match tryObj obj "RanvierHints" with
+        | None -> current
+        | Some h ->
+            let parseMode (key: string) (token: JToken) (now: HintMode) =
+                match token.Type with
+                | JTokenType.String ->
+                    let text = token.Value<string>()
+
+                    match text.ToLowerInvariant() with
+                    | "off" -> Off
+                    | "on" -> On
+                    | "hold" -> Hold
+                    | "toggle" -> Toggle
+                    | _ ->
+                        reportIgnored key text
+                        now
+                | _ ->
+                    reportIgnored key (show token)
+                    now
+
+            let mutable cfg = current
+
+            for p in h.Properties() do
+                if not (isNull p.Value) && p.Value.Type <> JTokenType.Null then
+                    let key = p.Name
+
+                    match key.ToLowerInvariant() with
+                    | "writes" -> cfg <- { cfg with Writes = parseMode key p.Value cfg.Writes }
+                    | "wakes" -> cfg <- { cfg with Wakes = parseMode key p.Value cfg.Wakes }
+                    | "bindings" -> cfg <- { cfg with Bindings = parseMode key p.Value cfg.Bindings }
+                    | "fields" -> cfg <- { cfg with Fields = parseMode key p.Value cfg.Fields }
+                    | "everything" -> cfg <- { cfg with Everything = parseMode key p.Value cfg.Everything }
+                    | "holddelayms" ->
+                        // A whole number past int64 is a BigInteger, which Value<int64> cannot read
+                        let whole =
+                            if p.Value.Type = JTokenType.Integer then
+                                try
+                                    Some(p.Value.Value<int64>())
+                                with _ ->
+                                    None
+                            else
+                                None
+
+                        match whole with
+                        | Some ms when ms > 0L && ms < int64 MinHoldDelayMs ->
+                            reportAdjusted key (string ms) (string MinHoldDelayMs)
+                            cfg <- { cfg with HoldDelayMs = MinHoldDelayMs }
+                        | Some ms when ms > 0L && ms <= int64 Int32.MaxValue -> cfg <- { cfg with HoldDelayMs = int ms }
+                        | _ -> reportIgnored key (show p.Value)
+                    | _ -> reportIgnored key (show p.Value)
+
+            cfg
+
 type FSharpConfig =
     { AutomaticWorkspaceInit: bool
       WorkspaceModePeekDeepLevel: int
@@ -152,7 +267,8 @@ type FSharpConfig =
       CodeLenses: CodeLensConfig
       InlayHints: InlayHintsConfig
       InlineValues: InlineValuesConfig
-      Colors: ColorsConfig }
+      Colors: ColorsConfig
+      RanvierHints: RanvierHintsConfig }
 
     static member Default: FSharpConfig =
         { AutomaticWorkspaceInit = false
@@ -186,7 +302,8 @@ type FSharpConfig =
               ParameterNames = true
               DisableLongTooltip = true }
           InlineValues = { Enabled = None; Prefix = "//" }
-          Colors = ColorsConfig.Default }
+          Colors = ColorsConfig.Default
+          RanvierHints = RanvierHintsConfig.Default }
 
     static member private ApplyObject (current: FSharpConfig) (obj: JObject) : FSharpConfig =
         let openLineLens =
@@ -355,7 +472,8 @@ type FSharpConfig =
           CodeLenses = openCodeLenses
           InlayHints = openInlayHints
           InlineValues = openInlineValues
-          Colors = openColors }
+          Colors = openColors
+          RanvierHints = JsonConfigHelpers.tryHints obj current.RanvierHints }
 
     static member UpdateFromJson (current: FSharpConfig) (token: JToken) : FSharpConfig =
         try

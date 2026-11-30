@@ -563,9 +563,24 @@ let private locationOf (file: string) (v: FSharpMemberOrFunctionOrValue) (fallba
         | Some r when sameFile file r -> r
         | _ -> fallback
 
-/// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue or InitAction) whose
-/// range starts inside it, in source order. A leaf no span covers joins the unit of the nearest span starting before
-/// it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at the first leaf's line.
+/// The source an expression spans in this file: its range joined with every subexpression's. FCS gives a let the range
+/// of its binding, not of the body after it.
+let private extentOf (file: string) (e: FSharpExpr) : range =
+    let rec go (acc: range) (x: FSharpExpr) =
+        let acc =
+            match attempt None (fun () -> Some x.Range) with
+            | Some r when sameFile file r -> Range.unionRanges acc r
+            | _ -> acc
+
+        attempt [] (fun () -> x.ImmediateSubExpressions) |> List.fold go acc
+
+    go e.Range e
+
+/// For each span (first line, last line), the ImplementationFile leaves (MemberOrFunctionOrValue, InitAction, or a
+/// holder entity's Entity) whose range starts inside it, in source order. A holder entity's leaf is Entity(e, []) at its
+/// declaration, for its FieldDecls; its members are leaves of their own. A leaf no span covers joins the unit of the
+/// nearest span starting before it, else the first unit, so no leaf is lost; with no spans, all leaves form one unit at
+/// the first leaf's line.
 let units
     (impl: FSharpImplementationFileContents)
     (spans: (int * int)[])
@@ -574,7 +589,12 @@ let units
 
     let rec collect (d: FSharpImplementationFileDeclaration) =
         match d with
-        | FSharpImplementationFileDeclaration.Entity(_, subs) -> List.iter collect subs
+        | FSharpImplementationFileDeclaration.Entity(e, subs) ->
+            match attempt None (fun () -> if isHolderEntity e then Some e.DeclarationLocation else None) with
+            | Some r -> leaves.Add(r.StartLine, r.StartColumn, FSharpImplementationFileDeclaration.Entity(e, []))
+            | None -> ()
+
+            List.iter collect subs
         | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, body) ->
             let r = locationOf impl.FileName v body.Range
             leaves.Add(r.StartLine, r.StartColumn, d)
@@ -1416,17 +1436,32 @@ type private Walker(model: ApiModel, file: string) =
             for r in List.distinct refs do
                 emit (Bind(k, r))
 
+        // A create bound here is named by the local, for NodeInfo.Label. A name the compiler made (matchValue,
+        // patternInput) is no let of the source.
+        let name (refs: NodeRef list) =
+            if not (attempt true (fun () -> v.IsCompilerGenerated)) then
+                let n = attempt "" (fun () -> v.DisplayName)
+
+                if n <> "" then
+                    for r in List.distinct refs do
+                        match r with
+                        | Node s -> emit (Named(s, n))
+                        | _ -> ()
+
         let local =
             match flow with
             | _ when attempt true (fun () -> v.IsMutable) ->
                 let k = key ()
-                bindAll k (w.RefsOf(ctx, flow))
+                let refs = w.RefsOf(ctx, flow)
+                bindAll k refs
+                name refs
                 chosen[k] <- runOf ctx
                 LMutable k
             | Refs [] -> LFlow(flow, taint)
             | Refs rs ->
                 let k = key ()
                 bindAll k rs
+                name rs
 
                 if isChosen ctx rs then
                     chosen[k] <- runOf ctx
@@ -3146,13 +3181,19 @@ type private Walker(model: ApiModel, file: string) =
         let key = keyOf file v
         let ps = List.concat curried
         let outside = isPublic v || isDispatched v
+        let own = attempt "" (fun () -> v.DisplayName)
 
         { Key = key
-          Name = attempt "" (fun () -> v.DisplayName)
+          // A constructor's is its type's; its own when the type cannot be read
+          Name =
+            match attempt None (fun () -> if v.IsConstructor then v.DeclaringEntity else None) with
+            | Some owner -> attempt own (fun () -> owner.DisplayName)
+            | None -> own
           Params = ps.Length
           Public = outside
           Internal = not outside && isAssemblyWide v
-          Site = site (locationOf file v body.Range) }
+          Site = site (locationOf file v body.Range)
+          Span = site (extentOf file body) }
 
     member w.Init(action: FSharpExpr) : unit =
         let ctx =
@@ -3162,6 +3203,18 @@ type private Walker(model: ApiModel, file: string) =
               Env = noLocals }
 
         w.Walk(ctx, action) |> ignore
+
+    /// A FieldDecl for each instance field of a holder entity that can hold a node or a holder, keyed as its Stores
+    /// and FieldReads are (holderField). A static field has no field set.
+    member _.FieldsOf(e: FSharpEntity) : unit =
+        if isHolderEntity e then
+            for f in attempt [] (fun () -> List.ofSeq e.FSharpFields) do
+                let instance =
+                    attempt None (fun () -> if f.IsStatic then None else Some(f.Name, f.DeclarationLocation))
+
+                match holderField f, instance with
+                | Some holder, Some(name, r) -> emit (FieldDecl(holder, name, site r))
+                | _ -> ()
 
 /// The fragment of one unit: its leaves, from Extract.units, walked in order. A leaf the walk fails on makes the
 /// fragment Opaque. Run it on a thread with GraphHost.StackSize.
@@ -3203,7 +3256,9 @@ let extract (model: ApiModel) (file: string) (startLine: int) (leaves: FSharpImp
                 | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, curried, body) ->
                     defines.Add(w.Declaration(v, curried, body))
                 | FSharpImplementationFileDeclaration.InitAction action -> w.Init action
-                | FSharpImplementationFileDeclaration.Entity(_, subs) -> level subs
+                | FSharpImplementationFileDeclaration.Entity(e, subs) ->
+                    w.FieldsOf e
+                    level subs
             with _ ->
                 w.Opaque <- true
 

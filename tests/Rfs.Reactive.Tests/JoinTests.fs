@@ -43,7 +43,8 @@ let private privateFn (name: string) (parameters: int) : Definition =
       Params = parameters
       Public = false
       Internal = false
-      Site = line 0 }
+      Site = line 0
+      Span = line 0 }
 
 let private joinedWith (friends: bool) (defines: Definition list) (events: Event list) : ReactiveGraph =
     Join.buildWith
@@ -351,7 +352,8 @@ let tests =
                     Params = 0
                     Public = false
                     Internal = true
-                    Site = line 1 }
+                    Site = line 1
+                    Span = line 1 }
 
               let reset = { privateFn "reset" 0 with Internal = true }
 
@@ -382,4 +384,88 @@ let tests =
               Expect.isTrue g.Nodes[line 1].CreatedAtInit "a module-level create"
               Expect.isFalse g.Nodes[line 2].CreatedAtInit "a conditional create may not run"
               Expect.isFalse g.Nodes[line 3].CreatedAtInit "a create in the entry point runs after the writes before it"
-              Expect.isFalse g.Nodes[line 4].CreatedAtInit "one of its creates runs in a loop" ]
+              Expect.isFalse g.Nodes[line 4].CreatedAtInit "one of its creates runs in a loop"
+
+          testCase "a node with no name keeps its kind and line"
+          <| fun () ->
+              let g = joined [] [ Create(line 5, NodeKind.Signal, false, Must, [ ModuleInit ]) ]
+              Expect.equal g.Nodes[line 5].Label "signal at line 5" "no module value, field or local let names it"
+
+          testCase "a write in no definition is in none"
+          <| fun () ->
+              // let private f () = () on line 2, and s.Value <- 1 in a module-level do on line 3.
+              let f = { privateFn "f" 0 with Span = line 2 }
+
+              let g =
+                  joined [ f ] (signalOnLine1 @ [ Write(s, line 3, Must, Computed([], false), line 3, [ ModuleInit ]) ])
+
+              Expect.equal g.Writes.Head.In None "f's body does not hold the write"
+
+          testCase "a write is in the innermost definition that holds it"
+          <| fun () ->
+              // A class whose constructor's body (lines 2 to 6) holds a member's (lines 3 to 4), which holds the write.
+              let span (first: int) (last: int) = { line first with EndLine = last }
+              let ctor = { privateFn "C" 0 with Span = span 2 6 }
+              let bump = { privateFn "Bump" 0 with Span = span 3 4 }
+
+              let g =
+                  joined
+                      [ ctor; bump ]
+                      (signalOnLine1 @ [ Write(s, line 4, Must, Computed([], false), line 4, [ Body bump.Key ]) ])
+
+              Expect.equal g.Writes.Head.In (Some "Bump") "Bump's body is inside the constructor's"
+
+          testCase "of two definitions that start together, the first to end holds the write"
+          <| fun () ->
+              // A value whose body (lines 2 to 6) starts where a definition inside it (lines 2 to 4) does.
+              let span (first: int) (last: int) = { line first with EndLine = last }
+              let outer = { privateFn "outer" 0 with Span = span 2 6 }
+              let inner = { privateFn "inner" 0 with Span = span 2 4 }
+
+              let g =
+                  joined
+                      [ outer; inner ]
+                      (signalOnLine1 @ [ Write(s, line 3, Must, Computed([], false), line 3, [ ModuleInit ]) ])
+
+              Expect.equal g.Writes.Head.In (Some "inner") "inner ends first"
+
+          testCase "a definition with no name names no write"
+          <| fun () ->
+              // A definition whose name the compiler could not give: the hint reads ":3", never " (:3)".
+              let f = { privateFn "" 0 with Span = { line 2 with EndLine = 4 } }
+
+              let g =
+                  joined [ f ] (signalOnLine1 @ [ Write(s, line 3, Must, Computed([], false), line 3, [ ModuleInit ]) ])
+
+              Expect.equal g.Writes.Head.In None "not Some \"\""
+
+          testCase "a node stored into two fields is named by the first store in source order"
+          <| fun () ->
+              // The store on line 5 comes first among the events, the one on line 3 first in the file.
+              let g =
+                  joined
+                      []
+                      [ Create(line 1, NodeKind.Signal, false, Must, [ ModuleInit ])
+                        Store(Holder "T", "T", "Later", Node(line 1), line 5)
+                        Store(Holder "T", "T", "Earlier@", Node(line 1), line 3) ]
+
+              Expect.equal g.Nodes[line 1].Label "Earlier" "line 3's field, without its @"
+
+          testCase "a field read whose holder arrives late in the fixpoint is seen"
+          <| fun () ->
+              // let private g (x: T) = sink x.F, with the read's event before the call that gives g a T: the first Step
+              // resolves x.F with g's parameter still empty, and a later Step with the T.
+              let fn = privateFn "g" 1
+
+              let g =
+                  joined
+                      [ fn ]
+                      [ FieldDecl("T", "F", line 9)
+                        Create(line 1, NodeKind.Signal, false, Must, [ ModuleInit ])
+                        Store(Holder "T", "T", "F", Node(line 1), line 2)
+                        Escape(FieldRead(Param(fn.Key, 0), "T", "F", false), line 3, [ Body fn.Key ])
+                        Call(fn.Key, [ Some(Holder "T") ], line 4, Must, [ ModuleInit ]) ]
+
+              match g.Fields with
+              | [ f ] -> Expect.isFalse f.Unknown "g's x is the T the call passes, by the last Step"
+              | found -> failtestf "expected one FieldInfo, found %A" found ]

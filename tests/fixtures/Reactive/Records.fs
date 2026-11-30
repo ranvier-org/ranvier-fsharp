@@ -186,3 +186,21 @@ let internal runAll (record: unit -> unit) =
     record ()
     createRoot (fun _ -> leakObj ignore)
     record ()
+
+let private localOnly () =
+    let open' = createSignal false // @rlocal
+    createEffect (fun () -> ignore open'.Value) |> ignore // @rlocalRead
+
+// The compiler binds the matched value to a local of its own (matchValue): it names no node.
+let private matched () =
+    match createSignal 0 with // @rmatched
+    | s when s.Value > 0 -> s.Value
+    | _ -> 0
+
+let private mutableLocal () =
+    let mutable current = createSignal 0 // @rmutable
+    current.Value
+
+// An intrinsic augmentation in the same file: SharedBox's fields are declared once.
+type SharedBox with
+    member _.Tag = "box"

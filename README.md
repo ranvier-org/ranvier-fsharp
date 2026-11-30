@@ -193,6 +193,21 @@ For code that uses the Ranvier reactive library, the server can read the graph t
   - A line that carries a Ranvier lens gets no signature or references lens.
   - With `"FSharp.lineLens.enabled": "replaceCodeLens"`, the Ranvier lenses are kept.
 - Either text ends in `+ unknown` when part of the path runs through code the graph cannot see, such as a library without Ranvier attributes.
+- Two more kinds, off by default (see [Which Ranvier hints show](#which-ranvier-hints-show)): on each binding, a hint at the end of its last line says what it reads and what can wake it; on each record or class field that holds a node, a hint at the end of its line says where it is written and what reads it. On the test fixture `tests/fixtures/ReactiveView/Views.fs` (hints shown in `‹ ›`):
+
+  ```fsharp
+  type State =
+      { Count: Signal<int>       ‹ written in bump (:40) · read by 2 bindings ›
+        Hidden: Signal<bool>     ‹ never written · read by 1 binding ›
+        Spare: Signal<int>       ‹ written in spareWrite (:43) + unknown ›
+
+  let private bar: TemplateView<State> =
+      div () {
+          span () { fun (s: State) -> string s.Count.Value }     ‹ reads Count · woken by bump (:40) ›
+          button (button.disabled (fun (s: State) -> s.Hidden.Value)) { "x" }   ‹ reads Hidden · nothing writes it ›
+  ```
+
+  A signal is named by its module value, else the field it is stored into, else the local `let` it is created into. A write site is named by the definition that holds it, with its line. Up to three names show, then `+N more`; each name links to its site.
 - Signals held in record and class fields are followed by the field's type. A write through `s.Count` names the signal stored in that field of that type, and says `+ unknown` where the record may come from code the graph cannot see, for example a public function's parameter.
 - Ranvier 0.2.5's `MemoTable` is modelled, `memoTable { }` included. A table is one memo node for all its keys:
   - its compute body, `weigh` and `stampOf` are its reads, and `onCycle` runs untracked;
@@ -222,9 +237,50 @@ For code that uses the Ranvier reactive library, the server can read the graph t
   - A Ranvier.View lambda or function value inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When it passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
   - In Ranvier.View 0.2.0 to 0.7.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
 
+##### Which Ranvier hints show
+
+The `RanvierHints` key (`"FSharp.ranvierHints"`) puts each kind, and `everything`, in a mode. These are the defaults, which show the write hints and wake lenses and nothing new:
+
+```jsonc
+"FSharp.ranvierHints": {
+  "writes": "on",       // the write hints
+  "wakes": "on",        // the wake lenses
+  "bindings": "off",    // the binding hints
+  "fields": "off",      // the field hints
+  "everything": "off",  // every kind, in full
+  "holdDelayMs": 700
+}
+```
+
+| Mode | Shows |
+|------|-------|
+| `off` | never, unless `everything` shows |
+| `on` | always |
+| `hold` | while a `ranvier.hold` key for it is held |
+| `toggle` | after an odd number of `ranvier.toggle` presses; hidden at first, and again when its mode changes |
+
+- `RanvierAnalysis` stays the master switch: while it is off, no Ranvier hint or lens shows, and switching it off also clears every toggle and hold. Keys and modes are case-insensitive; an unknown key or mode is ignored and logged once.
+- While `everything` shows, every kind shows whatever its mode, every name is listed with no `+N more`, each `+ unknown` gives its reasons (``+ unknown: `Spare` may be read where the graph can't see``), and each signal's creation line gets a hint (`read by 2 bindings · written in bump (:40)`).
+- The commands `ranvier.hold` and `ranvier.toggle` act on the switches in their mode: with no argument on all of them, else on the switch named by a string or an array of strings (VS Code passes `"args"` this way). A named switch in another mode is ignored. Both answer `null` at once, and do nothing while the analysis is off.
+- A hold shows on the first press, and a held key's repeats keep it. Once the key repeats, it hides at least 200 ms after the last repeat (three repeat intervals), at most `holdDelayMs`; after a quick tap, `holdDelayMs` after it. `holdDelayMs` is at least 250: a lower value is raised to 250 and logged once. So a hold key must repeat: a letter with modifiers, not modifiers alone. With `editor.inlayHints.enabled` set to `onUnlessPressed` or `offUnlessPressed`, it must not include Ctrl+Alt, which then flips VS Code's inlay hints while held.
+- Wakes shown by a hold come as end-of-line hints with the lens's text, never as code lenses, so the code does not move.
+- A held toggle key flips once: a press within `holdDelayMs` of the previous one is ignored.
+- VS Code cuts a line's inlay hints at `editor.inlayHints.maximumLength` characters (43 by default in VS Code 1.148.0). The tooltip of each binding, field and signal hint holds its text with every name; for F# with these kinds on, set `"editor.inlayHints.maximumLength": 0`, no limit.
+
+In VS Code (checked with 1.148.0 and Ionide 8.1.0 on Windows), `keybindings.json`:
+
+```jsonc
+{ "key": "alt+b", "command": "ranvier.hold",   "args": ["bindings", "fields"], "when": "editorLangId == fsharp" },
+{ "key": "alt+n", "command": "ranvier.toggle", "args": ["everything"],         "when": "editorLangId == fsharp" }
+```
+
+with `settings.json`:
+
 ```jsonc
 {
-  "FSharp.ranvierAnalysis": true
+  "FSharp.ranvierAnalysis": true,
+  "FSharp.ranvierHints": { "bindings": "hold", "fields": "hold", "everything": "toggle" },
+  "[fsharp]": { "editor.inlayHints.maximumLength": 0 }
 }
 ```
 
@@ -359,6 +415,7 @@ All settings can be passed either in LSP `initializeParams.initializationOptions
 | `AutomaticWorkspaceInit` | `bool` | `false` | Automatically discover and load `.slnx` / `.sln` / `.fsproj` at `rootUri` on `initialized` (set `true` for non-Ionide editors) |
 | `WorkspaceDiagnostics` | `bool` | `false` | Publish compiler diagnostics for unopened files across all loaded projects on load/reload (also available via `--workspace-diagnostics` CLI flag); live typing remains open-file-only until save |
 | `RanvierAnalysis` | `bool` | `false` | Ranvier reactive-graph write hints (inlay hints), wake lenses and `Ranvier` hazard warnings for projects that reference `Ranvier.dll` (also available via `--ranvier-analysis` CLI flag); see [Ranvier analysis (opt-in)](#ranvier-analysis-opt-in) |
+| `RanvierHints` | `object` | `{ writes: on, wakes: on, bindings: off, fields: off, everything: off, holdDelayMs: 700 }` | Which Ranvier hints and lenses show: each of `writes`, `wakes`, `bindings`, `fields` and `everything` is `off`, `on`, `hold` or `toggle`, the last two driven by the `ranvier.hold` and `ranvier.toggle` commands; see [Which Ranvier hints show](#which-ranvier-hints-show) |
 | `WorkspaceModePeekDeepLevel` | `int` | `2` | Directory recursion depth when scanning for solutions/projects |
 | `ExcludeProjectDirectories` | `string[]` | `[".git", "node_modules", ".ionide"]` | Directory names skipped during workspace discovery |
 | `KeywordsAutocomplete` | `bool` | `false` | Include F# language keywords in completion lists |

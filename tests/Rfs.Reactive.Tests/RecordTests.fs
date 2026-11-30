@@ -175,4 +175,60 @@ let tests =
           <| fun () ->
               let write = writeAt "ctrBump"
               Expect.equal write.Targets [ nodeAt "ctr" ] "counter's c is the c its constructor made"
-              Expect.isFalse write.TargetUnknown "Counter is private, and counter is built by its constructor" ]
+              Expect.isFalse write.TargetUnknown "Counter is private, and counter is built by its constructor"
+
+          testCase "a local let names its node when no field does"
+          <| fun () ->
+              Expect.equal (infoAt "rlocal").Label "open'" "let open' = createSignal false, stored nowhere"
+              Expect.equal (infoAt "rcount").Label "Count" "build stores count into Model.Count: the field wins over count"
+
+          testCase "a backing field's @ is dropped"
+          <| fun () -> Expect.equal (infoAt "sbox").Label "SB" "member val SB stores into SB@"
+
+          testCase "a local the compiler made names no node"
+          <| fun () ->
+              let label = (infoAt "rmatched").Label
+              Expect.isFalse (label = "matchValue" || label = "patternInput") $"match createSignal 0 with: {label}"
+              let created = Fixture.line file "rmatched"
+              Expect.equal label $"signal at line {created}" "no module value, field or source let names it"
+
+          testCase "a mutable local names its node"
+          <| fun () -> Expect.equal (infoAt "rmutable").Label "current" "let mutable current = createSignal 0"
+
+          testCase "a write after a let is in the function that holds it"
+          <| fun () ->
+              // FCS gives a let the range of its binding, not of the body after it.
+              Expect.equal (writeAt "pairWrite").In (Some "pairs") "a.Item.Value <- 5 follows let a and let b in pairs"
+
+          testCase "a constructor's definition is named after its type"
+          <| fun () ->
+              let names =
+                  Fixture.fragments ()
+                  |> List.collect (fun f -> f.Defines)
+                  |> List.filter (fun d -> Path.GetFileName d.Site.File = file)
+                  |> List.map (fun d -> d.Name)
+
+              Expect.contains names "Counter" "type private Counter() has a constructor"
+
+          testCase "a class's auto-property is a field"
+          <| fun () ->
+              match graph.Force().Fields |> List.filter (fun i -> onLine "sbox" i.Decl) with
+              | [ sb ] ->
+                  Expect.equal (sb.Holder, sb.Field) ("Records.SharedBox", "SB@") "the backing field, as Store names it"
+                  Expect.equal sb.Nodes [ nodeAt "sbox" ] "member val SB = createSignal 0 stores into SB@"
+              | found -> failtestf "expected one FieldInfo declared on @sbox, found %A" found
+
+          testCase "a same-file augmentation declares no field again"
+          <| fun () ->
+              let shared = graph.Force().Fields |> List.filter (fun i -> i.Holder = "Records.SharedBox")
+              Expect.equal [ for i in shared -> i.Field ] [ "SB@" ] "one FieldInfo for SB, with type SharedBox with member _.Tag below"
+
+          testCase "a field that holds only holders has no FieldInfo"
+          <| fun () ->
+              let boxed = graph.Force().Fields |> List.filter (fun i -> i.Holder = "Records.Boxed")
+              Expect.isEmpty boxed "Boxed.Inner holds model, a Model, and no node"
+
+          testCase "an anonymous record declares no field"
+          <| fun () ->
+              let anon = graph.Force().Fields |> List.filter (fun i -> i.Holder.StartsWith "{|")
+              Expect.isEmpty anon "anon's Flag has a field set, but no type declares it" ]

@@ -13,6 +13,7 @@
     <Compile Include="ViewTests.fs" />
     <Compile Include="CeTests.fs" />
     <Compile Include="QueryTests.fs" />
+    <Compile Include="HintTests.fs" />
     <Compile Include="HazardTests.fs" />
     <Compile Include="SoundnessTests.fs" />
     <Compile Include="MemoTableTests.fs" />

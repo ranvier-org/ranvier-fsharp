@@ -11,11 +11,11 @@ type Props = { Start: Signal<int> }
 type Item = { Name: string }
 
 type State =
-    { Count: Signal<int>
+    { Count: Signal<int> // @fCount
       Label: Signal<string>
       Shown: Signal<bool>
-      Hidden: Signal<bool>
-      Spare: Signal<int>
+      Hidden: Signal<bool> // @fHidden
+      Spare: Signal<int> // @fSpare
       Hooked: Signal<int>
       Styled: Signal<bool>
       Items: Signal<Item[]>
@@ -45,7 +45,7 @@ let private hookedWrite (s: State) = s.Hooked.Value <- 1 // @vhookedWrite
 let private helper (f: State -> bool) = button.disabled f
 
 let private row: Component<unit -> Item> =
-    Component.template (fun _ cur -> cur) (span () { fun (cur: unit -> Item) -> (cur ()).Name })
+    Component.template (fun _ cur -> cur) (span () { fun (cur: unit -> Item) -> (cur ()).Name }) // @rowBind
 
 let private bar: TemplateView<State> =
     div () {

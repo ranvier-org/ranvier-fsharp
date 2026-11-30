@@ -156,6 +156,10 @@ type private Project(fragments: Fragment list, friends: bool) =
     let exposed = HashSet<SymbolKey>()
     /// The fixpoint has settled once: a function value with no values then has none from any call the graph sees.
     let mutable settled = false
+    /// The (holder type, field) of each field read the FieldRead rule found unseen, in the latest Step and every
+    /// resolution after it. A read may look unseen before its holder's values arrive, so each Step starts it afresh:
+    /// the fixpoint's last Step changed nothing, so it read the final state.
+    let unseenReads = HashSet<string * string>()
 
     do
         let bind (k: SymbolKey) (r: NodeRef) =
@@ -209,6 +213,9 @@ type private Project(fragments: Fragment list, friends: bool) =
         match fieldsOf.TryGetValue t with
         | true, fs -> List.ofSeq fs
         | _ -> []
+
+    /// A read of field f of holder type t was unseen by the FieldRead rule, in the fixpoint's last Step or after it.
+    member _.ReadUnseen(t: string, f: string) : bool = unseenReads.Contains((t, f))
 
     /// A key code outside the graph may read: a public value, or what a public function returns (after the friends
     /// rule).
@@ -291,7 +298,11 @@ type private Project(fragments: Fragment list, friends: bool) =
                         || not (holder.Holders.Contains t)
                         || (settable && escapedTypes.Contains t)
 
-                    if unseen then { set with Unknown = true } else set
+                    if unseen then
+                        unseenReads.Add((t, f)) |> ignore
+                        { set with Unknown = true }
+                    else
+                        set
                 else
                     set
 
@@ -360,6 +371,7 @@ type private Project(fragments: Fragment list, friends: bool) =
     /// One pass over the events with the current state. True when any context, parameter, run or escaped type grew.
     member p.Step() : bool =
         let mutable changed = false
+        unseenReads.Clear()
 
         let addParameter (key: SymbolKey * int) (v: Values) =
             let before = p.Parameter key
@@ -509,7 +521,9 @@ let private framesOf (e: Event) =
     | Exposes _
     | Extends _
     | Table _
-    | Posted _ -> []
+    | Posted _
+    | Named _
+    | FieldDecl _ -> []
 
 /// Whether code in these frames may run more than once: in a loop, a lambda, a handler or a tracked body (which re-runs),
 /// or in a function whose body runs more than once. Such a function is opened (public, reached through dispatch, or
@@ -630,6 +644,8 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
     // Sites with a create that is not one of module initialisation's, on every run of it
     let createdLater = HashSet<Site>()
     let names = Dictionary<Site, string>()
+    // The first local let each node is bound to (Event.Named), for its Label.
+    let localNames = Dictionary<Site, string>()
     let escapes = HashSet<Site>()
     let unknownReaders = HashSet<Site>()
     let readsUnknown = HashSet<Site>()
@@ -670,6 +686,29 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
         | _ -> readers[c] <- certainty
 
     let isPublic (k: SymbolKey) = p.IsOpen k
+
+    // Each file's definitions, for the one a write sits in (ruling 1).
+    let definedIn =
+        fragments
+        |> List.collect (fun f -> f.Defines)
+        |> List.groupBy (fun d -> d.Span.File)
+        |> dict
+
+    let holds (span: Site) (at: Site) =
+        (span.Line, span.Column) <= (at.Line, at.Column)
+        && (at.EndLine, at.EndColumn) <= (span.EndLine, span.EndColumn)
+
+    // The innermost definition whose body holds the site: of those that hold it, the last to start, then the first to
+    // end. None for a name the compiler could not give, so a hint never reads " (:40)".
+    let definitionHolding (at: Site) : string option =
+        match definedIn.TryGetValue at.File with
+        | true, ds ->
+            ds
+            |> List.filter (fun d -> holds d.Span at)
+            |> List.sortBy (fun d -> -d.Span.Line, -d.Span.Column, d.Span.EndLine, d.Span.EndColumn)
+            |> List.tryHead
+            |> Option.bind (fun d -> if d.Name = "" then None else Some d.Name)
+        | _ -> None
 
     let writes = Dictionary<Site, WriteInfo>()
     let order = ResizeArray<Site>()
@@ -798,7 +837,8 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
                     match writer, readSoFar.TryGetValue frames with
                     | Some c, (true, pairs) -> [ for c', n in pairs do if c' = c then yield n ] |> List.sort
                     | _ -> []
-                  Posted = posted.Contains at }
+                  Posted = posted.Contains at
+                  In = definitionHolding at }
 
             match writes.TryGetValue at with
             | true, known ->
@@ -832,6 +872,7 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
             | _ ->
                 writes[at] <- info
                 order.Add at
+        | Named(n, name) when not (localNames.ContainsKey n) -> localNames[n] <- name
         | _ -> ()
 
     // Every node in a field set of an escaped type may be read or written by code the graph cannot see.
@@ -839,33 +880,85 @@ let buildWith (internalsVisible: bool) (fragments: Fragment list) : ReactiveGrap
         for f in p.FieldsOf t do
             escapes.UnionWith (p.Resolve(Bound(Field(t, f)))).Nodes
 
+    // The field each node is first stored into, in source order, for its Label. A backing field X@ is the property X.
+    let fieldNames = Dictionary<Site, string>()
+
+    let stores =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | Store(_, _, f, value, at) -> Some(at, f, value)
+            | _ -> None)
+        |> List.sortBy (fun (at, _, _) -> at.File, at.Line, at.Column)
+
+    for _, f, value in stores do
+        let f = if f.EndsWith '@' then f.Substring(0, f.Length - 1) else f
+
+        for n in (p.Resolve value).Nodes do
+            if not (fieldNames.ContainsKey n) then
+                fieldNames[n] <- f
+
     let nodes = Dictionary<Site, NodeInfo>()
     let readers = Dictionary<Site, (Site * Certainty) list>()
 
     for KeyValue(site, (kind, custom, many', count)) in creates do
+        let name =
+            match names.TryGetValue site with
+            | true, n -> n
+            | _ -> $"{kindName kind} at line {site.Line}"
+
+        let label =
+            if names.ContainsKey site then
+                name
+            else
+                match fieldNames.TryGetValue site with
+                | true, f -> f
+                | _ ->
+                    match localNames.TryGetValue site with
+                    | true, l -> l
+                    | _ -> name
+
         nodes[site] <-
             { Kind = kind
-              Name =
-                match names.TryGetValue site with
-                | true, n -> n
-                | _ -> $"{kindName kind} at line {site.Line}"
+              Name = name
               // A site walked more than once runs more than once.
               Many = many' || count > 1
               Escapes = escapes.Contains site
               UnknownReaders = unknownReaders.Contains site
               ReadsUnknown = readsUnknown.Contains site
               CustomComparer = custom
-              CreatedAtInit = not (createdLater.Contains site) }
+              CreatedAtInit = not (createdLater.Contains site)
+              Label = label }
 
         readers[site] <-
             match edges.TryGetValue site with
             | true, rs -> [ for KeyValue(c, certainty) in rs -> c, certainty ] |> List.sort
             | _ -> []
 
+    // Each declared field's set, every one resolved before any unseen read is looked up: resolving one may meet a read
+    // of another.
+    let declared =
+        p.Events
+        |> List.choose (fun e ->
+            match e with
+            | FieldDecl(t, f, at) -> Some(t, f, at, p.Resolve(Bound(Field(t, f))))
+            | _ -> None)
+
+    let fields =
+        [ for t, f, at, set in declared do
+              if not set.Nodes.IsEmpty then
+                  { Holder = t
+                    Field = f
+                    Decl = at
+                    Nodes = Set.toList set.Nodes
+                    Unknown = set.Unknown || p.ReadUnseen(t, f) } ]
+        |> List.sortBy (fun i -> i.Decl)
+
     { Nodes = nodes :> IReadOnlyDictionary<_, _>
       Readers = readers :> IReadOnlyDictionary<_, _>
       Writes = [ for at in order -> writes[at] ]
-      Complete = fragments |> List.forall (fun f -> not f.Opaque) }
+      Complete = fragments |> List.forall (fun f -> not f.Opaque)
+      Fields = fields }
 
 /// The project graph of the fragments of one project whose assembly gives no friend assembly its internals.
 let build (fragments: Fragment list) : ReactiveGraph = buildWith false fragments

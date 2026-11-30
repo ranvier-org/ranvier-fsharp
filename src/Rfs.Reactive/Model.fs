@@ -130,9 +130,14 @@ type Event =
     /// The write at that site goes through its target's port: Post, or a bridge. On the target graph's thread it runs
     /// inline, as a write of Value does; off it, it is queued and coalesces with later posts into one drain.
     | Posted of write: Site
+    /// A local let binds the create at node: its name, for NodeInfo.Label.
+    | Named of node: Site * name: string
+    /// A field of a holder entity the file declares, whose type can be a node or a holder.
+    | FieldDecl of holder: string * field: string * at: Site
 
 type Definition =
     { Key: SymbolKey
+      /// Its display name; a constructor's is its type's.
       Name: string
       Params: int
       /// Callable from code outside the project graph: accessible outside the assembly, or a member reached through
@@ -141,7 +146,9 @@ type Definition =
       /// Not Public, but accessible to the whole assembly (internal, inside entities that are public or internal): a
       /// friend assembly (InternalsVisibleTo) can call it.
       Internal: bool
-      Site: Site }
+      Site: Site
+      /// The declaration's body: a write inside it sits in this definition.
+      Span: Site }
 
 type Fragment =
     { File: string
@@ -225,11 +232,14 @@ module Fragment =
                 | Extends _ -> e
                 | Table n -> Table(site n)
                 | Posted w -> Posted(site w)
+                | Named(n, name) -> Named(site n, name)
+                | FieldDecl(t, f, at) -> FieldDecl(t, f, site at)
 
             let definition (d: Definition) =
                 { d with
                     Key = key d.Key
-                    Site = site d.Site }
+                    Site = site d.Site
+                    Span = site d.Span }
 
             { fragment with
                 StartLine = newStartLine
@@ -253,8 +263,8 @@ type Context =
 /// One abstract node: a create call site.
 type NodeInfo =
     { Kind: NodeKind
-      /// The module value it is created into, else its kind and line ("signal at line 6"): fragments carry no local
-      /// names.
+      /// The module value it is created into, else its kind and line ("signal at line 6"). Diagnostics name the node
+      /// by it.
       Name: string
       /// The call site may run more than once, so the node stands for many instances.
       Many: bool
@@ -271,7 +281,10 @@ type NodeInfo =
       /// Every create of it runs at module initialisation, on every run of it, outside any function, lambda or loop.
       /// In an exe every file's initialisation runs before the entry point, so the node exists before any write that
       /// runs at top level.
-      CreatedAtInit: bool }
+      CreatedAtInit: bool
+      /// The name hints show (design §5.3 Names): the module value, else the field it is first stored into (source
+      /// order, without a backing field's @), else the local let, else Name. Name itself is unchanged.
+      Label: string }
 
 type WriteInfo =
     { At: Site
@@ -302,7 +315,21 @@ type WriteInfo =
       ReadBefore: Site list
       /// The write goes through its target's port (Event.Posted). The graph cannot see which thread it runs on, so it
       /// cannot pin when the write flushes, nor whether a later post coalesces with it.
-      Posted: bool }
+      Posted: bool
+      /// The innermost definition whose Span holds At (ruling 1).
+      In: string option }
+
+/// A field a project holder entity declares (Event.FieldDecl), with the nodes its field set holds.
+type FieldInfo =
+    { Holder: string
+      /// The field set's key, as Store names it (a backing field keeps its @).
+      Field: string
+      Decl: Site
+      /// The nodes in the field set (Bound(Field(Holder, Field))), sorted.
+      Nodes: Site list
+      /// The field set resolves unknown, or a read of (Holder, Field) somewhere in the project was unseen by the
+      /// FieldRead rule (Join.fs ResolveIn: unknown holder, holder not a project-built Holder, settable and escaped).
+      Unknown: bool }
 
 type ReactiveGraph =
     { Nodes: IReadOnlyDictionary<Site, NodeInfo>
@@ -310,4 +337,6 @@ type ReactiveGraph =
       Readers: IReadOnlyDictionary<Site, (Site * Certainty) list>
       Writes: WriteInfo list
       /// False when any fragment is Opaque.
-      Complete: bool }
+      Complete: bool
+      /// Every FieldDecl with at least one node, sorted by Decl.
+      Fields: FieldInfo list }
