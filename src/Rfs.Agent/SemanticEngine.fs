@@ -1052,7 +1052,57 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                             let modeNorm = mode.Trim().ToLowerInvariant()
                             let cap = if maxResults <= 0 then 100 else min maxResults 500
 
-                            if modeNorm = "incoming" || modeNorm = "outgoing" then
+                            if modeNorm = "supertypes" || modeNorm = "subtypes" then
+                                let! preparedOpt = TypeHierarchy.prepare scope graph fullPath resolved.Line0 resolved.Char0 ct
+
+                                match preparedOpt with
+                                | None
+                                | Some [||] ->
+                                    let symName = String.Join(".", resolved.Names)
+                                    return Error $"Symbol '%s{symName}' is not a type, so it has no type hierarchy."
+                                | Some items ->
+                                    let maxDepth = 5
+                                    let seen = HashSet<string>()
+                                    let shown = ref 0
+                                    let omitted = ref 0
+
+                                    let describe (it: TypeHierarchyItem) =
+                                        let p = Paths.ofUri it.Uri
+                                        $"%A{it.Kind} %s{it.Name} (%s{relPath p}:%d{int it.SelectionRange.Start.Line + 1}:%d{int it.SelectionRange.Start.Character + 1})"
+
+                                    let keyOf (it: TypeHierarchyItem) =
+                                        $"%s{it.Uri}|%d{it.SelectionRange.Start.Line}|%d{it.SelectionRange.Start.Character}"
+
+                                    let rec walk (it: TypeHierarchyItem) (depth: int) : Task<unit> =
+                                        task {
+                                            if seen.Add(keyOf it) then
+                                                if shown.Value < cap then
+                                                    sb.AppendLine(String(' ', depth * 2) + describe it) |> ignore
+                                                    shown.Value <- shown.Value + 1
+                                                else
+                                                    omitted.Value <- omitted.Value + 1
+
+                                                if depth < maxDepth then
+                                                    let! next =
+                                                        if modeNorm = "supertypes" then
+                                                            TypeHierarchy.supertypes scope graph it ct
+                                                        else
+                                                            TypeHierarchy.subtypes scope graph it ct
+
+                                                    for child in defaultArg next [||] do
+                                                        do! walk child (depth + 1)
+                                        }
+
+                                    do! walk items[0] 0
+                                    sw.Stop()
+
+                                    if omitted.Value > 0 then
+                                        sb.AppendLine($"... (+%d{omitted.Value} more)") |> ignore
+
+                                    let found = shown.Value + omitted.Value - 1
+                                    sb.Append($"%d{found} %s{modeNorm} of %s{items[0].Name}, up to %d{maxDepth} level(s) (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+                                    return Ok(sb.ToString())
+                            elif modeNorm = "incoming" || modeNorm = "outgoing" then
                                 let! preparedOpt = CallHierarchy.prepare scope graph fullPath resolved.Line0 resolved.Char0 ct
 
                                 match preparedOpt with

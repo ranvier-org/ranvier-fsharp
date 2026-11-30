@@ -349,5 +349,44 @@ let tests =
                 finally
                     deleteTemp root
             }
+
+            testTask "refs walks the type hierarchy down to subtypes and up to supertypes" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    Fixtures.build appProj
+
+                    File.AppendAllText(
+                        libFs,
+                        "\ntype IShape =\n    abstract Area: float\n\ntype Square(side: float) =\n    interface IShape with\n        member _.Area = side * side\n"
+                    )
+
+                    let lineOf (prefix: string) = (File.ReadAllLines libFs |> Array.findIndex (fun l -> l.StartsWith prefix)) + 1
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+
+                        let run (line: int) (symbol: string) (mode: string) =
+                            task {
+                                match! engine.ReferencesAsync(libFs, line, None, Some symbol, mode, 100, CancellationToken.None) with
+                                | Ok txt -> return txt
+                                | Error e -> return failtest $"{mode} failed: {e}"
+                            }
+
+                        let! subs = run (lineOf "type IShape") "IShape" "subtypes"
+                        printfn "rfs refs --subtypes:\n%s" subs
+                        Expect.stringContains subs "Square" "the subtypes of IShape list Square"
+
+                        let! supers = run (lineOf "type Square") "Square" "supertypes"
+                        printfn "rfs refs --supertypes:\n%s" supers
+                        Expect.stringContains supers "IShape" "the supertypes of Square list IShape"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
         ]
     )

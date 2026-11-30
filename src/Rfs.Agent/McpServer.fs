@@ -83,8 +83,8 @@ module internal McpServerHost =
                 "symbol"
               makeTool
                 "rfs_references"
-                "Semantic workspace-wide references or call hierarchy (uses/incoming/outgoing) for an F# symbol at 1-based line."
-                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"mode":{"type":"string","enum":["all","uses","incoming","outgoing"]},"maxResults":{"type":"integer","minimum":1,"maximum":500}},"required":["file","line"]}"""
+                "Semantic workspace-wide references, call hierarchy (incoming/outgoing) or type hierarchy (supertypes/subtypes, five levels) for an F# symbol at 1-based line."
+                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"mode":{"type":"string","enum":["all","uses","incoming","outgoing","supertypes","subtypes"]},"maxResults":{"type":"integer","minimum":1,"maximum":500}},"required":["file","line"]}"""
                 "references"
               makeTool
                 "rfs_search"

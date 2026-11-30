@@ -67,7 +67,7 @@ module internal Cli =
               "Semantic commands (daemon-backed, auto-reaps stale processes):"
               "  check [<file-or-project>] [--errors-only] [--all] [--no-downstream] [--no-ranvier] [--project <name>] [--fail-on-error]"
               "  symbol <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>]"
-              "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing] [--max <n>]"
+              "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing|--supertypes|--subtypes] [--max <n>]"
               "  search [<query>] [--file <file>] [--max <n>]"
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
               "  fix <file>:<line>[:<col>] [--symbol <name>] [--apply <n|title>]   list the code actions offered there; --apply applies one"
@@ -517,6 +517,12 @@ module internal Cli =
                             cur <- rest
                         | "--outgoing" :: rest ->
                             mode <- "outgoing"
+                            cur <- rest
+                        | "--supertypes" :: rest ->
+                            mode <- "supertypes"
+                            cur <- rest
+                        | "--subtypes" :: rest ->
+                            mode <- "subtypes"
                             cur <- rest
                         | "--max" :: v :: rest ->
                             match Int32.TryParse v with
