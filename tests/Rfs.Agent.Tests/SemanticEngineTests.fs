@@ -4,6 +4,7 @@ open System
 open System.IO
 open System.Text.Json.Nodes
 open System.Threading
+open System.Threading.Tasks
 open Expecto
 open Rfs.Agent
 open Rfs.Harness
@@ -76,6 +77,17 @@ let private deleteTemp (dir: string) =
             Directory.Delete(dir, true)
     with _ ->
         ()
+
+let private defaultOptions: Ionide.LanguageServerProtocol.Types.FormattingOptions =
+    { TabSize = 4u
+      InsertSpaces = true
+      TrimTrailingWhitespace = None
+      InsertFinalNewline = None
+      TrimFinalNewlines = None }
+
+/// A stand-in for Fantomas that formats the one thing the tests append
+let private fakeFormatter: Rfs.Server.Formatting.FormattingRunner =
+    fun _ text _ _ _ -> Task.FromResult(Some(text.Replace("let  y=1", "let y = 1")))
 
 [<Tests>]
 let tests =
@@ -294,7 +306,7 @@ let tests =
                     let useFs = Path.Combine(root, "App", "Use.fs")
                     Fixtures.build appProj
                     let orig = File.ReadAllText useFs
-                    File.WriteAllText(useFs, orig.Replace("open Lib.Api", "open Lib.Api\nopen System.Text"))
+                    File.WriteAllText(useFs, orig.Replace("open Lib.Api", "open Lib.Api\nopen System.Text"), System.Text.UTF8Encoding(true))
                     let line = (File.ReadAllLines useFs |> Array.findIndex (fun l -> l = "open System.Text")) + 1
                     let engine = new SemanticEngine(root)
 
@@ -319,6 +331,7 @@ let tests =
                         | Ok txt -> Expect.stringContains txt "0 compiler error(s)" "the re-check has 0 errors"
 
                         Expect.isFalse ((File.ReadAllText useFs).Contains "open System.Text") "the unused open is removed"
+                        Expect.equal (File.ReadAllBytes useFs |> Array.take 3) [| 0xEFuy; 0xBBuy; 0xBFuy |] "the BOM survives the fix"
                     finally
                         (engine :> IDisposable).Dispose()
                 finally
@@ -343,7 +356,7 @@ let tests =
                         | Ok txt ->
                             printfn "rfs types:\n%s" txt
                             let rows = txt.Replace("\r\n", "\n").Split('\n')
-                            Expect.isTrue (rows |> Array.exists (fun r -> System.Text.RegularExpressions.Regex.IsMatch(r, @"^\d+:\d+ total: int$"))) "a row for total: int"
+                            Expect.isTrue (rows |> Array.exists (fun r -> System.Text.RegularExpressions.Regex.IsMatch(r, @"^\d+:5 total: int$"))) "a row for total: int at the start of the name"
                     finally
                         (engine :> IDisposable).Dispose()
                 finally
@@ -379,6 +392,7 @@ let tests =
                         let! subs = run (lineOf "type IShape") "IShape" "subtypes"
                         printfn "rfs refs --subtypes:\n%s" subs
                         Expect.stringContains subs "Square" "the subtypes of IShape list Square"
+                        Expect.stringContains subs "1 subtype of IShape" "one subtype is singular"
 
                         let! supers = run (lineOf "type Square") "Square" "supertypes"
                         printfn "rfs refs --supertypes:\n%s" supers
@@ -443,6 +457,159 @@ let tests =
                             (engine :> IDisposable).Dispose()
                     finally
                         deleteTemp root
+            }
+
+            testTask "format and fix write nothing when the file changed on disk while rfs worked" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    let useFs = Path.Combine(root, "App", "Use.fs")
+                    Fixtures.build appProj
+                    File.AppendAllText(libFs, "\nlet  y=1\n")
+                    File.WriteAllText(useFs, (File.ReadAllText useFs).Replace("open Lib.Api", "open Lib.Api\nopen System.Text"))
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+                        engine.UseFormatRunner(Some fakeFormatter)
+
+                        let touch (path: string) () = File.AppendAllText(path, "\n// typed by someone else\n")
+
+                        let libEdited = File.ReadAllText libFs + "\n// typed by someone else\n"
+                        engine.SetBeforeWrite(touch libFs)
+
+                        match! engine.FormatAsync(libFs, None, false, CancellationToken.None) with
+                        | Ok txt -> failtest $"format wrote over a changed file: {txt}"
+                        | Error e ->
+                            printfn "rfs format: %s" e
+                            Expect.stringContains e "changed on disk while rfs was working; run the command again" "the error says why"
+                            Expect.stringContains e "Lib.fs" "the error names the file"
+
+                        Expect.equal (File.ReadAllText libFs) libEdited "format left the other writer's text alone"
+
+                        let line = (File.ReadAllLines useFs |> Array.findIndex (fun l -> l = "open System.Text")) + 1
+                        engine.SetBeforeWrite(touch useFs)
+
+                        match! engine.FixAsync(useFs, line, None, None, Some "1", CancellationToken.None) with
+                        | Ok txt -> failtest $"fix wrote over a changed file: {txt}"
+                        | Error e ->
+                            printfn "rfs fix: %s" e
+                            Expect.stringContains e "changed on disk while rfs was working; run the command again" "the error says why"
+                            Expect.stringContains e "Use.fs" "the error names the file"
+
+                        Expect.isTrue ((File.ReadAllText useFs).Contains "open System.Text") "fix left the file alone"
+                        Expect.isTrue ((File.ReadAllText useFs).Contains "typed by someone else") "and kept the other writer's text"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
+
+            testTask "format --lines past the end of the file is an error naming the line count" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    Fixtures.build appProj
+                    let lineCount = (File.ReadAllLines libFs).Length
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+                        engine.UseFormatRunner(Some fakeFormatter)
+
+                        match! engine.FormatAsync(libFs, Some(lineCount + 5, lineCount + 9), true, CancellationToken.None) with
+                        | Ok txt -> failtest $"a range past the end was accepted: {txt}"
+                        | Error e ->
+                            printfn "rfs format --lines: %s" e
+                            Expect.stringContains e "Lib.fs" "names the file"
+                            Expect.stringContains e $"has {lineCount} line(s)" "names the line count"
+
+                        File.WriteAllText(libFs, "")
+
+                        match! engine.FormatAsync(libFs, Some(1, 1), true, CancellationToken.None) with
+                        | Ok txt -> failtest $"a range in an empty file was accepted: {txt}"
+                        | Error e -> Expect.stringContains e "has 0 line(s)" "an empty file has no lines to format"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
+
+            testTask "a format that outlives its timeout ends with an error and frees the engine" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    Fixtures.build appProj
+                    let engine = new SemanticEngine(root)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+
+                        let hang: Rfs.Server.Formatting.FormattingRunner =
+                            fun _ _ _ _ ct ->
+                                task {
+                                    do! Task.Delay(Timeout.Infinite, ct)
+                                    return None
+                                }
+
+                        engine.UseFormatRunner(Some hang)
+                        engine.SetFormatTimeout(TimeSpan.FromMilliseconds 300.)
+
+                        match! engine.FormatAsync(libFs, None, true, CancellationToken.None) with
+                        | Ok txt -> failtest $"a hung formatter reported: {txt}"
+                        | Error e ->
+                            printfn "rfs format: %s" e
+                            Expect.stringContains e "Fantomas did not finish in" "says the formatter timed out"
+
+                        // The gate is free: another command runs at once
+                        engine.UseFormatRunner(Some fakeFormatter)
+                        engine.SetFormatTimeout(TimeSpan.FromSeconds 60.)
+
+                        match! engine.FormatAsync(libFs, None, true, CancellationToken.None) with
+                        | Ok _ -> ()
+                        | Error e -> failtest $"the engine stayed locked or broken: {e}"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
+
+            testTask "a format that finds no Fantomas forgets the miss, so installing Fantomas and retrying works" {
+                let root = copyMultiTemp ()
+
+                try
+                    let appProj = Path.Combine(root, "App", "App.fsproj")
+                    let libFs = Path.Combine(root, "Lib", "Lib.fs")
+                    Fixtures.build appProj
+                    let engine = new SemanticEngine(root)
+                    let emptyDir = Path.Combine(root, "no-tools")
+                    Directory.CreateDirectory emptyDir |> ignore
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+
+                        // A miss is remembered per directory; that is what the engine has to undo
+                        let! missed = Rfs.Server.Formatting.runWithSearchPath (Some emptyDir) libFs "module P\n" false defaultOptions CancellationToken.None
+                        Expect.isNone missed "nothing resolves in an empty search path"
+                        Expect.isGreaterThan (Rfs.Server.Formatting.toolCacheCount ()) 0 "the miss is cached"
+
+                        engine.UseFormatRunner(Some(fun _ _ _ _ _ -> Task.FromResult None))
+
+                        match! engine.FormatAsync(libFs, None, true, CancellationToken.None) with
+                        | Ok txt -> failtest $"a missing Fantomas reported: {txt}"
+                        | Error e -> Expect.stringContains e "no Fantomas found" "the error says so"
+
+                        Expect.equal (Rfs.Server.Formatting.toolCacheCount ()) 0 "the cached miss is gone, so the next call looks again"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
             }
         ]
     )
