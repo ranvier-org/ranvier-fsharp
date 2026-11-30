@@ -66,6 +66,52 @@ module internal DaemonDispatch =
 
                     return resp
 
+                | "ranvier" ->
+                    let action = JsonUtil.str req "action"
+                    let fileOpt = JsonUtil.str req "file"
+                    let projOpt = JsonUtil.str req "project"
+                    let nameOpt = JsonUtil.str req "name"
+                    let maxN = JsonUtil.intOpt req "max" |> Option.defaultValue 200
+
+                    let scope =
+                        match fileOpt, projOpt with
+                        | Some f, _ -> RanvierScope.File f
+                        | None, Some p -> RanvierScope.Project p
+                        | None, None -> RanvierScope.Workspace
+
+                    let query: Result<RanvierQuery, string> =
+                        match action with
+                        | None -> Error "ranvier requires 'action': status, graph, at, find or hazards."
+                        | Some "status" -> Ok RanvierQuery.Status
+                        | Some "graph" -> Ok(RanvierQuery.Graph(scope, maxN))
+                        | Some "at" ->
+                            match fileOpt, JsonUtil.intOpt req "line" with
+                            | Some f, Some line -> Ok(RanvierQuery.At(f, line, JsonUtil.intOpt req "column"))
+                            | _ -> Error "ranvier at requires 'file' (string) and 'line' (1-based integer)."
+                        | Some "find" ->
+                            match nameOpt with
+                            | Some n -> Ok(RanvierQuery.Find(n, scope))
+                            | None -> Error "ranvier find requires 'name' (string)."
+                        | Some "hazards" ->
+                            let all = JsonUtil.boolOpt req "all" |> Option.defaultValue false
+                            Ok(RanvierQuery.Hazards(scope, JsonUtil.str req "code", all))
+                        | Some other -> Error $"Unknown ranvier action '%s{other}': use status, graph, at, find or hazards."
+
+                    let! res =
+                        match query with
+                        | Ok q -> engine.RanvierAsync(q, ct)
+                        | Error e -> Task.FromResult(Error e)
+
+                    match res with
+                    | Ok txt ->
+                        resp["ok"] <- JsonValue.Create true
+                        resp["text"] <- JsonValue.Create txt
+                    | Error msg ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create msg
+
+                    return resp
+
                 | "symbol" ->
                     match JsonUtil.str req "file", JsonUtil.intOpt req "line" with
                     | Some file, Some line ->

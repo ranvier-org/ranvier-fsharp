@@ -676,6 +676,22 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                 o["adoptedChecks"] <- JsonValue.Create adopted
                 o["fileLevelChecks"] <- JsonValue.Create fileChecked
                 o["shiftedRows"] <- JsonValue.Create shifted
+
+                let ranvierObj = JsonObject()
+                ranvierObj["mode"] <- JsonValue.Create(RanvierMode.name mode)
+
+                match Volatile.Read &service with
+                | Some s ->
+                    let struct (_, _, cacheHits, files) = RanvierCommands.counts s workspace
+                    let status = RanvierCommands.statusJson s workspace (Volatile.Read &graphStamp)
+                    ranvierObj["analysed"] <- JsonValue.Create true
+                    ranvierObj["stamp"] <- JsonValue.Create(Volatile.Read &graphStamp)
+                    ranvierObj["projects"] <- status["projects"].DeepClone()
+                    ranvierObj["cacheHits"] <- JsonValue.Create cacheHits
+                    ranvierObj["files"] <- JsonValue.Create files
+                | None -> ranvierObj["analysed"] <- JsonValue.Create false
+
+                o["ranvier"] <- ranvierObj
                 return o
             })
 
@@ -696,6 +712,28 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
             sb.AppendLine($"workspace: %s{workspaceRoot} (id=%s{wsId})") |> ignore
             sb.AppendLine($"daemon: pid=%d{daemonPid}, uptime=%.1f{uptime}s, rss=%.1f{rss}MB, coldLoadMs=%d{coldLoadMs}") |> ignore
             sb.AppendLine($"projects: %d{loadedProjs} loaded, %d{failedProjects.Length} failed, %d{srcFiles} files (%d{promoted} promoted)") |> ignore
+            let ranvierLine =
+                let r = o["ranvier"].AsObject()
+                let modeName = r["mode"].GetValue<string>()
+
+                if modeName = "off" then
+                    "ranvier: off (RFS_RANVIER=off)"
+                elif not (r["analysed"].GetValue<bool>()) then
+                    $"ranvier: %s{modeName}; no loaded project references Ranvier"
+                else
+                    let analysed = r["projects"].AsArray().Count
+                    let built = r["projects"].AsArray() |> Seq.filter (fun p -> p["built"].GetValue<bool>()) |> Seq.length
+                    let head = $"ranvier: %s{modeName}; %d{analysed} projects analysed (%d{built} built)"
+
+                    let hits = r["cacheHits"].GetValue<int>()
+                    let files = r["files"].GetValue<int>()
+
+                    if modeName = "nocache" then
+                        head
+                    else
+                        $"%s{head}; %d{hits} of %d{files} files from the cache"
+
+            sb.AppendLine ranvierLine |> ignore
             sb.Append($"incremental: declChecks=%d{declCnt}, adopted=%d{adoptedCnt}, fileChecks=%d{fileCnt}, shifted=%d{shiftedCnt}") |> ignore
 
             if not failedProjects.IsEmpty then
@@ -810,6 +848,49 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                     else
                         let! reports = diagnosticsOf graphs
                         return! finish reports None graphs.Length (filesIn graphs)
+            })
+
+    /// The answer to a Ranvier query. Syncs first, with the file of the query as the focus, then waits as `check` does
+    /// for the analysis; an answer made while it is behind starts with a note saying so.
+    member this.RanvierAsync(query: RanvierQuery, ct: CancellationToken) : Task<Result<string, string>> =
+        let focusOf (scope: RanvierScope) =
+            match scope with
+            | RanvierScope.File f -> [ resolveInputPath f ]
+            | _ -> []
+
+        let focus =
+            match query with
+            | RanvierQuery.At(f, _, _) -> [ resolveInputPath f ]
+            | RanvierQuery.Graph(scope, _)
+            | RanvierQuery.Find(_, scope)
+            | RanvierQuery.Hazards(scope, _, _) -> focusOf scope
+            | RanvierQuery.Status -> []
+
+        withLock (fun () ->
+            task {
+                do! syncDiskCoreAsync focus
+
+                match Volatile.Read &service with
+                | _ when mode = RanvierMode.Off -> return Ok "ranvier: off (RFS_RANVIER=off); nothing to show"
+                | None -> return Ok "ranvier: no loaded project references Ranvier; nothing to show"
+                | Some s ->
+                    let! state = awaitAnalysis s ct
+
+                    let behind =
+                        match state with
+                        | AnalysisState.Ready -> None
+                        | AnalysisState.FirstWalk(built, total) ->
+                            Some $"ranvier: the graph may be behind (the first analysis is under way (%d{built} of %d{total} projects built))
+"
+                        | AnalysisState.StillRunning -> Some "ranvier: the graph may be behind (the analysis is still running after 30 s)
+"
+
+                    let root = workspaceRoot
+                    let stamp = Volatile.Read &graphStamp
+
+                    return
+                        RanvierCommands.answer s workspace root stamp query
+                        |> Result.map (fun text -> (defaultArg behind "") + text)
             })
 
     member _.SymbolAsync(rawFile: string, line1Based: int, col1BasedOpt: int option, symbolOpt: string option, ct: CancellationToken) : Task<Result<string, string>> =
