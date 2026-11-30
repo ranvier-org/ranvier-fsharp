@@ -166,218 +166,234 @@ module internal DaemonServer =
 
     let private acquireStartupMutex (workspaceId: string) : Mutex option =
         let name = $"Local\\rfs-daemon-start-%s{WorkspaceRoot.shortHash (ProcessRegistry.stateDir () + workspaceId) 16}"
-        let m = new Mutex(false, name)
 
-        let acquired =
-            try
-                m.WaitOne(TimeSpan.FromSeconds 15.)
-            with :? AbandonedMutexException ->
-                true
+        try
+            let m = new Mutex(false, name)
 
-        if acquired then
-            Some m
-        else
-            m.Dispose()
+            let acquired =
+                try
+                    m.WaitOne(TimeSpan.FromSeconds 15.)
+                with
+                | :? AbandonedMutexException -> true
+                | _ -> false
+
+            if acquired then
+                Some m
+            else
+                m.Dispose()
+                None
+        with _ ->
             None
 
     let runAsync (workspaceRoot: string) (idleTimeoutSec: int) (detachStdio: bool) (externalCt: CancellationToken) : Task<int> =
         task {
-            let wsRoot = WorkspaceRoot.canonical workspaceRoot
-            let wsId = WorkspaceRoot.workspaceId wsRoot
-            let stateDir = ProcessRegistry.stateDir ()
-            let pipeName = WorkspaceRoot.pipeName stateDir wsRoot
-
-            ProcessRegistry.ensureDirs ()
-
-            let logWriter =
-                if detachStdio then
-                    try
-                        Console.SetIn TextReader.Null
-                        Console.SetOut TextWriter.Null
-                        try Console.OpenStandardInput().Close() with _ -> ()
-                        try Console.OpenStandardOutput().Close() with _ -> ()
-                        try Console.OpenStandardError().Close() with _ -> ()
-                    with _ ->
-                        ()
-
-                    try
-                        let fs = new FileStream(ProcessRegistry.daemonLogPath wsId, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
-                        let sw = new StreamWriter(fs, AutoFlush = true)
-                        Console.SetError(TextWriter.Synchronized sw)
-                        Some(sw :> IDisposable)
-                    with _ ->
-                        Console.SetError TextWriter.Null
-                        None
-                else
-                    None
-
-            use _logDispose =
-                { new IDisposable with
-                    member _.Dispose() =
-                        match logWriter with
-                        | Some d -> d.Dispose()
-                        | None -> () }
-
-            // Ensure only one live daemon binds this (stateDir, workspaceRoot) pipe.
-            let startupMutex = acquireStartupMutex wsId
-            let mutable alreadyServing = false
-
             try
-                match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
-                | Some existing when existing.Pid <> Environment.ProcessId && existing.BinaryStamp = ProcessRegistry.currentBinaryStamp () ->
-                    let! alive = ProcessRegistry.pingPipeAsync existing.PipeName 1000
-                    alreadyServing <- alive
-                | _ -> ()
+                let wsRoot = WorkspaceRoot.canonical workspaceRoot
+                let wsId = WorkspaceRoot.workspaceId wsRoot
+                let stateDir = ProcessRegistry.stateDir ()
+                let pipeName = WorkspaceRoot.pipeName stateDir wsRoot
 
-                if alreadyServing then
-                    return 0
-                else
-                    let mutable procRec = ProcessRegistry.registerSelf "daemon" wsRoot pipeName idleTimeoutSec
-                    let lease = ProcessRegistry.writeDaemonLease procRec
-                    let mutable lastActiveTicks = DateTime.UtcNow.Ticks
-                    let mutable inFlightRequests = 0
-                    let daemonPid = Environment.ProcessId
+                ProcessRegistry.ensureDirs ()
 
-                    use cts = CancellationTokenSource.CreateLinkedTokenSource externalCt
-                    use engine = new SemanticEngine(wsRoot)
+                let logWriter =
+                    if detachStdio then
+                        try
+                            Console.SetIn TextReader.Null
+                            Console.SetOut TextWriter.Null
+                            try Console.OpenStandardInput().Close() with _ -> ()
+                            try Console.OpenStandardOutput().Close() with _ -> ()
+                            try Console.OpenStandardError().Close() with _ -> ()
+                        with _ ->
+                            ()
 
-                    // Warm load asynchronously so "ping" replies immediately while MSBuild/FCS loads.
-                    let warmTask: Task = Task.Run(Func<Task>(fun () -> engine.EnsureLoadedAsync()))
+                        try
+                            let fs = new FileStream(ProcessRegistry.daemonLogPath wsId, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
+                            let sw = new StreamWriter(fs, AutoFlush = true)
+                            Console.SetError(TextWriter.Synchronized sw)
+                            Some(sw :> IDisposable)
+                        with _ ->
+                            Console.SetError TextWriter.Null
+                            None
+                    else
+                        None
 
-                    let recHeartbeat (activeTicks: int64) =
-                        procRec <- ProcessRegistry.touchProcessRecord procRec activeTicks
+                use _logDispose =
+                    { new IDisposable with
+                        member _.Dispose() =
+                            match logWriter with
+                            | Some d -> d.Dispose()
+                            | None -> () }
 
-                    let handleClientAsync (pipe: NamedPipeServerStream) =
-                        task {
-                            use pipe = pipe
+                // Ensure only one live daemon binds this (stateDir, workspaceRoot) pipe.
+                let startupMutex = acquireStartupMutex wsId
+                let mutable alreadyServing = false
 
-                            try
-                                let mutable openConn = true
+                try
+                    match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
+                    | Some existing when existing.Pid <> Environment.ProcessId && existing.BinaryStamp = ProcessRegistry.currentBinaryStamp () ->
+                        let! alive = ProcessRegistry.pingPipeAsync existing.PipeName 1000
+                        alreadyServing <- alive
+                    | _ -> ()
 
-                                while openConn && not cts.IsCancellationRequested do
-                                    let! msgOpt = PipeFraming.readAsync pipe cts.Token
+                    if alreadyServing then
+                        return 0
+                    else
+                        let mutable procRec = ProcessRegistry.registerSelf "daemon" wsRoot pipeName idleTimeoutSec
+                        let lease = ProcessRegistry.writeDaemonLease procRec
+                        let mutable lastActiveTicks = DateTime.UtcNow.Ticks
+                        let mutable inFlightRequests = 0
+                        let daemonPid = Environment.ProcessId
 
-                                    match msgOpt with
-                                    | None -> openConn <- false
-                                    | Some req ->
-                                        // A monitor's probe is not use: counting it would keep a stale daemon alive.
-                                        let passive =
-                                            match JsonUtil.str req "op" with
-                                            | Some "monitor" -> true
-                                            | Some "ping" -> JsonUtil.boolOpt req "passive" = Some true
-                                            | _ -> false
+                        use cts = CancellationTokenSource.CreateLinkedTokenSource externalCt
+                        use engine = new SemanticEngine(wsRoot)
 
-                                        if not passive then
-                                            Volatile.Write(&lastActiveTicks, DateTime.UtcNow.Ticks)
+                        // Warm load asynchronously so "ping" replies immediately while MSBuild/FCS loads.
+                        let warmTask: Task = Task.Run(Func<Task>(fun () -> engine.EnsureLoadedAsync()))
 
-                                        if JsonUtil.str req "op" = Some "shutdown" then
-                                            let ack = JsonObject()
-                                            ack["ok"] <- JsonValue.Create true
-                                            ack["text"] <- JsonValue.Create $"Daemon %d{daemonPid} shutting down."
-                                            do! PipeFraming.writeAsync pipe ack cts.Token
-                                            cts.Cancel()
-                                            openConn <- false
-                                        elif passive then
-                                            let! resp = DaemonDispatch.executeAsync engine daemonPid req cts.Token
-                                            do! PipeFraming.writeAsync pipe resp cts.Token
-                                        else
-                                            Interlocked.Increment(&inFlightRequests) |> ignore
+                        let recHeartbeat (activeTicks: int64) =
+                            procRec <- ProcessRegistry.touchProcessRecord procRec activeTicks
 
-                                            try
-                                                let! resp = DaemonDispatch.executeAsync engine daemonPid req cts.Token
-                                                do! PipeFraming.writeAsync pipe resp cts.Token
-                                            finally
-                                                Volatile.Write(&lastActiveTicks, DateTime.UtcNow.Ticks)
-                                                Interlocked.Decrement(&inFlightRequests) |> ignore
-                            with _ ->
-                                ()
-                        }
-
-                    let watchdog =
-                        Task.Run<unit>(fun () ->
+                        let handleClientAsync (pipe: NamedPipeServerStream) =
                             task {
-                                let intervalMs = if idleTimeoutSec <= 5 then 500 else 15000
-                                use timer = new PeriodicTimer(TimeSpan.FromMilliseconds(float intervalMs))
+                                use pipe = pipe
 
                                 try
-                                    while! timer.WaitForNextTickAsync cts.Token do
-                                        if Volatile.Read &inFlightRequests > 0 then
-                                            let nowTicks = DateTime.UtcNow.Ticks
-                                            Volatile.Write(&lastActiveTicks, nowTicks)
-                                            recHeartbeat nowTicks
-                                        else
-                                            let last = Volatile.Read &lastActiveTicks
-                                            recHeartbeat last
-                                            let idleSpan = TimeSpan.FromTicks(max 0L (DateTime.UtcNow.Ticks - last))
+                                    let mutable openConn = true
 
-                                            if idleSpan > TimeSpan.FromSeconds(float idleTimeoutSec) then
+                                    while openConn && not cts.IsCancellationRequested do
+                                        let! msgOpt = PipeFraming.readAsync pipe cts.Token
+
+                                        match msgOpt with
+                                        | None -> openConn <- false
+                                        | Some req ->
+                                            // A monitor's probe is not use: counting it would keep a stale daemon alive.
+                                            let passive =
+                                                match JsonUtil.str req "op" with
+                                                | Some "monitor" -> true
+                                                | Some "ping" -> JsonUtil.boolOpt req "passive" = Some true
+                                                | _ -> false
+
+                                            if not passive then
+                                                Volatile.Write(&lastActiveTicks, DateTime.UtcNow.Ticks)
+
+                                            if JsonUtil.str req "op" = Some "shutdown" then
+                                                let ack = JsonObject()
+                                                ack["ok"] <- JsonValue.Create true
+                                                ack["text"] <- JsonValue.Create $"Daemon %d{daemonPid} shutting down."
+                                                do! PipeFraming.writeAsync pipe ack cts.Token
                                                 cts.Cancel()
+                                                openConn <- false
+                                            elif passive then
+                                                let! resp = DaemonDispatch.executeAsync engine daemonPid req cts.Token
+                                                do! PipeFraming.writeAsync pipe resp cts.Token
+                                            else
+                                                Interlocked.Increment(&inFlightRequests) |> ignore
+
+                                                try
+                                                    let! resp = DaemonDispatch.executeAsync engine daemonPid req cts.Token
+                                                    do! PipeFraming.writeAsync pipe resp cts.Token
+                                                finally
+                                                    Volatile.Write(&lastActiveTicks, DateTime.UtcNow.Ticks)
+                                                    Interlocked.Decrement(&inFlightRequests) |> ignore
+                                with _ ->
+                                    ()
+                            }
+
+                        let watchdog =
+                            Task.Run<unit>(fun () ->
+                                task {
+                                    let intervalMs = if idleTimeoutSec <= 5 then 500 else 15000
+                                    use timer = new PeriodicTimer(TimeSpan.FromMilliseconds(float intervalMs))
+
+                                    try
+                                        while! timer.WaitForNextTickAsync cts.Token do
+                                            if Volatile.Read &inFlightRequests > 0 then
+                                                let nowTicks = DateTime.UtcNow.Ticks
+                                                Volatile.Write(&lastActiveTicks, nowTicks)
+                                                recHeartbeat nowTicks
+                                            else
+                                                let last = Volatile.Read &lastActiveTicks
+                                                recHeartbeat last
+                                                let idleSpan = TimeSpan.FromTicks(max 0L (DateTime.UtcNow.Ticks - last))
+
+                                                if idleSpan > TimeSpan.FromSeconds(float idleTimeoutSec) then
+                                                    cts.Cancel()
+                                    with
+                                    | :? OperationCanceledException -> ()
+                                    | _ -> ()
+                                })
+
+                        // Release startup mutex after lease/record written? Actually keep accept ready FIRST!
+                        let mutable releasedMutex = false
+
+                        let releaseStartup () =
+                            if not releasedMutex then
+                                releasedMutex <- true
+
+                                match startupMutex with
+                                | Some m ->
+                                    try m.ReleaseMutex() with _ -> ()
+                                    m.Dispose()
+                                | None -> ()
+
+                        try
+                            while not cts.IsCancellationRequested do
+                                let server =
+                                    new NamedPipeServerStream(
+                                        pipeName,
+                                        PipeDirection.InOut,
+                                        NamedPipeServerStream.MaxAllowedServerInstances,
+                                        PipeTransmissionMode.Byte,
+                                        PipeOptions.Asynchronous
+                                    )
+
+                                // First listener created; waiting clients can now connect safely
+                                releaseStartup ()
+
+                                try
+                                    do! server.WaitForConnectionAsync cts.Token
+                                    // A connection alone is not use: requests count themselves, except passive ones.
+                                    Task.Run<unit>(fun () -> handleClientAsync server) |> ignore
                                 with
-                                | :? OperationCanceledException -> ()
-                                | _ -> ()
-                            })
+                                | :? OperationCanceledException ->
+                                    server.Dispose()
+                                | _ ->
+                                    server.Dispose()
+                                    if not cts.IsCancellationRequested then
+                                        do! Task.Delay(50, cts.Token)
+                        with :? OperationCanceledException ->
+                            ()
 
-                    // Release startup mutex after lease/record written? Actually keep accept ready FIRST!
-                    let mutable releasedMutex = false
+                        releaseStartup ()
 
-                    let releaseStartup () =
-                        if not releasedMutex then
-                            releasedMutex <- true
+                        try
+                            do! watchdog
+                        with _ ->
+                            ()
 
-                            match startupMutex with
-                            | Some m ->
-                                try m.ReleaseMutex() with _ -> ()
-                                m.Dispose()
-                            | None -> ()
+                        try
+                            if not warmTask.IsCompleted then
+                                warmTask.Wait(1000) |> ignore
+                        with _ ->
+                            ()
 
-                    try
-                        while not cts.IsCancellationRequested do
-                            let server =
-                                new NamedPipeServerStream(
-                                    pipeName,
-                                    PipeDirection.InOut,
-                                    NamedPipeServerStream.MaxAllowedServerInstances,
-                                    PipeTransmissionMode.Byte,
-                                    PipeOptions.Asynchronous
-                                )
+                        ProcessRegistry.tryDeleteIfOwned procRec (Some lease)
+                        return 0
+                finally
+                    match startupMutex with
+                    | Some m ->
+                        try m.Dispose() with _ -> ()
+                    | None -> ()
+            with
+            | :? OperationCanceledException ->
+                return 0
+            | ex ->
+                try
+                    Console.Error.WriteLine $"rfs error: %s{ex.Message}"
+                with _ ->
+                    ()
 
-                            // First listener created; waiting clients can now connect safely
-                            releaseStartup ()
-
-                            try
-                                do! server.WaitForConnectionAsync cts.Token
-                                // A connection alone is not use: requests count themselves, except passive ones.
-                                Task.Run<unit>(fun () -> handleClientAsync server) |> ignore
-                            with
-                            | :? OperationCanceledException ->
-                                server.Dispose()
-                            | _ ->
-                                server.Dispose()
-                                if not cts.IsCancellationRequested then
-                                    do! Task.Delay(50, cts.Token)
-                    with :? OperationCanceledException ->
-                        ()
-
-                    releaseStartup ()
-
-                    try
-                        do! watchdog
-                    with _ ->
-                        ()
-
-                    try
-                        if not warmTask.IsCompleted then
-                            warmTask.Wait(1000) |> ignore
-                    with _ ->
-                        ()
-
-                    ProcessRegistry.tryDeleteIfOwned procRec (Some lease)
-                    return 0
-            finally
-                match startupMutex with
-                | Some m ->
-                    try m.Dispose() with _ -> ()
-                | None -> ()
+                return 1
         }
 
 module internal Win32Spawn =
@@ -454,7 +470,7 @@ module internal Win32Spawn =
             sb.Append '"' |> ignore
             sb.ToString()
 
-    let startDetached (fileName: string) (args: string list) (workingDirectory: string) =
+    let startDetachedWithPid (fileName: string) (args: string list) (workingDirectory: string) : int =
         let cmdLine =
             fileName :: args
             |> List.map quoteWinArg
@@ -494,8 +510,13 @@ module internal Win32Spawn =
 
             if pi.hProcess <> IntPtr.Zero then
                 CloseHandle pi.hProcess |> ignore
+
+            int pi.dwProcessId
         finally
             Marshal.FreeHGlobal cmdPtr
+
+    let startDetached (fileName: string) (args: string list) (workingDirectory: string) =
+        startDetachedWithPid fileName args workingDirectory |> ignore
 
 /// The .NET runtime a new daemon starts on. The daemon reads projects in process with the MSBuild of an SDK of its own
 /// runtime's major version, so a workspace that builds with a newer SDK is readable only from a newer runtime.
@@ -576,30 +597,33 @@ module internal DaemonClient =
 
     let private throttledAutoReapAsync (forceCheck: bool) =
         task {
-            let dir = ProcessRegistry.stateDir ()
-            Directory.CreateDirectory dir |> ignore
-            let stampPath = Path.Combine(dir, "last_reap.stamp")
-            let now = DateTime.UtcNow
+            try
+                let dir = ProcessRegistry.stateDir ()
+                let stampPath = Path.Combine(dir, "last_reap.stamp")
+                let now = DateTime.UtcNow
 
-            let shouldRun =
-                if forceCheck then
-                    true
-                else
-                    try
-                        if not (File.Exists stampPath) then
-                            true
-                        else
-                            (now - File.GetLastWriteTimeUtc stampPath) > TimeSpan.FromSeconds 10.
-                    with _ ->
+                let shouldRun =
+                    if forceCheck then
                         true
+                    else
+                        try
+                            if not (File.Exists stampPath) then
+                                true
+                            else
+                                (now - File.GetLastWriteTimeUtc stampPath) > TimeSpan.FromSeconds 10.
+                        with _ ->
+                            true
 
-            if shouldRun then
-                try
-                    File.WriteAllText(stampPath, now.Ticks.ToString())
-                with _ ->
+                if shouldRun then
+                    try
+                        Directory.CreateDirectory dir |> ignore
+                        File.WriteAllText(stampPath, now.Ticks.ToString())
+                    with _ ->
+                        ()
+
+                    let! _ = ProcessRegistry.reapStaleProcessesAsync false false (ProcessRegistry.currentBinaryStamp ()) true
                     ()
-
-                let! _ = ProcessRegistry.reapStaleProcessesAsync false false (ProcessRegistry.currentBinaryStamp ()) true
+            with _ ->
                 ()
         }
 
@@ -619,7 +643,7 @@ module internal DaemonClient =
         else
             "dotnet", [ dllPath; "daemon"; "run" ]
 
-    let private startDetachedDaemon (workspaceRoot: string) (idleTimeoutSec: int) : unit =
+    let private startDetachedDaemon (workspaceRoot: string) (idleTimeoutSec: int) : int =
         let fileName, baseArgs = resolveDaemonCommand ()
 
         let allArgs =
@@ -636,7 +660,7 @@ module internal DaemonClient =
                 for name, value in runtimeEnvironment do
                     Environment.SetEnvironmentVariable(name, value)
 
-                Win32Spawn.startDetached fileName allArgs workspaceRoot
+                Win32Spawn.startDetachedWithPid fileName allArgs workspaceRoot
             finally
                 for name, value in saved do
                     Environment.SetEnvironmentVariable(name, value)
@@ -659,10 +683,19 @@ module internal DaemonClient =
             match Process.Start psi with
             | null -> invalidOp $"Failed to spawn daemon process '%s{fileName}'."
             | proc ->
+                let pid = proc.Id
                 try proc.StandardInput.Close() with _ -> ()
                 try proc.StandardOutput.Close() with _ -> ()
                 try proc.StandardError.Close() with _ -> ()
                 proc.Dispose()
+                pid
+
+    let private hasProcessExited (pid: int) : bool =
+        try
+            use p = Process.GetProcessById pid
+            p.HasExited
+        with _ ->
+            true
 
     let ensureDaemonPipeAsync (workspaceRoot: string) (ct: CancellationToken) : Task<string> =
         task {
@@ -701,34 +734,61 @@ module internal DaemonClient =
                             return true
                 }
 
-            if needSpawn then
-                startDetachedDaemon wsRoot (ProcessRegistry.defaultIdleTimeoutSeconds ())
+            if not needSpawn then
+                return activeLease.Value.PipeName
+            else
+                match ProcessRegistry.tryCheckStateDirWritable () with
+                | Error reason ->
+                    return
+                        invalidOp
+                            $"Cannot start rfs daemon because state directory '%s{stateDir}' is not writable (%s{reason}). Run outside a read-only sandbox, pre-start the daemon for '%s{wsRoot}', or set RFS_STATE_DIR to a writable directory."
+                | Ok() ->
+                    let spawnedPid = startDetachedDaemon wsRoot (ProcessRegistry.defaultIdleTimeoutSeconds ())
 
-            let targetPipe =
-                match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
-                | Some l when l.BinaryStamp = currentStamp -> l.PipeName
-                | _ -> expectedPipe
+                    let resolveTargetPipe () =
+                        match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
+                        | Some l when l.BinaryStamp = currentStamp -> l.PipeName
+                        | _ -> expectedPipe
 
-            // Wait for daemon pipe listener to start accepting connections
-            let sw = Stopwatch.StartNew()
-            let mutable connected = false
+                    // Wait for daemon pipe listener to start accepting connections
+                    let sw = Stopwatch.StartNew()
+                    let mutable connected = false
+                    let mutable targetPipe = resolveTargetPipe ()
 
-            while not connected && sw.Elapsed < TimeSpan.FromSeconds 15. do
-                ct.ThrowIfCancellationRequested()
+                    while not connected && sw.Elapsed < TimeSpan.FromSeconds 15. do
+                        ct.ThrowIfCancellationRequested()
+                        targetPipe <- resolveTargetPipe ()
 
-                try
-                    use probeCts = CancellationTokenSource.CreateLinkedTokenSource ct
-                    probeCts.CancelAfter 800
-                    use pipe = new NamedPipeClientStream(".", targetPipe, PipeDirection.InOut, PipeOptions.Asynchronous)
-                    do! pipe.ConnectAsync probeCts.Token
-                    connected <- true
-                with
-                | :? OperationCanceledException when not ct.IsCancellationRequested ->
-                    do! Task.Delay(50, ct)
-                | _ when not ct.IsCancellationRequested ->
-                    do! Task.Delay(50, ct)
+                        try
+                            use probeCts = CancellationTokenSource.CreateLinkedTokenSource ct
+                            probeCts.CancelAfter 800
+                            use pipe = new NamedPipeClientStream(".", targetPipe, PipeDirection.InOut, PipeOptions.Asynchronous)
+                            do! pipe.ConnectAsync probeCts.Token
+                            connected <- true
+                        with
+                        | :? OperationCanceledException when not ct.IsCancellationRequested ->
+                            if hasProcessExited spawnedPid then
+                                match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
+                                | Some other when other.Pid <> spawnedPid && other.BinaryStamp = currentStamp ->
+                                    do! Task.Delay(50, ct)
+                                | _ ->
+                                    invalidOp $"rfs daemon (pid %d{spawnedPid}) exited before opening pipe '%s{targetPipe}'."
+                            else
+                                do! Task.Delay(50, ct)
+                        | _ when not ct.IsCancellationRequested ->
+                            if hasProcessExited spawnedPid then
+                                match ProcessRegistry.tryReadDaemonLease (ProcessRegistry.daemonLeasePath wsId) with
+                                | Some other when other.Pid <> spawnedPid && other.BinaryStamp = currentStamp ->
+                                    do! Task.Delay(50, ct)
+                                | _ ->
+                                    invalidOp $"rfs daemon (pid %d{spawnedPid}) exited before opening pipe '%s{targetPipe}'."
+                            else
+                                do! Task.Delay(50, ct)
 
-            return targetPipe
+                    if not connected then
+                        invalidOp $"Timed out waiting for rfs daemon pipe '%s{targetPipe}'."
+
+                    return targetPipe
         }
 
     let requestAsync (workspaceRoot: string) (req: JsonObject) (ct: CancellationToken) : Task<JsonObject> =

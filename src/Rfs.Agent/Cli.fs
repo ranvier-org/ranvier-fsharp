@@ -236,7 +236,7 @@ module internal Cli =
                 return 1
         }
 
-    let runAsync (argv: string[]) : Task<int> =
+    let private runCoreAsync (argv: string[]) : Task<int> =
         task {
             if isNull argv || argv.Length = 0 || argv[0] = "-h" || argv[0] = "--help" then
                 Console.Out.WriteLine(helpText ())
@@ -490,4 +490,19 @@ module internal Cli =
                 | unknown :: _ ->
                     Console.Error.WriteLine $"Unknown command '%s{unknown}'. Run 'rfs --help' for usage."
                     return 1
+        }
+
+    let runAsync (argv: string[]) : Task<int> =
+        task {
+            Win32ErrorMode.suppressCrashDialogs ()
+
+            try
+                return! runCoreAsync argv
+            with ex ->
+                try
+                    Console.Error.WriteLine $"rfs error: %s{ex.Message}"
+                with _ ->
+                    ()
+
+                return 1
         }

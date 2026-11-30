@@ -3,11 +3,23 @@ module Rfs.Agent.Tests.DaemonAndReaperTests
 open System
 open System.Diagnostics
 open System.IO
+open System.Runtime.InteropServices
 open System.Text.Json.Nodes
 open System.Threading.Tasks
 open Expecto
 open Rfs.Agent
 open Rfs.Harness
+
+module private TestWin32ErrorMode =
+    [<DllImport("kernel32.dll")>]
+    extern uint32 GetErrorMode()
+
+    [<DllImport("kernel32.dll")>]
+    extern uint32 SetErrorMode(uint32 uMode)
+
+    let semFailCriticalErrors = 0x0001u
+    let semNoGpFaultErrorBox = 0x0002u
+    let requiredMask = semFailCriticalErrors ||| semNoGpFaultErrorBox
 
 let private findRepoRoot () =
     let rec walk (dir: DirectoryInfo) =
@@ -404,6 +416,145 @@ $tmp = '{reportPath.Replace("'", "''")}.tmp'
                     Expect.isFalse childVis "inherited child console has no visible window"
                 finally
                     deleteDir probeDir
+            }
+
+            testTask "Cli.runAsync enables Win32 SEM_NOGPFAULTERRORBOX and SEM_FAILCRITICALERRORS" {
+                if not (OperatingSystem.IsWindows()) then
+                    skiptest "Win32 SetErrorMode is Windows-specific"
+
+                let saved = TestWin32ErrorMode.GetErrorMode()
+
+                try
+                    TestWin32ErrorMode.SetErrorMode 0u |> ignore
+                    let! code = Cli.runAsync [| "--version" |]
+                    Expect.equal code 0 "--version succeeded"
+                    let actual = TestWin32ErrorMode.GetErrorMode()
+                    Expect.equal (actual &&& TestWin32ErrorMode.requiredMask) TestWin32ErrorMode.requiredMask "CLI startup suppresses Win32 WER and AeDebug modal crash dialogs"
+                finally
+                    TestWin32ErrorMode.SetErrorMode saved |> ignore
+            }
+
+            testTask "daemon status and daemon run handle unwritable stateDir without unhandled crash" {
+                if OperatingSystem.IsWindows() then
+                    TestWin32ErrorMode.SetErrorMode(TestWin32ErrorMode.GetErrorMode() ||| TestWin32ErrorMode.requiredMask) |> ignore
+
+                let wsRoot = copyMultiTemp ()
+                let blockedRoot = Path.Combine(Path.GetTempPath(), "rfs-blocked-state-" + Guid.NewGuid().ToString("N").Substring(0, 8))
+                Directory.CreateDirectory blockedRoot |> ignore
+                let blockedStateFile = Path.Combine(blockedRoot, "state-is-a-file")
+                File.WriteAllText(blockedStateFile, "readonly-sentinel")
+
+                try
+                    let statusCode, statusOut, statusErr, _ = runRfsCli blockedStateFile None [ "daemon"; "status" ]
+                    Expect.equal statusCode 0 $"daemon status should succeed on non-existent/unwritable stateDir, got stderr: {statusErr}"
+                    Expect.stringContains statusOut "daemons (0):" "daemon status reports zero daemons"
+                    Expect.stringContains statusOut "processes (0):" "daemon status reports zero processes"
+
+                    let runCode, _, runErr, _ = runRfsCli blockedStateFile (Some 5) [ "daemon"; "run"; "--foreground"; "--workspace"; wsRoot ]
+                    Expect.equal runCode 1 $"daemon run should exit 1 cleanly instead of crashing with {runCode} ({runErr})"
+                    Expect.isFalse (runErr.Contains("Unhandled exception", StringComparison.OrdinalIgnoreCase)) $"daemon run leaked unhandled exception: {runErr}"
+                    Expect.stringContains runErr "rfs error:" "daemon run prints structured rfs error"
+                finally
+                    deleteDir blockedRoot
+                    deleteDir wsRoot
+            }
+
+            testTask "read-only stateDir reuses live daemon when running and fails fast without spawning when absent" {
+                if OperatingSystem.IsWindows() then
+                    TestWin32ErrorMode.SetErrorMode(TestWin32ErrorMode.GetErrorMode() ||| TestWin32ErrorMode.requiredMask) |> ignore
+
+                let setDirWritable (dir: string) (writable: bool) =
+                    if OperatingSystem.IsWindows() then
+                        let principal = $"%s{Environment.UserDomainName}\\%s{Environment.UserName}"
+                        let psi = ProcessStartInfo("icacls")
+                        psi.ArgumentList.Add dir
+
+                        if writable then
+                            psi.ArgumentList.Add "/remove:d"
+                            psi.ArgumentList.Add principal
+                        else
+                            psi.ArgumentList.Add "/deny"
+                            psi.ArgumentList.Add $"{principal}:(OI)(CI)(WD,AD,DC)"
+
+                        psi.UseShellExecute <- false
+                        psi.CreateNoWindow <- true
+                        psi.RedirectStandardOutput <- true
+                        psi.RedirectStandardError <- true
+                        use p = Process.Start psi
+                        p.WaitForExit 5000 |> ignore
+                    else
+                        let mode =
+                            if writable then
+                                UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
+                            else
+                                UnixFileMode.UserRead ||| UnixFileMode.UserExecute
+
+                        File.SetUnixFileMode(dir, mode)
+
+                let isWriteBlocked (dir: string) =
+                    let probe = Path.Combine(dir, ".write-probe")
+
+                    try
+                        File.WriteAllText(probe, "x")
+                        File.Delete probe
+                        false
+                    with _ ->
+                        true
+
+                let wsRoot = copyMultiTemp ()
+
+                try
+                    Fixtures.build (Path.Combine(wsRoot, "App", "App.fsproj"))
+
+                    do!
+                        withIsolatedStateDir (fun stateDir ->
+                            task {
+                                let daemonsDir = Path.Combine(stateDir, "daemons")
+                                let procsDir = Path.Combine(stateDir, "procs")
+                                Directory.CreateDirectory daemonsDir |> ignore
+                                Directory.CreateDirectory procsDir |> ignore
+
+                                let lockAll writable =
+                                    if writable then
+                                        for d in [ stateDir; daemonsDir; procsDir ] do
+                                            if Directory.Exists d then
+                                                setDirWritable d true
+                                    else
+                                        for d in [ procsDir; daemonsDir; stateDir ] do
+                                            if Directory.Exists d then
+                                                setDirWritable d false
+
+                                try
+                                    // 1. No live daemon + read-only stateDir -> fail fast (<5s) with actionable message, no 30s hang.
+                                    lockAll false
+
+                                    if not (isWriteBlocked procsDir) then
+                                        skiptest "Current user bypasses directory write restrictions (e.g. root with CAP_DAC_OVERRIDE)"
+
+                                    let coldCode, _, coldErr, coldMs = runRfsCli stateDir None [ "status"; "--workspace"; wsRoot ]
+                                    Expect.equal coldCode 1 "status without daemon on read-only stateDir returns exit code 1"
+                                    Expect.isLessThan coldMs 5000L $"status on read-only stateDir should fail fast without 30s pipe timeout (took {coldMs}ms, stderr={coldErr})"
+                                    Expect.stringContains coldErr "not writable" $"expected writable pre-flight message, got: {coldErr}"
+                                    Expect.isFalse (coldErr.Contains("Unhandled exception", StringComparison.OrdinalIgnoreCase)) $"unexpected unhandled exception: {coldErr}"
+
+                                    // 2. Pre-warmed live daemon + read-only stateDir -> client reuses running daemon cleanly.
+                                    lockAll true
+                                    let warmCode1, warmOut1, warmErr1, _ = runRfsCli stateDir None [ "status"; "--workspace"; wsRoot; "--json" ]
+                                    Expect.equal warmCode1 0 $"warming daemon failed: {warmErr1}"
+                                    let j1 = JsonNode.Parse(warmOut1).AsObject()
+                                    let pid1 = j1["daemonPid"].GetValue<int>()
+
+                                    lockAll false
+                                    let warmCode2, warmOut2, warmErr2, _ = runRfsCli stateDir None [ "status"; "--workspace"; wsRoot; "--json" ]
+                                    Expect.equal warmCode2 0 $"status against pre-warmed daemon with read-only stateDir failed: {warmErr2}"
+                                    let j2 = JsonNode.Parse(warmOut2).AsObject()
+                                    let pid2 = j2["daemonPid"].GetValue<int>()
+                                    Expect.equal pid2 pid1 "read-only client reused existing live daemon"
+                                finally
+                                    lockAll true
+                            })
+                finally
+                    deleteDir wsRoot
             }
         ]
     )
