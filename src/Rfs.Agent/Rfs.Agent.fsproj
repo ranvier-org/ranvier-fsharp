@@ -18,6 +18,7 @@
     <Compile Include="PositionResolver.fs" />
     <Compile Include="WorkspaceFiles.fs" />
     <Compile Include="RanvierAnalysis.fs" />
+    <Compile Include="RanvierFormat.fs" />
     <Compile Include="SemanticEngine.fs" />
     <Compile Include="Daemon.fs" />
     <Compile Include="McpServer.fs" />
