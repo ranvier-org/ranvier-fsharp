@@ -453,12 +453,20 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
           CheckedProjects = checkedProjectsCount
           FailedProjects = failedProjects.Length }
 
-    /// Whether the analysis has its first graphs and no job under way. Waits for the jobs at most 30 s.
+    /// Whether the analysis has its first graphs and no job under way. Waits for the jobs at most 30 s, but not while a
+    /// project has no graph and the service has work: that is the first walk. A project that still has no graph once the
+    /// service has none (each of its files has an error, or it has no file) holds back no other.
     let awaitAnalysis (s: ReactiveService) (ct: CancellationToken) : Task<AnalysisState> =
         task {
+            // The posts made before this (QueueAll, Changed) have offered their files or started their waits once it runs
+            try
+                do! host.Read ignore
+            with _ ->
+                ()
+
             let struct (built, total) = RanvierAgent.firstGraphs s workspace
 
-            if built < total then
+            if built < total && s.Busy then
                 return AnalysisState.FirstWalk(built, total)
             else
                 use delayCts = CancellationTokenSource.CreateLinkedTokenSource ct

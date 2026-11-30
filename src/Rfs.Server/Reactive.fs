@@ -458,6 +458,9 @@ type internal ReactiveService
     // later one (a cache read's and a drain's) stores nothing
     let mutable joinTurn = 0L
     let lastJoined = Dictionary<ProjectGraph, int64>(HashIdentity.Reference)
+    // Any thread: the waits for a file to settle and the cache reads under way, each until the offers or the drain it
+    // posts have run; read by Busy
+    let mutable settling = 0
     // For tests: entries the cache gave, cache files written, and files queueGraph asked to settle
     let mutable cacheHits = 0
     let mutable cacheWrites = 0
@@ -1190,16 +1193,25 @@ type internal ReactiveService
             else
                 graph.TrySettledDiagnostics path |> ValueOption.map (fun _ -> true)
 
+        // Counted until the offer has run, so Busy sees the wait, then the offer's drain
+        Interlocked.Increment &settling |> ignore
+
         let waiting =
             task {
                 try
                     let! settled = host.WhenSettled(settled, lifetime.Token, true)
 
                     if settled then
-                        host.Post(fun () -> offer graph path (identityOf graph path))
+                        host.Post(fun () ->
+                            try
+                                offer graph path (identityOf graph path)
+                            finally
+                                Interlocked.Decrement &settling |> ignore)
+                    else
+                        Interlocked.Decrement &settling |> ignore
                 with _ ->
                     // Cancelled with the service, the host disposed, or the file's check failed: nothing to offer
-                    ()
+                    Interlocked.Decrement &settling |> ignore
             }
             :> Task
 
@@ -1332,38 +1344,52 @@ type internal ReactiveService
 
             match read with
             | ValueSome true ->
+                // Counted until its files are queued, so Busy sees the read, then their offers and drain
+                Interlocked.Increment &settling |> ignore
+
                 let readCache () : Task<unit> =
                     task {
-                        let! struct (hits, complete) = lookup dir.Value graph
-
-                        // Every file's entry is there: the graph is joined now, not after the checks the open files'
-                        // results wait for, which keep a drain from joining while they offer files. A job queued since
-                        // brings the same entry or a newer one, which the drain joins after it.
-                        let joined =
-                            complete
-                            && hits.Count > 0
-                            && (match lock gate (fun () -> toJoinWhen true graph) with
-                                | ValueSome(struct (fragments, friends, turn)) ->
-                                    try
-                                        join graph fragments friends turn
-                                        true
-                                    with ex ->
-                                        if not (quietly ex) then
-                                            log "joining the project graph failed" ex
-
-                                        false
-                                | ValueNone -> false)
-
-                        lock gate (fun () -> looking.Remove graph |> ignore)
+                        let mutable posted = false
 
                         try
-                            host.Post(fun () ->
-                                queueFiles graph
+                            let! struct (hits, complete) = lookup dir.Value graph
 
-                                if hits.Count > 0 && not joined then
-                                    kick ())
-                        with :? ObjectDisposedException ->
-                            ()
+                            // Every file's entry is there: the graph is joined now, not after the checks the open files'
+                            // results wait for, which keep a drain from joining while they offer files. A job queued since
+                            // brings the same entry or a newer one, which the drain joins after it.
+                            let joined =
+                                complete
+                                && hits.Count > 0
+                                && (match lock gate (fun () -> toJoinWhen true graph) with
+                                    | ValueSome(struct (fragments, friends, turn)) ->
+                                        try
+                                            join graph fragments friends turn
+                                            true
+                                        with ex ->
+                                            if not (quietly ex) then
+                                                log "joining the project graph failed" ex
+
+                                            false
+                                    | ValueNone -> false)
+
+                            lock gate (fun () -> looking.Remove graph |> ignore)
+
+                            try
+                                host.Post(fun () ->
+                                    try
+                                        queueFiles graph
+
+                                        if hits.Count > 0 && not joined then
+                                            kick ()
+                                    finally
+                                        Interlocked.Decrement &settling |> ignore)
+
+                                posted <- true
+                            with :? ObjectDisposedException ->
+                                ()
+                        finally
+                            if not posted then
+                                Interlocked.Decrement &settling |> ignore
                     }
 
                 // On the pool: here, on the graph thread, host.Read runs inline, and the file, the keys and the join
@@ -1453,6 +1479,18 @@ type internal ReactiveService
 
             do! waiting
         }
+
+    /// Whether a wait for a file to settle, a cache read, a job or a drain's walks and joins is under way or queued: work
+    /// that may yet build a graph. Read at once and changes nothing; any thread.
+    member internal _.Busy: bool =
+        lock gate (fun () ->
+            not disposed
+            && (Volatile.Read &settling > 0
+                || draining
+                || queue.Count > 0
+                || not (isNull running)
+                || lookups.Count > 0
+                || looking.Count > 0))
 
     /// How many units have a fragment, over every file of every graph
     member internal _.FragmentCount: int =

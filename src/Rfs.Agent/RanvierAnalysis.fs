@@ -91,9 +91,9 @@ module internal RanvierAgent =
 /// Where the analysis stands when `check` asks for the hazards
 [<RequireQualifiedAccess>]
 type internal AnalysisState =
-    /// Every project has its first graph, and no job is queued or running
+    /// No job is queued or running, and every project has its first graph or has none left to wait for
     | Ready
-    /// `built` of `total` projects have their first graph
+    /// `built` of `total` projects have their first graph, and the service still has work
     | FirstWalk of built: int * total: int
     /// The wait for the jobs ended at the limit
     | StillRunning

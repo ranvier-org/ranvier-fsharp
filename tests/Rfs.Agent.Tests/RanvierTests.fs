@@ -62,6 +62,51 @@ let private ranvier (engine: SemanticEngine) (query: RanvierQuery) : System.Thre
 
 let private lines (text: string) = text.Split '\n'
 
+/// Completes when at least `built` projects have a graph; fails after 120 s
+let private untilGraphs (engine: SemanticEngine) (built: int) : System.Threading.Tasks.Task =
+    task {
+        let deadline = DateTime.UtcNow.AddSeconds 120.
+        let mutable fin = false
+
+        while not fin do
+            let struct (b, total) = engine.FirstGraphs
+
+            if b >= built then
+                fin <- true
+            elif DateTime.UtcNow > deadline then
+                failtest $"the analysis built %d{b} of %d{total} graphs within 120 s"
+            else
+                do! System.Threading.Tasks.Task.Delay 200
+    }
+
+/// A project in `root/Broken` that references Ranvier as ReactiveApp does, built while its only file is sound; the file
+/// then gains a type error, so the analysis never gets a graph of it
+let private addBrokenProject (root: string) : string =
+    let dir = Path.Combine(root, "Broken")
+    Directory.CreateDirectory dir |> ignore
+    let project = Path.Combine(dir, "Broken.fsproj")
+    let source = Path.Combine(dir, "Broken.fs")
+
+    File.WriteAllLines(
+        project,
+        [ """<Project Sdk="Microsoft.NET.Sdk">"""
+          "  <PropertyGroup>"
+          "    <TargetFramework>net10.0</TargetFramework>"
+          "  </PropertyGroup>"
+          "  <ItemGroup>"
+          """    <Compile Include="Broken.fs" />"""
+          "  </ItemGroup>"
+          "  <ItemGroup>"
+          """    <PackageReference Include="Ranvier" Version="0.2.6" />"""
+          "  </ItemGroup>"
+          "</Project>" ]
+    )
+
+    File.WriteAllLines(source, [ "module Broken"; ""; "open Ranvier.Api"; ""; "let internal level = createSignal 0" ])
+    Fixtures.build project
+    File.AppendAllLines(source, [ "let internal broken: int = \"x\"" ])
+    project
+
 [<Tests>]
 let tests =
     testSequenced (
@@ -614,6 +659,44 @@ let tests =
                         let fl = lines f
                         Expect.isTrue (fl |> Array.exists (fun l -> l.Contains "read by:" && l.Contains $"@Display.fs:{display}")) $"find: read by the Display.fs effect:\n{f}"
                         Expect.isTrue (fl |> Array.exists (fun l -> l.Contains "set by:" && l.Contains $"Program.fs:{cross}:")) $"find: set by the write in Program.fs:\n{f}"
+                    finally
+                        (engine :> IDisposable).Dispose()
+                finally
+                    deleteTemp root
+            }
+
+            testTask "a project that never gets a graph hides no other project's hazards" {
+                let root = copyReactiveApp ()
+
+                try
+                    let app = Path.Combine(root, "ReactiveApp.fsproj")
+                    Fixtures.build app
+                    let broken = addBrokenProject root
+                    let engine = new SemanticEngine(root, explicitProjects = [ app; broken ], ranvier = RanvierMode.NoCache)
+
+                    try
+                        do! engine.EnsureLoadedAsync()
+                        do! untilGraphs engine 1
+                        let w2 = markerLine (Path.Combine(root, "Hazards.fs")) "@w2"
+
+                        // The broken project's file may still be walked once ReactiveApp has its graph: a check then
+                        // holds the first-walk note. Once nothing is left to walk, a check shows the hazards.
+                        let deadline = DateTime.UtcNow.AddSeconds 60.
+                        let! (first: string) = checkWith engine None "warning" true true
+                        let mutable t: string = first
+
+                        while t.Contains "ranvier: the first analysis" && DateTime.UtcNow < deadline do
+                            do! System.Threading.Tasks.Task.Delay 500
+                            let! next = checkWith engine None "warning" true true
+                            t <- next
+
+                        Expect.isFalse (t.Contains "ranvier: the first analysis") $"no first-walk note within 60 s:\n{t}"
+                        Expect.contains (hazardLines t "RVR002") w2 $"ReactiveApp's RVR002 at @w2:\n{t}"
+                        Expect.stringContains t "ranvier: Broken has errors; its hazards are shown once they are fixed" "the has-errors note"
+                        Expect.equal engine.FirstGraphs (struct (1, 2)) "Broken has no graph"
+
+                        let! (s: string) = ranvier engine RanvierQuery.Status
+                        Expect.isFalse (s.StartsWith "ranvier: the graph may be behind") $"no may-be-behind note:\n{s}"
                     finally
                         (engine :> IDisposable).Dispose()
                 finally
