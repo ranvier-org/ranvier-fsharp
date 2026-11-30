@@ -38,6 +38,7 @@
     <Compile Include="ColorsTests.fs" />
     <Compile Include="ColorSpacesTests.fs" />
     <Compile Include="HintDisplayTests.fs" />
+    <Compile Include="ReactiveCacheTests.fs" />
     <Compile Include="ReactiveServiceTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

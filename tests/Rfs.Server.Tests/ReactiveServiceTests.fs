@@ -441,7 +441,8 @@ let tests =
                       s.Server.Host,
                       s.Server.Workspace,
                       s.Server.Documents,
-                      fun _ _ -> threads.Enqueue Threading.Thread.CurrentThread.Name
+                      (fun _ _ -> threads.Enqueue Threading.Thread.CurrentThread.Name),
+                      (fun () -> None)
                   )
 
               try
@@ -1882,4 +1883,118 @@ let tests =
               Expect.equal (hintText write) "updates 2 bindings · now" "the analysis's hints are there"
               let! binding = hintsAt s views "@bAttr"
               Expect.isEmpty binding "but not everything's"
+          } ]
+
+
+/// A new, empty folder for a test's LSP root: the cache goes in its .ionide/ranvier
+let private freshRoot () =
+    let dir = Path.Combine(Path.GetTempPath(), "rfs-ranvier-cache-" + Guid.NewGuid().ToString "N")
+    Directory.CreateDirectory dir |> ignore
+    dir
+
+let private cacheFolder (root: string) = Path.Combine(root, ".ionide", "ranvier")
+
+/// The analysis on, with its cache
+let private withCache (server: RanvierServer) =
+    server.UpdateConfig(JObject(JProperty("RanvierCache", true)))
+    enable server
+
+/// ReactiveApp's source files: none is a signature file, so each has an entry
+let private sourceFiles =
+    File.ReadAllLines appProject |> Array.filter (fun l -> l.Contains "<Compile Include") |> Array.length
+
+/// The project's ranvier.graph answer, as JSON text without its stamp
+let private projectGraphText (s: Session) : Task<string> =
+    task {
+        let! graph = execute s.Lsp "ranvier.graph" (graphArgs "project" hazards 0)
+        let answer = graph.AsObject()
+        answer.Remove "stamp" |> ignore
+        return answer.ToJsonString()
+    }
+
+/// The code and line of each Ranvier diagnostic of Hazards.fs's last publish
+let private hazardsOn (s: Session) =
+    ranvierOf s hazards |> List.map (fun d -> d.Code, d.Range.Start.Line) |> List.sort
+
+/// A session on a fresh root that analyses ReactiveApp with Hazards.fs open until its cache is written: the root, the
+/// project graph and Hazards.fs's hazards
+let private coldRun () : Task<string * string * (string * int) list> =
+    task {
+        let root = freshRoot ()
+        let folder = cacheFolder root
+        let! s = startSessionWith root [ appProject ] true withCache |> within
+        use _ = disposing s
+        do! openAndSettle s [ hazards ]
+        Expect.equal (serviceOf s).CacheHits 0 "nothing to reuse yet"
+        do! eventually "the cache written" (fun () -> Directory.Exists folder && Directory.GetFiles(folder, "*.bin").Length = 1)
+        let! graph = projectGraphText s
+        return root, graph, hazardsOn s
+    }
+
+[<Tests>]
+let cacheTests =
+    testSequenced
+    <| testList
+        "Server.Reactive.Cache"
+        [ testTask "a warm start reuses each file's entry and asks for no check" {
+              let! root, cold, coldHazards = coldRun ()
+              Expect.equal (File.ReadAllText(Path.Combine(cacheFolder root, ".gitignore"))) "*\n" "the folder ignores itself"
+              Expect.isNonEmpty coldHazards "Hazards.fs has hazards"
+
+              let! s = startSessionWith root [ appProject ] true withCache |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              Expect.equal reactive.CacheHits sourceFiles "every file's entry came from the cache"
+              Expect.equal reactive.Requested 0 "no file was asked for"
+              Expect.isGreaterThan reactive.Joins 0 "the project was joined"
+              let! warm = projectGraphText s
+              Expect.equal warm cold "the same project graph"
+              do! openAndSettle s [ hazards ]
+              Expect.equal (hazardsOn s) coldHazards "the same hazards"
+          }
+
+          testTask "a damaged cache is a cold start" {
+              let! root, cold, _ = coldRun ()
+              let file = Directory.GetFiles(cacheFolder root, "*.bin")[0]
+              let bytes = File.ReadAllBytes file
+              File.WriteAllBytes(file, bytes[.. bytes.Length / 2])
+
+              let! s = startSessionWith root [ appProject ] true withCache |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! idle reactive
+              Expect.equal reactive.CacheHits 0 "nothing came from the cache"
+              Expect.equal reactive.Requested sourceFiles "every file was asked for"
+              let! graph = projectGraphText s
+              Expect.equal graph cold "the same project graph"
+          }
+
+          testTask "an open file's edit wins over its cached entry" {
+              let! root, _, coldHazards = coldRun ()
+              Expect.isTrue (coldHazards |> List.exists (fun (code, _) -> code = "RVR002")) "two unbatched writes"
+
+              let! s = startSessionWith root [ appProject ] true withCache |> within
+              use _ = disposing s
+              do! openAndSettle s [ hazards ]
+              Expect.equal (serviceOf s).CacheHits sourceFiles "a warm start"
+              do! s.Lsp.DidChange(hazards, 1, replace s hazards "y.Value <- 2 // @w2" "() // @w2")
+              do! eventually "the edit published" (fun () -> hasVersion s hazards 1)
+              do! s.Server.Publisher.Barrier()
+              do! idle (serviceOf s)
+
+              do!
+                  eventually "the unbatched writes' hazard gone" (fun () ->
+                      not (ranvierOf s hazards |> List.exists (fun d -> d.Code = "RVR002" && d.Range.Start.Line = markerLine s hazards "@w2")))
+          }
+
+          testTask "with the cache off nothing is written" {
+              let root = freshRoot ()
+              let! s = startSessionWith root [ appProject ] true enable |> within
+              use _ = disposing s
+              let reactive = serviceOf s
+              do! openAndSettle s [ hazards ]
+              do! Task.Delay 3000
+              Expect.equal reactive.CacheWrites 0 "no write"
+              Expect.isFalse (Directory.Exists(Path.Combine(root, ".ionide"))) "no .ionide folder"
           } ]

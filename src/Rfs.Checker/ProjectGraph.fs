@@ -1095,6 +1095,13 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
                     else
                         ValueSome(FileNow.Changed({ Parse = p.Parse; Text = p.Text; Docs = p.Docs; Version = p.Version }, (files[i] :?> IReadableFile).LastPublished()))
 
+    /// Graph thread, inside one turn: the latest text and its version of each of the first `count` files, in FilesOf
+    /// order, as ReadFile reads FileView.Inputs: a result whose Inputs equal these versions is of these texts
+    member internal _.TextsNow(count: int) : struct (string * int64)[] =
+        Array.init (min count files.Length) (fun j ->
+            let t = files[j].Text.Text.Value
+            struct (t.Text, t.Version))
+
     /// Whether the project has the file
     member _.Holds(file: string) : bool =
         try

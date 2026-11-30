@@ -263,6 +263,9 @@ type FSharpConfig =
       UnnecessaryParenthesesAnalyzer: bool
       WorkspaceDiagnostics: bool
       RanvierAnalysis: bool
+      /// While the analysis is on: each analysed file's fragments are kept in <root>/.ionide/ranvier and reused at the
+      /// next start while every text before them is the same
+      RanvierCache: bool
       LineLens: LineLensConfig
       CodeLenses: CodeLensConfig
       InlayHints: InlayHintsConfig
@@ -293,6 +296,7 @@ type FSharpConfig =
           UnnecessaryParenthesesAnalyzer = true
           WorkspaceDiagnostics = false
           RanvierAnalysis = false
+          RanvierCache = true
           LineLens = { Enabled = "never"; Prefix = "" }
           CodeLenses =
             { SignatureEnabled = true
@@ -468,6 +472,9 @@ type FSharpConfig =
           RanvierAnalysis =
             JsonConfigHelpers.tryBool obj "RanvierAnalysis"
             |> Option.defaultValue current.RanvierAnalysis
+          RanvierCache =
+            JsonConfigHelpers.tryBool obj "RanvierCache"
+            |> Option.defaultValue current.RanvierCache
           LineLens = openLineLens
           CodeLenses = openCodeLenses
           InlayHints = openInlayHints

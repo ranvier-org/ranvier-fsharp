@@ -284,6 +284,17 @@ with `settings.json`:
 }
 ```
 
+##### The analysis's cache (`.ionide/ranvier`)
+
+While the analysis is on, the server keeps what it found in each analysed file in `.ionide/ranvier` under the workspace root, one file per project. At the next start, a file is neither checked nor analysed again when all of these are as they were when it was analysed:
+- its text, and the text of every file before it;
+- the project's options and references;
+- the server's build.
+
+So with unchanged code, the hints, lenses, hazards and graph come when the project loads. A changed file is analysed again, and so is every file after it.
+
+The folder holds a `.gitignore`, so its files are never committed. Turn the cache off with the `RanvierCache` key (`"FSharp.ranvierCache": false`). With the cache off, or the analysis off, nothing is read or written.
+
 ##### The graph commands (`ranvier.status`, `ranvier.graph`, `ranvier.details`)
 
 The server also gives the analysis's graph to an editor, through three `workspace/executeCommand` commands. A client such as Ionide registers each advertised command as an editor command, so an extension can run them without a connection of its own. With the analysis off, each one answers `null`.

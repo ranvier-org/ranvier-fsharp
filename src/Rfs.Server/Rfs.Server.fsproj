@@ -21,6 +21,7 @@
     <Compile Include="Outbox.fs" />
     <Compile Include="Publisher.fs" />
     <Compile Include="Progress.fs" />
+    <Compile Include="ReactiveCache.fs" />
     <Compile Include="Reactive.fs" />
     <Compile Include="Features/Hover.fs" />
     <Compile Include="Features/LastState.fs" />

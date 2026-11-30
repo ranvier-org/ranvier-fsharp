@@ -409,7 +409,12 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
     [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
     let startReactive () =
         let owner = ref Unchecked.defaultof<ReactiveService>
-        let service = new ReactiveService(host, workspace, documents, onGraph owner)
+        let cacheDir () =
+            match rootPath with
+            | Some root when (Volatile.Read &config).RanvierCache -> Some(Path.Combine(root, ".ionide", "ranvier"))
+            | _ -> None
+
+        let service = new ReactiveService(host, workspace, documents, onGraph owner, cacheDir)
         owner.Value <- service
         Volatile.Write(&reactive, Some service)
 
