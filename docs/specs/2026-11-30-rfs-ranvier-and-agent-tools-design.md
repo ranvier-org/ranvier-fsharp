@@ -105,7 +105,7 @@ The daemon answers a new operation, `ranvier`, with an `action` field. The CLI's
 **Why this format.** A study measured it against JSON, YAML, TOON tables and Graphviz DOT, on three real graphs and a merged graph of 183 nodes ([the study](../research/2026-11-30-ranvier-graph-format-study.md)):
 - **Accuracy:** sonnet answered all 36 questions on the large graph right from every codec. Haiku got all 83 of its questions right from every compact codec, except one miss with compact JSON plus `wakes`, and three from the wire JSON.
 - **Cost:** this format was the smallest at the same accuracy. On the 183-node graph it is about a seventh of the wire JSON and about half of compact JSON (o200k counts, measured there).
-- **`wakes`:** a local 9B model answered "what runs again after this write" far better when `wakes` was printed than when it had to follow the reads itself. With `wakes`, this format matched compact JSON on the large graph and beat TOON, YAML, DOT and the wire JSON.
+- **`wakes`:** local 9B and 30B models answered "what runs again after this write" far better when `wakes` was printed than when they had to follow the reads themselves. With `wakes`, this format matched or beat compact JSON on the large graph, and beat TOON, YAML, DOT and the wire JSON.
 
 **Rules**
 

@@ -90,17 +90,17 @@ the bindings out under every codec, so either reading now counts.
 
 ### Accuracy (exact-match share; n questions)
 
-| codec | haiku small | haiku large | qwen3.5-9b small | qwen3.5-9b large | sonnet large |
-|---|---:|---:|---:|---:|---:|
-| text2 |  | 1.00 (36) | 0.51 (70) | 0.28 (36) |  |
-| text-wakes | 1.00 (47) | 1.00 (36) | 0.63 (70) | 0.50 (36) | 1.00 (36) |
-| text | 1.00 (47) | 1.00 (36) | 0.56 (70) | 0.33 (36) | 1.00 (36) |
-| toon | 1.00 (47) | 1.00 (36) | 0.43 (70) | 0.36 (36) | 1.00 (36) |
-| yaml | 1.00 (47) | 1.00 (36) | 0.56 (70) | 0.39 (36) | 1.00 (36) |
-| lean-json-wakes | 0.98 (47) | 1.00 (36) | 0.77 (70) | 0.47 (36) | 1.00 (36) |
-| lean-json | 1.00 (47) | 1.00 (36) | 0.56 (70) | 0.42 (36) | 1.00 (36) |
-| dot | 1.00 (47) | 1.00 (36) | 0.50 (70) | 0.31 (36) | 1.00 (36) |
-| wire-json | 0.96 (47) | 0.97 (36) | 0.39 (70) | 0.25 (36) | 1.00 (36) |
+| codec | haiku small | haiku large | qwen3-coder-30b small | qwen3-coder-30b large | qwen3.5-9b small | qwen3.5-9b large | sonnet large |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| text2 |  | 1.00 (36) | 0.46 (70) | 0.56 (36) | 0.51 (70) | 0.28 (36) |  |
+| text-wakes | 1.00 (47) | 1.00 (36) | 0.59 (70) | 0.53 (36) | 0.63 (70) | 0.50 (36) | 1.00 (36) |
+| text | 1.00 (47) | 1.00 (36) | 0.53 (70) | 0.31 (36) | 0.56 (70) | 0.33 (36) | 1.00 (36) |
+| toon | 1.00 (47) | 1.00 (36) | 0.49 (70) | 0.31 (36) | 0.43 (70) | 0.36 (36) | 1.00 (36) |
+| yaml | 1.00 (47) | 1.00 (36) | 0.56 (70) | 0.33 (36) | 0.56 (70) | 0.39 (36) | 1.00 (36) |
+| lean-json-wakes | 0.98 (47) | 1.00 (36) | 0.54 (70) | 0.39 (36) | 0.77 (70) | 0.47 (36) | 1.00 (36) |
+| lean-json | 1.00 (47) | 1.00 (36) | 0.41 (70) | 0.25 (36) | 0.56 (70) | 0.42 (36) | 1.00 (36) |
+| dot | 1.00 (47) | 1.00 (36) | 0.51 (70) | 0.33 (36) | 0.50 (70) | 0.31 (36) | 1.00 (36) |
+| wire-json | 0.96 (47) | 0.97 (36) | 0.46 (70) |  | 0.39 (70) | 0.25 (36) | 1.00 (36) |
 
 ### qwen3.5-9b by question kind, all graphs (exact-match share)
 
@@ -140,17 +140,17 @@ the bindings out under every codec, so either reading now counts.
 
 ### Local prompt tokens (the model's own tokenizer, questions included)
 
-| codec | qwen3.5-9b astro | qwen3.5-9b large | qwen3.5-9b reactiveapp | qwen3.5-9b workbench |
-|---|---:|---:|---:|---:|
-| text2 | 5,365 | 13,020 | 4,709 | 4,443 |
-| text-wakes | 5,355 | 13,121 | 4,759 | 4,590 |
-| text | 4,627 | 11,453 | 4,439 | 4,012 |
-| toon | 5,147 | 14,914 | 5,026 | 5,295 |
-| yaml | 7,752 | 19,716 | 7,267 | 6,251 |
-| lean-json-wakes | 13,793 | 34,137 | 11,622 | 10,244 |
-| lean-json | 12,317 | 30,860 | 10,790 | 9,317 |
-| dot | 10,652 | 32,727 | 8,910 | 10,256 |
-| wire-json | 37,099 | 102,612 | 35,705 | 31,379 |
+| codec | qwen3-coder-30b astro | qwen3-coder-30b large | qwen3-coder-30b reactiveapp | qwen3-coder-30b workbench | qwen3.5-9b astro | qwen3.5-9b large | qwen3.5-9b reactiveapp | qwen3.5-9b workbench |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| text2 | 5,298 | 12,893 | 4,663 | 4,376 | 5,365 | 13,020 | 4,709 | 4,443 |
+| text-wakes | 5,288 | 12,992 | 4,713 | 4,521 | 5,355 | 13,121 | 4,759 | 4,590 |
+| text | 4,560 | 11,300 | 4,369 | 3,943 | 4,627 | 11,453 | 4,439 | 4,012 |
+| toon | 5,051 | 14,647 | 4,909 | 5,193 | 5,147 | 14,914 | 5,026 | 5,295 |
+| yaml | 7,221 | 18,409 | 6,816 | 5,876 | 7,752 | 19,716 | 7,267 | 6,251 |
+| lean-json-wakes | 11,763 | 29,166 | 9,996 | 8,873 | 13,793 | 34,137 | 11,622 | 10,244 |
+| lean-json | 10,467 | 26,282 | 9,284 | 8,039 | 12,317 | 30,860 | 10,790 | 9,317 |
+| dot | 10,341 | 32,003 | 8,669 | 10,032 | 10,652 | 32,727 | 8,910 | 10,256 |
+| wire-json | 33,769 |  | 32,377 | 28,907 | 37,099 | 102,612 | 35,705 | 31,379 |
 
 ## Findings
 
@@ -173,10 +173,16 @@ the bindings out under every codec, so either reading now counts.
 
    On `large` overall, the two `wakes` codecs scored 0.50 and 0.47. Every codec without `wakes` scored 0.42 or less.
    `wakes` adds about 15% to the text.
+
+   qwen3-coder agrees. On the same questions it scored 0.93 with `text-wakes` and 0.64 with `lean-json-wakes`, against
+   0.00–0.21 without `wakes`. On `large` overall it scored 0.53 and 0.39, and 0.33 or less without `wakes`.
 4. **For a weak reader, JSON's edge over text is small, and gone at scale.**
    - **Small graphs:** qwen3.5 scored 0.77 with `lean-json-wakes` and 0.63 with `text-wakes`.
    - **`large`:** 0.47 and 0.50, or 0.68 and 0.64 by F1.
    - **Without `wakes`:** text and compact JSON tie on the small graphs, at 0.56 each.
+
+   - **qwen3-coder:** text led at both sizes. It scored 0.59 and 0.53 with `text-wakes`, against 0.54 and 0.39 with
+     `lean-json-wakes`.
 
    JSON costs about twice as many tokens either way.
 5. **The wire JSON was the worst codec for every reader that missed anything.** qwen3.5 scored 0.39 on the small
@@ -184,8 +190,9 @@ the bindings out under every codec, so either reading now counts.
 6. **TOON and DOT do not pay.** TOON is the smallest codec after text, yet qwen3.5 scored lower with it than with any
    other compact codec on the small graphs (0.43). DOT is 2.7× the text, and qwen3.5 scored 0.50 and 0.31 with it.
 7. **The `text2` revisions made things worse.** qwen3.5 scored 0.51 and 0.28 with them. It copied the `<kind>@<line>`
-   handles into answers that asked for one word, such as `binding@Component.fs:886` for "what kind of node". Haiku
-   still scored 1.00, so the revisions bought nothing.
+   handles into answers that asked for one word, such as `binding@Component.fs:886` for "what kind of node".
+   qwen3-coder scored 0.46 with them on the small graphs and 0.56 on `large`, a split result, and haiku scored 1.00.
+   The revisions bought nothing.
 8. **Reverse joins defeat a weak reader under every codec.** qwen3.5 scored 0 on "which writes wake X" with every
    codec, `wakes` included. *Inferred: listing a node's wakers under `at` and `find` would make the question a lookup.
    The design does not list them, and this study did not test it.*
@@ -211,7 +218,8 @@ Keep the design's text format, with `-> wakes`, and add two things from the stud
   minified JSON the o200k counts are of.
 - **Who wrote what.** The questions and their keys are this study's own. One key error was found, and both readings
   are now scored.
-- **Coverage.** Haiku did not run on `workbench`, and sonnet ran on `large` only.
+- **Coverage.** Haiku did not run on `workbench`, sonnet ran on `large` only, and qwen3-coder skipped the wire JSON
+  on `large`: at about 100k tokens it would not fit the context the GPU allowed.
 
 ## Rerunning it
 
