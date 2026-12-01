@@ -26,6 +26,7 @@
     <Compile Include="Providers.fs" />
     <Compile Include="Pickers.fs" />
     <Compile Include="Exporter.fs" />
+    <Compile Include="Preview.fs" />
     <Compile Include="Extension.fs" />
   </ItemGroup>
   <ItemGroup>

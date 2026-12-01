@@ -1,5 +1,5 @@
 /// What the extension adds to F# editors: actions on the Ranvier diagnostics, and, behind their settings, a "Show in
-/// graph" lens on each reactive node and the full details in hovers.
+/// graph" lens on each reactive node, a "Preview" lens on each Ranvier.View component and the full details in hovers.
 module Ranvier.VSCode.Providers
 
 open Fable.Core
@@ -77,6 +77,40 @@ let codeLenses (settings: unit -> Settings.Settings) (changed: EventEmitter<obj>
                                          Command.Create($"$(type-hierarchy) {VertexKind.noun v.Kind} in graph", "ranvier.graph.focus", arguments = args)
                                      ) |]
                           | None -> [||]) |}
+
+    Exports.languages.registerCodeLensProvider.Invoke(fsharpFiles, provider)
+
+/// A lens on each Ranvier.View component of the file, behind ranvier.preview.codeLens: "▶ Preview" when its props file
+/// can be generated, "needs captured props" when a type in its props cannot be, and a note that runs nothing on a generic
+/// one. The server's ranvier.preview.list answers with the Ranvier analysis on or off, so the lens does not wait for it.
+let previewLenses (settings: unit -> Settings.Settings) (changed: EventEmitter<obj>) : Disposable =
+    let lensOf (uri: string) (c: Rfs.PreviewProtocol.Component) =
+        let args = [| box uri; box c.key |]
+
+        let command =
+            if c.reason = "generic" then
+                Command.Create("Preview: generic components are not previewable", "")
+            elif c.generatable then
+                Command.Create("▶ Preview", "ranvier.preview.show", arguments = args)
+            else
+                Command.Create("Preview: needs captured props", "ranvier.preview.needsCapture", arguments = args)
+
+        Exports.CodeLens(Vs.rangeOf c.at, command)
+
+    let provider: CodeLensProvider<CodeLens> =
+        !!{| onDidChangeCodeLenses = changed.event
+             provideCodeLenses =
+              fun (document: TextDocument) (_token: obj) ->
+                  if not (settings ()).PreviewCodeLens then
+                      Promise.lift [||]
+                  else
+                      let uri = string document.uri
+
+                      Client.previewList uri "file"
+                      |> Promise.map (fun answer ->
+                          match answer with
+                          | Ok(Some list) when not (isNull list.components) -> list.components |> Array.map (lensOf uri)
+                          | _ -> [||]) |}
 
     Exports.languages.registerCodeLensProvider.Invoke(fsharpFiles, provider)
 

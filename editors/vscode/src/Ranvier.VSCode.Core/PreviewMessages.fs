@@ -6,9 +6,11 @@ module W = Ranvier.View.Preview.Protocol
 module P = Rfs.PreviewProtocol
 
 /// To the panel: "component" (the previewed component: `key`, `label`, `target`, and `missing` for what a props file
-/// cannot build), "host" (`state` of building, starting, running, stopped or failed, with the host's `output` lines),
-/// then the host's own messages by their fields: "status" (`state`, `ms`, `diagnostics`, `detail`), "knobs" (`key`,
-/// `items`, `stylesheets`), "knob" (`path`, `value`), "log" (`path`, `args`, `at`) and "fault" (`message`)
+/// cannot build), "host" (`state` of building, starting, running, stopped or failed, with the host's `output` lines and
+/// `detail`, why it stopped or failed), then the host's own messages by their fields: "status" (`state`, `ms`,
+/// `diagnostics`, `detail`), "knobs" (`key`, `items`, `stylesheets`), "knob" (`path`, `value`), "log" (`path`, `args`,
+/// `at`) and "fault" (`message`). The extension sends "fault" too, with the props file's `path` when the generated file
+/// does not compile.
 type ToPanel =
     {| tag: string
        key: string

@@ -100,6 +100,10 @@ let pipePath (name: string) : string =
 let fullPath (path: string) : string =
     emitJsExpr path "require('path').resolve($0)"
 
+/// The full path of `path`, against the folder `from` when it is relative
+let resolveFrom (from: string) (path: string) : string =
+    emitJsExpr (from, path) "require('path').resolve($0, $1)"
+
 /// The parts joined with the platform's separator
 let join (parts: string[]) : string =
     emitJsExpr parts "require('path').join(...$0)"

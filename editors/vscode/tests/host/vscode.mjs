@@ -108,7 +108,12 @@ export function createVscode() {
   const languages = {
     providers: {},
     registerCodeActionsProvider: (selector, provider) => { languages.providers.codeActions = provider; return new Disposable(() => {}); },
-    registerCodeLensProvider: (selector, provider) => { languages.providers.codeLens = provider; return new Disposable(() => {}); },
+    // `codeLens` is the first provider registered (the graph's), `codeLenses` every one in order
+    registerCodeLensProvider: (selector, provider) => {
+      (languages.providers.codeLenses ??= []).push(provider);
+      languages.providers.codeLens ??= provider;
+      return new Disposable(() => {});
+    },
     registerHoverProvider: (selector, provider) => { languages.providers.hover = provider; return new Disposable(() => {}); },
     getDiagnostics: () => diagnostics,
     onDidChangeDiagnostics: event(),

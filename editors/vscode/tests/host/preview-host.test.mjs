@@ -141,13 +141,15 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     const first = hostsBefore();
     await host.start(folder, project, "App.Widgets.counter", propsFile, true);
     const fake = dotnet.hosts[first];
-    const buildCall = dotnet.spawns.find((s) => s.args[0] === "build");
+    // run.mjs's earlier tests spawn too: the spawns of this folder are this test's
+    const buildCall = dotnet.spawns.find((s) => s.args[0] === "build" && s.args[1].startsWith(folder.fsPath));
     check(JSON.stringify(buildCall?.args) === JSON.stringify(["build", join(folder.fsPath, "Preview.Host.fsproj"), "-c", "Debug", "-nologo"]), `the harness is built in Debug (${buildCall?.args?.join(" ")})`);
     const pipe = fake?.argv?.[fake.argv.indexOf("-pipe") + 1] ?? "";
     const argv = [join(folder.fsPath, "bin", "Debug", "net10.0", "Preview.Host.dll"), "-project", project.path, "-props", join(folder.fsPath, "props"), "-open", "App.Widgets.counter", "-pipe", pipe, "-css"];
     check(JSON.stringify(fake?.argv) === JSON.stringify(argv), `the host gets the exact argv, the path with a space as one argument (${JSON.stringify(fake?.argv)})`);
     check(/^ranvier-preview-[0-9a-f]{16}$/.test(pipe), `the pipe is ranvier-preview-<16 hex> (${pipe})`);
-    check(dotnet.spawns.indexOf(buildCall) < dotnet.spawns.findIndex((s) => s.args[0] !== "build"), "the build runs before the host");
+    const hostCall = dotnet.spawns.findIndex((s) => s.args[0] !== "build" && s.args[0].startsWith(folder.fsPath));
+    check(!!buildCall && dotnet.spawns.indexOf(buildCall) < hostCall, "the build runs before the host");
     check(JSON.stringify(seen.states) === JSON.stringify(["building", "starting", "running"]), `building, starting, then running (${seen.states.join(", ")})`);
     check(seen.lines.includes("Build succeeded.") && channel.lines.some((l) => l.includes("Build succeeded.")), "the build output reaches onOutput and the Ranvier channel");
 

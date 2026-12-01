@@ -1,0 +1,323 @@
+// The preview commands of dist/extension.js against the stub server's ranvier.preview.list and ranvier.preview.generate,
+// the fake workspace.fs and fake-preview-host.mjs: the contributions, the lens, show (the harness, the props file and the
+// host), regeneration on save, the rule for a generated file that fails, and what the panel is told.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (condition, ms = 10000) => {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) return false;
+    await wait(10);
+  }
+  return true;
+};
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+export async function runPreviewTests({ root, vscode, fake, calls, server, check, dotnet, extension, manifest }) {
+  await dotnet.ready;
+  const decode = (bytes) => (bytes ? new TextDecoder().decode(bytes) : undefined);
+  const sha8 = (s) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 8);
+  const executed = (id) => calls.executed.filter((c) => c.id === id);
+  // JSON text with each object's keys sorted: Fickl writes an anonymous record's fields in name order
+  const same = (a, b) => {
+    const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+    return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+  };
+  const previewPanels = () => calls.panels.filter((p) => p.viewType === "ranvier.preview");
+
+  // What package.json contributes
+  const ids = manifest.contributes.commands.map((c) => c.command);
+  for (const id of ["ranvier.preview.show", "ranvier.preview.pick", "ranvier.preview.restart", "ranvier.preview.resetState", "ranvier.preview.needsCapture"])
+    check(ids.includes(id), `package.json contributes ${id}`);
+  const settings = manifest.contributes.configuration.properties;
+  check(settings["ranvier.preview.codeLens"]?.type === "boolean" && settings["ranvier.preview.codeLens"].default === true, "ranvier.preview.codeLens is on by default");
+  check(settings["ranvier.preview.target"]?.default === "native" && JSON.stringify(settings["ranvier.preview.target"].enum) === '["native"]', "ranvier.preview.target is native, the one value");
+  check(settings["ranvier.preview.hostVersion"]?.type === "string" && settings["ranvier.preview.hostVersion"].default === "", "ranvier.preview.hostVersion is empty by default");
+  check(settings["ranvier.preview.stylesheets"]?.type === "array" && JSON.stringify(settings["ranvier.preview.stylesheets"].default) === "[]", "ranvier.preview.stylesheets is empty by default");
+  const logLimit = settings["ranvier.preview.logLimit"];
+  check(logLimit?.default === 500 && logLimit.minimum === 50 && logLimit.maximum === 5000, "ranvier.preview.logLimit is 500, within 50..5000");
+  const context = manifest.contributes.menus["editor/context"].find((m) => m.command === "ranvier.preview.show");
+  check(!!context && /editorLangId == fsharp/.test(context.when) && !/analysisOn/.test(context.when), `an editor/context entry shows the component at the cursor, whatever the analysis (${context?.when})`);
+
+  // The server: three components in Widgets.fs (one generatable, one needing captured props, one generic), one in
+  // Other.fs, and a file of another project
+  const project = { path: "/src/App.fsproj", name: "App", targetFramework: "net10.0", ranvierView: "Ranvier.View/0.9.0", hmr: null, cssBindings: false };
+  const at = (file, line) => ({ file, line, column: 4, endLine: line, endColumn: 11 });
+  const component = (key, label, file, line, more = {}) => ({ key, label, shape: "value", at: at(file, line), propsType: "App.Widgets.CounterProps", generatable: true, missing: [], reason: null, ...more });
+  const widgets = [
+    component("App.Widgets.counter", "counter", "/src/Widgets.fs", 5),
+    component("App.Widgets.Gauge", "Gauge", "/src/Widgets.fs", 12, { shape: "members", generatable: false, missing: [{ path: "engine", typeName: "App.IEngine", reason: "an interface" }] }),
+    component("App.Widgets.box", "box", "/src/Widgets.fs", 20, { generatable: false, reason: "generic" }),
+  ];
+  const others = [component("App.Other.panel", "panel", "/src/Other.fs", 3)];
+  const old = [component("Old.view", "view", "/src/Old/Old.fs", 2)];
+  server.commands["ranvier.preview.list"] = (request) => {
+    const file = vscode.Uri.parse(request.uri).fsPath;
+    if (file.startsWith("/src/Lib/")) return { protocol: 1, project: { ...project, path: "/src/Lib/Lib.fsproj", name: "Lib" }, components: [] };
+    if (file.startsWith("/src/Old/")) return { protocol: 1, project: { ...project, path: "/src/Old/Old.fsproj", name: "Old", ranvierView: "Ranvier.View/0.1.0" }, components: old };
+    if (request.scope === "project") return { protocol: 1, project, components: [...widgets, ...others] };
+    return { protocol: 1, project, components: file === "/src/Widgets.fs" ? widgets : file === "/src/Other.fs" ? others : [] };
+  };
+  const textOf = (key, tag) => `module RanvierPreview.${key.replaceAll(".", "_")}\n// ${tag}\n`;
+  const answer = (request, tag) => ({ protocol: 1, key: request.key, text: textOf(request.key, tag), hash: `hash ${tag}`, reason: null, stylesheets: [] });
+  let generated = 0;
+  let generate = (request) => answer(request, "first");
+  server.commands["ranvier.preview.generate"] = (request) => {
+    generated++;
+    return generate(request);
+  };
+
+  // The lens: one per component, from the list of the file, with the analysis off
+  const uri = "file:///src/Widgets.fs";
+  const widgetsDoc = fake.fsharpDocument("/src/Widgets.fs");
+  const lensProviders = vscode.languages.providers.codeLenses ?? [];
+  check(lensProviders.length === 2, `two lens providers, the graph's and the preview's (${lensProviders.length})`);
+  const previewLens = lensProviders[1];
+  const listsBefore = executed("ranvier.preview.list").length;
+  const lenses = (await previewLens?.provideCodeLenses(widgetsDoc, null)) ?? [];
+  const titles = lenses.map((l) => l.command?.title);
+  check(calls.contexts["ranvier.analysisOn"] === false, "the analysis is off here");
+  check(
+    JSON.stringify(titles) === JSON.stringify(["▶ Preview", "Preview: needs captured props", "Preview: generic components are not previewable"]),
+    `a lens per component, by what it can do (${titles.join(" | ")})`
+  );
+  check(lenses[0]?.command?.command === "ranvier.preview.show" && JSON.stringify(lenses[0].command.arguments) === JSON.stringify([uri, "App.Widgets.counter"]), "▶ Preview shows the component, by file and key");
+  check(lenses[1]?.command?.command === "ranvier.preview.needsCapture" && JSON.stringify(lenses[1].command.arguments) === JSON.stringify([uri, "App.Widgets.Gauge"]), "the captured-props lens says what is missing");
+  check(lenses.length === 3 && !lenses[2].command.command, "the generic lens runs nothing");
+  check(lenses[0]?.range?.start?.line === 4 && lenses[0].range.start.character === 4, "a lens sits on its component's 0-based line");
+  const listed = executed("ranvier.preview.list").slice(listsBefore);
+  check(listed.length === 1 && same(listed[0].args, [{ uri, scope: "file" }]),`the lens asks the file's list, the request as the one argument (${JSON.stringify(listed.map((c) => c.args))})`);
+
+  // Turning the setting off
+  let lensChanges = 0;
+  previewLens?.onDidChangeCodeLenses?.(() => lensChanges++);
+  const affects = (s) => s === "ranvier" || s === "ranvier.preview" || s === "ranvier.preview.codeLens";
+  fake.config["ranvier.preview.codeLens"] = false;
+  vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: affects });
+  const listsOff = executed("ranvier.preview.list").length;
+  const off = await previewLens?.provideCodeLenses(widgetsDoc, null);
+  check(lensChanges > 0, "turning ranvier.preview.codeLens off fires onDidChangeCodeLenses");
+  check(Array.isArray(off) && off.length === 0 && executed("ranvier.preview.list").length === listsOff, "and the lens list is empty, the server not asked");
+  fake.config["ranvier.preview.codeLens"] = true;
+  vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: affects });
+
+  // What a component that needs captured props lacks
+  await vscode.commands.executeCommand("ranvier.preview.needsCapture", uri, "App.Widgets.Gauge");
+  const need = calls.infos.at(-1) ?? "";
+  check(need.includes("Gauge") && need.includes("engine: an interface"), `needsCapture lists what is missing (${need})`);
+  await vscode.commands.executeCommand("ranvier.preview.show", uri, "App.Widgets.box");
+  check((calls.infos.at(-1) ?? "").includes("generic components are not previewable"), `a generic component is not shown (${calls.infos.at(-1)})`);
+
+  // A project with no known host: a warning, and nothing started
+  const hostsAtOld = dotnet.hosts.length;
+  await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Old/Old.fs", "Old.view");
+  check((calls.warnings.at(-1) ?? "").includes("no preview host is known for Ranvier.View/0.1.0") && dotnet.hosts.length === hostsAtOld && previewPanels().length === 0, `no known host is a warning (${calls.warnings.at(-1)})`);
+
+  // show: the harness and the props file, then the host
+  fake.files.set("/ext/media/preview-hosts.json", new Uint8Array(readFileSync(join(root, "media", "preview-hosts.json"))));
+  fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "App.Styles.sheet", "App.``odd sheet``", "/abs/theme.CSS"];
+  vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
+  dotnet.build = { lines: ["Build succeeded."], code: 0 };
+  dotnet.host = { protocol: "1.0" };
+  const writes = [];
+  const writeFile = vscode.workspace.fs.writeFile;
+  vscode.workspace.fs.writeFile = async (u, content) => {
+    writes.push({ path: u.fsPath, text: decode(content), spawns: dotnet.spawns.length });
+    return writeFile(u, content);
+  };
+  try {
+    const hostsBefore = dotnet.hosts.length;
+    const spawnsBefore = dotnet.spawns.length;
+    generate = (request) => answer(request, "show");
+    await vscode.commands.executeCommand("ranvier.preview.show", uri, "App.Widgets.counter");
+    const host = dotnet.hosts[hostsBefore];
+    const dir = `/src/.ionide/ranvier/preview/App-${sha8("/src/App.fsproj")}`;
+    const propsPath = `${dir}/props/App.Widgets.counter.fs`;
+    const asked = executed("ranvier.preview.generate").at(-1)?.args;
+    const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS")];
+    check(same(asked, [{ uri, key: "App.Widgets.counter", stylesheets: sheets }]),`show asks generate with the stylesheets, CSS files absolute (${JSON.stringify(asked)})`);
+    check((decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "").includes('Include="Ranvier.View.WebCore.Hmr" Version="0.2.0"'), "it writes the harness, with the table's host");
+    check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "show"), "and the props file");
+    const propsWrite = writes.find((w) => w.path === propsPath);
+    check(!!propsWrite && propsWrite.spawns === spawnsBefore, "before the build and the host");
+    const argOf = (h, flag) => h?.argv?.[h.argv.indexOf(flag) + 1];
+    check(argOf(host, "-open") === "App.Widgets.counter" && argOf(host, "-project") === "/src/App.fsproj", `then starts the host on the component (${host?.argv?.join(" ")})`);
+    const panel = previewPanels()[0];
+    check(previewPanels().length === 1 && (panel?.title ?? "").includes("counter"), `a preview panel opens, titled with the component (${panel?.title})`);
+    check(panel?.posted?.some((m) => m.tag === "component" && m.key === "App.Widgets.counter" && m.label === "counter" && m.target === "native"), "and is told the component");
+    if (!host || !panel) {
+      check(false, "the rest of the preview tests need a host and a panel");
+      return;
+    }
+
+    // A save waits for the host's status ready; an unchanged hash writes nothing
+    const g0 = generated;
+    vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+    await wait(150);
+    check(generated === g0, "a save before the host's status ready asks nothing yet");
+    host.send({ t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" });
+    await until(() => generated === g0 + 1, 2000);
+    await wait(50);
+    check(generated === g0 + 1, "it asks once the host is ready");
+    check(writes.filter((w) => w.path === propsPath).length === 1, "and an answer with the same hash is not written");
+
+    // Three saves 50 ms apart, each answer after 100 ms with another text
+    let n = 0;
+    let inFlight = 0;
+    let most = 0;
+    const slow = (request) => {
+      const i = ++n;
+      inFlight++;
+      most = Math.max(most, inFlight);
+      return new Promise((r) => setTimeout(() => { inFlight--; r(answer(request, `save ${i}`)); }, 100));
+    };
+    generate = slow;
+    let from = writes.length;
+    for (let i = 0; i < 3; i++) {
+      vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+      if (i < 2) await wait(50);
+    }
+    await until(() => inFlight === 0 && n > 0, 3000);
+    await wait(400);
+    const texts = (start) => writes.slice(start).filter((w) => w.path === propsPath).map((w) => w.text);
+    const askedTexts = (count, start = 0) => Array.from({ length: count }, (_, i) => textOf("App.Widgets.counter", `save ${start + i + 1}`));
+    check(most === 1, "a request in flight makes the next one wait");
+    check(n >= 2 && n <= 3, `three saves ask at most three times (${n})`);
+    check(JSON.stringify(texts(from)) === JSON.stringify(askedTexts(n)), `one write per distinct answer asked for, in order (${texts(from).length} writes for ${n} answers)`);
+    check(decode(fake.files.get(propsPath)) === askedTexts(n).at(-1), "and the file holds the last text");
+
+    // Five saves 10 ms apart, all within one request: the waiting ones make one more request
+    const n0 = n;
+    from = writes.length;
+    for (let i = 0; i < 5; i++) {
+      vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+      await wait(10);
+    }
+    await until(() => inFlight === 0 && n > n0 + 1, 3000);
+    await wait(300);
+    check(n - n0 === 2 && most === 1, `the saves made while a request was in flight make one request (${n - n0})`);
+    check(JSON.stringify(texts(from)) === JSON.stringify(askedTexts(2, n0)) && decode(fake.files.get(propsPath)) === askedTexts(2, n0).at(-1), "and the latest answer is the file's");
+
+    // A save of a file of another project asks nothing; one of another file of the project asks again
+    generate = (request) => answer(request, "other file");
+    const g1 = generated;
+    vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/Lib/Lib.fs"));
+    await wait(200);
+    check(generated === g1 && executed("ranvier.preview.list").at(-1)?.args?.[0]?.uri === "file:///src/Lib/Lib.fs", "a save in another project asks no props file, once its project is known");
+    vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/Other.fs"));
+    await until(() => generated === g1 + 1, 2000);
+    check(generated === g1 + 1 && executed("ranvier.preview.generate").at(-1)?.args?.[0]?.key === "App.Widgets.counter", "a save of another file of the project asks the open component's props again");
+    await wait(100);
+
+    // A failure naming the props file asks once more; a second one is the generator's bug
+    const propsDir = argOf(host, "-props");
+    const failingFile = propsDir + sep + "App.Widgets.counter.fs";
+    const diagnostics = [`${failingFile}(3,4): error FS0001: This expression was expected to have type 'int'`];
+    const failed = (ms, detail = "") => ({ t: "status", state: "failed", ms, diagnostics, detail });
+    const bugText = "the generated props file does not compile; this is a bug in Ranvier for F#";
+    const bugs = () => panel.posted.filter((m) => typeof m.message === "string" && m.message.includes(bugText));
+    generate = (request) => answer(request, "regenerated");
+    const g2 = generated;
+    host.send({ t: "status", state: "failed", ms: 5, diagnostics: ["/src/Widgets.fs(7,2): error FS0039: The value 'x' is not defined"], detail: "" });
+    await wait(150);
+    check(generated === g2, "a failure in the user's file asks nothing");
+    host.send(failed(12.5));
+    await until(() => generated > g2, 2000);
+    await wait(100);
+    check(generated === g2 + 1, `a failure naming props/<key>.fs asks generate once more (${generated - g2})`);
+    check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "regenerated"), "and writes the answer");
+    host.send(failed(12.5, "stylesheet App.Styles.sheet: boom"));
+    host.send({ t: "status", state: "waiting", ms: 3, diagnostics: [], detail: "waiting for the project to reload" });
+    await wait(200);
+    check(generated === g2 + 1 && bugs().length === 0, "the same failure repeated with a note, and a waiting status, ask nothing and show no bug");
+    host.send(failed(20));
+    await until(() => bugs().length > 0, 2000);
+    const bug = bugs()[0];
+    check(bug?.tag === "fault" && bug.message.includes(failingFile) && bug.path === failingFile, `the next failure on that file shows the generator-bug text with its path (${JSON.stringify(bug)})`);
+    check(generated === g2 + 1, "without asking again");
+    host.send(failed(30));
+    await wait(200);
+    check(generated === g2 + 1 && bugs().length === 1, "and the extension stops asking");
+    host.send({ t: "status", state: "applied", ms: 40, diagnostics: [], detail: "patch: Widgets.fs" });
+    host.send(failed(50));
+    await until(() => generated > g2 + 1, 2000);
+    check(generated === g2 + 2, "an applied status clears it: the next failure asks again");
+    await wait(100);
+
+    // Another component of the project opens in the running host, in the same panel
+    const hostsNow = dotnet.hosts.length;
+    generate = (request) => answer(request, "panel");
+    await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Other.fs", "App.Other.panel");
+    await until(() => host.received.some((m) => m.t === "open"), 2000);
+    const opened = host.received.find((m) => m.t === "open");
+    check(dotnet.hosts.length === hostsNow && opened?.key === "App.Other.panel" && opened.file === propsDir + sep + "App.Other.panel.fs", `another component of the project is opened in the running host (${JSON.stringify(opened)})`);
+    check(decode(fake.files.get(`${dir}/props/App.Other.panel.fs`)) === textOf("App.Other.panel", "panel"), "after its props file is written");
+    check(previewPanels().length === 1 && panel.title.includes("panel"), `in the same panel (${panel.title})`);
+
+    // With no arguments, the component at the cursor: the last one at or above it
+    const active = { document: fake.editor.document, selection: fake.editor.selection };
+    fake.editor.document = widgetsDoc;
+    fake.editor.selection = { active: new vscode.Position(7, 0) };
+    generate = (request) => answer(request, "cursor");
+    await vscode.commands.executeCommand("ranvier.preview.show");
+    fake.editor.document = active.document;
+    fake.editor.selection = active.selection;
+    check(executed("ranvier.preview.generate").at(-1)?.args?.[0]?.key === "App.Widgets.counter", "show with no arguments previews the component at the cursor");
+    await until(() => host.received.filter((m) => m.t === "open").length === 2, 2000);
+    check(host.received.filter((m) => m.t === "open").at(-1)?.key === "App.Widgets.counter", "in the running host");
+
+    // pick: the project's components
+    fake.quickPickAnswers.push((items) => items.find((i) => i.key === "App.Other.panel"));
+    await vscode.commands.executeCommand("ranvier.preview.pick");
+    const pickItems = calls.quickPicks.at(-1)?.items ?? [];
+    check(executed("ranvier.preview.list").some((c) => c.args[0].scope === "project" && c.args[0].uri === "file:///src/App.fs"), "pick asks the list of the active file's project");
+    check(pickItems.length === 4 && pickItems.some((i) => i.key === "App.Other.panel"), `and offers its components (${pickItems.length})`);
+    check(same(executed("ranvier.preview.generate").at(-1)?.args?.[0], { uri: "file:///src/Other.fs", key: "App.Other.panel", stylesheets: sheets }),"the one picked is shown from its own file");
+
+    // resetState and restart
+    await vscode.commands.executeCommand("ranvier.preview.resetState");
+    await until(() => host.received.some((m) => m.t === "reset"), 2000);
+    check(host.received.some((m) => m.t === "reset"), "resetState sends reset");
+    // The restarted host ignores close, so it lives for the 2 s grace after a stop
+    dotnet.host = { protocol: "1.0", linger: true };
+    const hostsRestart = dotnet.hosts.length;
+    await vscode.commands.executeCommand("ranvier.preview.restart");
+    await until(() => dotnet.hosts.length > hostsRestart, 5000);
+    dotnet.host = { protocol: "1.0" };
+    const restarted = dotnet.hosts.at(-1);
+    check(host.received.some((m) => m.t === "close") && argOf(restarted, "-open") === "App.Other.panel", `restart closes the host and starts another on the open component (${argOf(restarted, "-open")})`);
+
+    // Closing the panel closes the host; a save then asks nothing
+    panel.dispose();
+    await until(() => restarted.received.some((m) => m.t === "close"), 2000);
+    check(restarted.received.some((m) => m.t === "close"), "closing the panel closes the host");
+    const g3 = generated;
+    vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+    await wait(200);
+    check(generated === g3, "and a save asks nothing once the preview is closed");
+
+    // Shown again while the closed host is still on its way out: a new host, once the old one has gone
+    await vscode.commands.executeCommand("ranvier.preview.show", uri, "App.Widgets.counter");
+    const last = dotnet.hosts.at(-1);
+    check(!isAlive(restarted.pid) && !restarted.received.some((m) => m.t === "open"), "show soon after a close waits for the closing host, and sends it nothing");
+    check(previewPanels().length === 2 && last !== restarted && isAlive(last.pid) && argOf(last, "-open") === "App.Widgets.counter", "then opens a panel and a new host on the component");
+
+    // deactivate ends once every host has stopped
+    const stopping = extension.deactivate();
+    check(typeof stopping?.then === "function", "deactivate returns a promise");
+    await stopping;
+    check(!isAlive(last.pid), "that ends once the hosts have stopped");
+  } finally {
+    vscode.workspace.fs.writeFile = writeFile;
+  }
+}

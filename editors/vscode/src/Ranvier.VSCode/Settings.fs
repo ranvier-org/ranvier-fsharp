@@ -24,7 +24,16 @@ type Settings =
       CodeLens: bool
       Hover: bool
       CodeActions: bool
-      Trace: bool }
+      Trace: bool
+      /// The "▶ Preview" lens on each Ranvier.View component
+      PreviewCodeLens: bool
+      /// "native", the one target until the browser's
+      PreviewTarget: string
+      /// The Hmr version of the preview host, or "" for the project's own or the table's
+      PreviewHostVersion: string
+      /// CSS files (ending .css, relative to the workspace folder) and full names of F# values or functions giving CSS
+      PreviewStylesheets: string[]
+      PreviewLogLimit: int }
 
 let private clamp (low: int) (high: int) (value: int) = max low (min high value)
 
@@ -52,7 +61,12 @@ let read () : Settings =
       CodeLens = Vs.setting c "codeLens.showInGraph" false
       Hover = Vs.setting c "hover.details" false
       CodeActions = Vs.setting c "codeActions.enabled" true
-      Trace = Vs.setting c "trace" "off" = "requests" }
+      Trace = Vs.setting c "trace" "off" = "requests"
+      PreviewCodeLens = Vs.setting c "preview.codeLens" true
+      PreviewTarget = Vs.setting c "preview.target" "native" |> oneOf [ "native" ] "native"
+      PreviewHostVersion = (Vs.setting c "preview.hostVersion" "").Trim()
+      PreviewStylesheets = Vs.setting c "preview.stylesheets" [||] |> Array.filter (fun s -> not (System.String.IsNullOrWhiteSpace s))
+      PreviewLogLimit = Vs.setting c "preview.logLimit" 500 |> clamp 50 5000 }
 
 /// What the webview needs of them
 let viewOptions (s: Settings) : ViewOptions =

@@ -127,6 +127,32 @@
         "title": "Show in Reactive Graph",
         "category": "Ranvier",
         "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "ranvier.preview.show",
+        "title": "Preview the Component at the Cursor",
+        "category": "Ranvier",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ranvier.preview.pick",
+        "title": "Preview a Component…",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.preview.restart",
+        "title": "Restart the Preview Host",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.preview.resetState",
+        "title": "Reset the Preview's State",
+        "category": "Ranvier"
+      },
+      {
+        "command": "ranvier.preview.needsCapture",
+        "title": "Why the Component Needs Captured Props",
+        "category": "Ranvier"
       }
     ],
     "menus": {
@@ -146,6 +172,14 @@
         {
           "command": "ranvier.node.details",
           "when": "editorLangId == fsharp"
+        },
+        {
+          "command": "ranvier.preview.show",
+          "when": "editorLangId == fsharp"
+        },
+        {
+          "command": "ranvier.preview.needsCapture",
+          "when": "false"
         }
       ],
       "editor/title": [
@@ -165,6 +199,11 @@
           "command": "ranvier.node.details",
           "when": "editorLangId == fsharp && ranvier.analysisOn",
           "group": "navigation@91"
+        },
+        {
+          "command": "ranvier.preview.show",
+          "when": "editorLangId == fsharp",
+          "group": "navigation@92"
         }
       ],
       "view/title": [
@@ -370,6 +409,42 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "Turn on the extension's keybindings: `Ctrl+Alt+H` holds and `Ctrl+Alt+J` toggles every Ranvier hint, and `Ctrl+Alt+G` shows the node at the cursor in the graph."
+        },
+        "ranvier.preview.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Add a \"▶ Preview\" code lens above each Ranvier.View component. It asks the server (`ranvier.preview.list`) for the file's components, whether the Ranvier analysis is on or off."
+        },
+        "ranvier.preview.target": {
+          "type": "string",
+          "enum": [
+            "native"
+          ],
+          "enumDescriptions": [
+            "The component renders in its own native window."
+          ],
+          "default": "native",
+          "description": "Where a preview renders."
+        },
+        "ranvier.preview.hostVersion": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The version of `Ranvier.View.WebCore.Hmr` the preview host uses. Empty: the version the project references, else the one built for the project's Ranvier.View."
+        },
+        "ranvier.preview.stylesheets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Stylesheets for every preview, applied in order: CSS files (ending `.css`, relative to the workspace folder), or the full names of F# values of type `string` or functions of type `unit -> string` that give CSS text, such as `MyApp.Styles.sheet`."
+        },
+        "ranvier.preview.logLimit": {
+          "type": "number",
+          "default": 500,
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "The callback calls the preview's log keeps."
         },
         "ranvier.trace": {
           "type": "string",

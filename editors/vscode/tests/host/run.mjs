@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createVscode } from "./vscode.mjs";
 import { runPreviewHarnessTests } from "./preview-harness.test.mjs";
 import { createFakeDotnet, runPreviewHostTests } from "./preview-host.test.mjs";
+import { runPreviewTests } from "./preview.test.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -268,6 +269,9 @@ check(calls.statusBar.text.includes("no server"), `a server without the commands
 
 // The preview harness writer
 await runPreviewHarnessTests({ vscode, fake, check });
+
+// The preview lens and commands, through the extension
+await runPreviewTests({ root, vscode, fake, calls, server, check, dotnet, extension, manifest });
 
 // The preview host manager
 await runPreviewHostTests({ vscode, check, dotnet });

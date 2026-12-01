@@ -8,7 +8,8 @@ open Ranvier.VSCode.Graph
 
 module P = Rfs.GraphProtocol
 
-let private show<'T> (items: 'T[]) (placeholder: string) : JS.Promise<'T option> =
+/// A quick pick of `items`, matching their descriptions and details too; the result is the item picked
+let show<'T> (items: 'T[]) (placeholder: string) : JS.Promise<'T option> =
     let options: QuickPickOptions =
         !!{| placeHolder = placeholder
              matchOnDescription = true

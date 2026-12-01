@@ -11,6 +11,7 @@ open Fable.Core.JsInterop
 open Vscode
 
 module P = Rfs.GraphProtocol
+module PP = Rfs.PreviewProtocol
 
 [<RequireQualifiedAccess>]
 type Availability =
@@ -77,6 +78,22 @@ let graph (scope: string) (uri: string) (maxNodes: int) : JS.Promise<Result<P.Gr
 let details (kind: string) (at: P.Range) : JS.Promise<Result<P.Details option, string>> =
     let request: P.DetailsRequest = {| kind = kind; at = at |}
     run<P.Details> P.DetailsCommand [| box request |]
+
+/// The previewable components of the file, or with scope "project" of its project's files, and the project. The server
+/// answers whether the analysis is on or off: None means no loaded project holds the file, or it is a signature file.
+let previewList (uri: string) (scope: string) : JS.Promise<Result<PP.ListAnswer option, string>> =
+    let request: PP.ListRequest = {| uri = uri; scope = scope |}
+    run<PP.ListAnswer> PP.ListCommand [| box request |]
+
+/// The props file of the component `key` of the file, with the stylesheets as the server takes them: CSS files as
+/// absolute paths, F# names as written
+let previewGenerate (uri: string) (key: string) (stylesheets: string[]) : JS.Promise<Result<PP.GenerateAnswer option, string>> =
+    let request: PP.GenerateRequest =
+        {| uri = uri
+           key = key
+           stylesheets = stylesheets |}
+
+    run<PP.GenerateAnswer> PP.GenerateCommand [| box request |]
 
 /// ranvier.hold or ranvier.toggle, with the switches named, or every switch
 let press (command: string) (switches: obj) : JS.Promise<unit> =
