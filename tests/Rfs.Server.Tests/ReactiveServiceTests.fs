@@ -1483,10 +1483,18 @@ let tests =
                   let commands = [ for c in advertised.AsArray() -> c.GetValue<string>() ]
                   Expect.equal
                       commands
-                      [ "ranvier.hold"; "ranvier.toggle"; "ranvier.status"; "ranvier.graph"; "ranvier.details" ]
+                      [ "ranvier.hold"
+                        "ranvier.toggle"
+                        "ranvier.status"
+                        "ranvier.graph"
+                        "ranvier.details"
+                        "ranvier.preview.list"
+                        "ranvier.preview.generate" ]
                       "every command, in that order"
 
-                  // An advertised command is one the server routes: with the analysis off each is answered, with null
+                  // An advertised command is one the server routes: with the analysis off each is answered, with null.
+                  // The preview commands answer a list and a generation with it off (PreviewCommandTests); with no file
+                  // named and no project loaded they answer null as well.
                   for c in commands do
                       let! answer = execute lsp c null |> within
                       Expect.isNull answer $"%s{c} is answered with null"

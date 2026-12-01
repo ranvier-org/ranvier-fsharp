@@ -20,7 +20,7 @@ let dir = Path.Combine(repoRoot, "tests", "fixtures", "PreviewView")
 let fsproj = Path.Combine(dir, "PreviewView.fsproj")
 
 /// A fixture needs a restore (project.assets.json) to load: runs one when the file is missing or older than the project.
-let private ensureRestored () =
+let internal ensureRestored () =
     let assets = Path.Combine(dir, "obj", "project.assets.json")
     let stale () = File.GetLastWriteTimeUtc fsproj > File.GetLastWriteTimeUtc assets
 

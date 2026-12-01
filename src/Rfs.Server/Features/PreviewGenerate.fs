@@ -207,7 +207,7 @@ let rec private typeText (named: bool) (t: FSharpType) : string option =
         None
 
 /// The type for a reason's text: as source writes it, or as FCS formats it.
-let private display (t: FSharpType) =
+let display (t: FSharpType) =
     match attempt None (fun () -> typeText false t) with
     | Some text -> text
     | None -> attempt "?" (fun () -> t.Format(FSharpDisplayContext.Empty))

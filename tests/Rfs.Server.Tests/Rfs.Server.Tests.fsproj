@@ -42,6 +42,7 @@
     <Compile Include="ReactiveServiceTests.fs" />
     <Compile Include="PreviewFindTests.fs" />
     <Compile Include="PreviewGenerateTests.fs" />
+    <Compile Include="PreviewCommandTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
