@@ -78,11 +78,11 @@ let hostVersions
     if setting <> "" then
         Result.Ok
             {| hmr = setting
-               preview = (if rowPreview <> "" then rowPreview else setting)
+               preview = rowPreview
                traced = traced |}
-    elif own <> "" && rowPreview <> "" then
+    elif own <> "" then
         Result.Ok {| hmr = own; preview = rowPreview; traced = traced |}
-    elif rowHmr <> "" && rowPreview <> "" then
+    elif rowHmr <> "" then
         Result.Ok {| hmr = rowHmr; preview = rowPreview; traced = traced |}
     else
         missing
@@ -114,9 +114,14 @@ let private program =
 /// stylesheet, for one), which a function that reads a file beside the assembly needs.
 let private projectText (project: PP.Project) (versions: {| hmr: string; preview: string; traced: bool |}) =
     let suffix = if versions.traced then ".Traced" else ""
+    // With no preview version the Hmr package's own dependency brings the Preview it was built with
+    let previewLine =
+        if versions.preview = "" then
+            ""
+        else
+            $"    <PackageReference Include=\"Ranvier.View.Preview{suffix}\" Version=\"{escape versions.preview}\" />"
 
-    String.concat
-        "\n"
+    let lines =
         [ "<Project Sdk=\"Microsoft.NET.Sdk\">"
           "  <PropertyGroup>"
           "    <OutputType>Exe</OutputType>"
@@ -130,7 +135,7 @@ let private projectText (project: PP.Project) (versions: {| hmr: string; preview
           "  <ItemGroup>"
           $"    <ProjectReference Include=\"{escape project.path}\" />"
           $"    <PackageReference Include=\"Ranvier.View.WebCore.Hmr{suffix}\" Version=\"{escape versions.hmr}\" />"
-          $"    <PackageReference Include=\"Ranvier.View.Preview{suffix}\" Version=\"{escape versions.preview}\" />"
+          previewLine
           "  </ItemGroup>"
           "  <Target Name=\"CopyProjectOutput\" AfterTargets=\"Build\">"
           "    <PropertyGroup>"
@@ -142,8 +147,9 @@ let private projectText (project: PP.Project) (versions: {| hmr: string; preview
           "    </ItemGroup>"
           "    <Copy SourceFiles=\"@(_ProjectOutputNew)\" DestinationFiles=\"@(_ProjectOutputNew->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')\" />"
           "  </Target>"
-          "</Project>"
-          "" ]
+          "</Project>" ]
+
+    (lines |> List.filter (fun l -> l <> "") |> String.concat "\n") + "\n"
 
 /// Writes the harness for `project` under `root`'s `.ionide/ranvier/preview/`, only where a file's text differs, and
 /// returns its folder

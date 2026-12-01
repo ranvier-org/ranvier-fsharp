@@ -43,7 +43,9 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     const set = pick(project, "9.9.9");
     check(ok(set) && value(set).hmr === "9.9.9" && value(set).preview === "0.1.0" && value(set).traced === false, "the setting gives the Hmr version, and the row the preview's");
     const bare = pick({ ...project, ranvierView: "Ranvier.View/0.7.0" }, "9.9.9");
-    check(ok(bare) && value(bare).hmr === "9.9.9" && value(bare).preview === "9.9.9", "the setting with no row stands for both");
+    check(ok(bare) && value(bare).hmr === "9.9.9" && !value(bare).preview, "the setting with no row leaves the preview version out");
+    const ownBare = pick({ ...project, ranvierView: "Ranvier.View/0.7.0", hmr: "Ranvier.View.WebCore.Hmr/0.1.7" }, "");
+    check(ok(ownBare) && value(ownBare).hmr === "0.1.7" && !value(ownBare).preview, "the project's own Hmr with no row leaves it out too");
     const own = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.1.7" }, "");
     check(ok(own) && value(own).hmr === "0.1.7" && value(own).preview === "0.1.0", "the project's own Hmr, with the row's preview");
     const row = pick(project, "");
@@ -82,6 +84,11 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     const oddProj = text(`${oddFolder.fsPath}/Preview.Host.fsproj`) ?? "";
     check(oddProj.includes('Include="C:\\src\\R&amp;D &lt;x&gt;\\&quot;Lib&quot;.fsproj"'), "the path is XML-escaped");
     check(oddProj.includes('"Ranvier.View.WebCore.Hmr.Traced"') && oddProj.includes('"Ranvier.View.Preview.Traced"'), "a traced project uses the traced packages");
+
+    // With no preview version the project has no explicit Preview reference: Hmr's dependency brings it
+    const lean = await H.write(rootUri, { ...project, path: "C:\src\Lean\Lean.fsproj" }, { hmr: "0.2.0", preview: "", traced: false });
+    const leanProj = text(`${lean.fsPath}/Preview.Host.fsproj`) ?? "";
+    check(leanProj.includes('"Ranvier.View.WebCore.Hmr"') && !leanProj.includes("Ranvier.View.Preview"), "no preview version, no Preview reference");
 
     // A second write changes nothing
     const writes = [];
