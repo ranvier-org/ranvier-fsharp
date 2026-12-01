@@ -54,6 +54,65 @@ let private needsText (c: PP.Component) : string =
     else
         $"{c.label} needs captured props, since these cannot be generated: " + String.concat "; " entries
 
+/// ranvier.preview.restart: writes the harness again and starts a new host on the open component. Once that host is
+/// ready, the props file is asked for again.
+let restart () : JS.Promise<unit> =
+    match PreviewSession.current () with
+    | None ->
+        Vs.info "No preview is open."
+        Promise.lift ()
+    | Some s ->
+        promise {
+            let! table = hostTable ()
+
+            match PreviewHarness.hostVersions s.Project (PreviewSession.settings ()).PreviewHostVersion table with
+            | Error message -> Vs.warn message
+            | Ok versions ->
+                let! folder = PreviewHarness.write s.Root s.Project versions
+                s.Again <- true
+                do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
+        }
+
+/// ranvier.preview.resetState: the host sets every knob back to its generated value
+let resetState () : JS.Promise<unit> =
+    match PreviewSession.current () with
+    | Some s -> s.Host.send (PreviewSession.json {| t = "reset" |})
+    | None -> Vs.info "No preview is open."
+
+    Promise.lift ()
+
+/// What the panel asks of the open preview
+let private fromPanel (message: FromPanel) : unit =
+    let toHost (frame: obj) =
+        match PreviewSession.current () with
+        | Some s -> s.Host.send (PreviewSession.json frame)
+        | None -> ()
+
+    match message.tag with
+    | "set" when not (isNull message.path) && not (isNull message.value) ->
+        toHost {| t = "set"; path = message.path; value = message.value |}
+    | "reset" -> toHost {| t = "reset" |}
+    | "resize" when message.width > 0 && message.height > 0 ->
+        toHost
+            {| t = "resize"
+               width = message.width
+               height = message.height
+               scale = (if message.scale > 0. then message.scale else 1.) |}
+    | "front" -> toHost {| t = "front" |}
+    | "restart" ->
+        restart ()
+        |> Promise.catch (fun error -> Vs.warn $"The preview host did not restart: {Node.errorText (box error)}")
+        |> ignore
+    | "reveal" when not (isNull message.file) ->
+        Vs.reveal
+            {| file = message.file
+               line = message.line
+               column = message.column
+               endLine = message.line
+               endColumn = message.column |}
+        |> ignore
+    | _ -> ()
+
 /// Writes the harness and the props file of the component, then opens it: in the open preview's host when it is the
 /// project's and runs (or is starting), else in a host started now. The session of another project ends, and its host
 /// stops.
@@ -91,14 +150,17 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                         | None -> false
 
                     PreviewSession.start uri c.key c.label project root folder host answer.hash |> ignore
-                    PreviewPanel.show c.label PreviewSession.close
+                    PreviewPanel.show c.label fromPanel PreviewSession.close
 
                     PreviewPanel.post
                         {| toPanel "component" with
                             key = c.key
                             label = c.label
                             target = s.PreviewTarget
-                            missing = c.missing |}
+                            missing = c.missing
+                            limit = s.PreviewLogLimit |}
+
+                    PreviewSession.unresolved answer
 
                     if reuse then
                         host.send (PreviewSession.json {| t = "open"; key = c.key; file = propsFile |})
@@ -219,33 +281,7 @@ let needsCapture (uri: string) (key: string) : JS.Promise<unit> =
         | None when list.IsSome -> Vs.info $"There is no Ranvier.View component {key} in this file."
         | None -> ())
 
-/// ranvier.preview.restart: writes the harness again and starts a new host on the open component. Once that host is
-/// ready, the props file is asked for again.
-let restart () : JS.Promise<unit> =
-    match PreviewSession.current () with
-    | None ->
-        Vs.info "No preview is open."
-        Promise.lift ()
-    | Some s ->
-        promise {
-            let! table = hostTable ()
-
-            match PreviewHarness.hostVersions s.Project (PreviewSession.settings ()).PreviewHostVersion table with
-            | Error message -> Vs.warn message
-            | Ok versions ->
-                let! folder = PreviewHarness.write s.Root s.Project versions
-                s.Again <- true
-                do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
-        }
-
-/// ranvier.preview.resetState: the host sets every knob back to its generated value
-let resetState () : JS.Promise<unit> =
-    match PreviewSession.current () with
-    | Some s -> s.Host.send (PreviewSession.json {| t = "reset" |})
-    | None -> Vs.info "No preview is open."
-
-    Promise.lift ()
-
 let init (extensionUri: Uri) (current: unit -> Settings.Settings) : unit =
     extension <- Some extensionUri
     PreviewSession.init current
+    PreviewPanel.init extensionUri

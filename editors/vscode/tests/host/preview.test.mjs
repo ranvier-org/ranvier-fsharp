@@ -1,7 +1,7 @@
 // The preview commands of dist/extension.js against the stub server's ranvier.preview.list and ranvier.preview.generate,
 // the fake workspace.fs and fake-preview-host.mjs: the contributions, the lens, show (the harness, the props file and the
-// host), regeneration on save, the rule for a generated file that fails, and what the panel is told. The preview
-// settings' normalisation is checked on Fickl's Settings.js, bundled with `vscode` left to the fake.
+// host), regeneration on save, the rule for a generated file that fails, and what the panel is told and asks. The
+// preview settings' normalisation is checked on Fickl's Settings.js, bundled with `vscode` left to the fake.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import Module from "node:module";
@@ -163,6 +163,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
   // show: the harness and the props file, then the host
   fake.files.set("/ext/media/preview-hosts.json", new Uint8Array(readFileSync(join(root, "media", "preview-hosts.json"))));
   fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "App.Styles.sheet", "App.``odd sheet``", "/abs/theme.CSS"];
+  fake.config["ranvier.preview.logLimit"] = 50;
   vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
   dotnet.build = { lines: ["Build succeeded."], code: 0 };
   dotnet.host = { protocol: "1.0" };
@@ -191,6 +192,11 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(argOf(host, "-open") === "App.Widgets.counter" && argOf(host, "-project") === "/src/App.fsproj", `then starts the host on the component (${host?.argv?.join(" ")})`);
     const panel = previewPanels()[0];
     check(previewPanels().length === 1 && (panel?.title ?? "").includes("counter"), `a preview panel opens, titled with the component (${panel?.title})`);
+    check(/script-src 'nonce-[A-Za-z0-9]{32}'/.test(panel?.webview?.html ?? "") && panel.webview.html.includes("/ext/dist/preview.js") && panel.webview.html.includes("/ext/dist/preview.css"), "its page loads the preview script under a nonce, and its stylesheet");
+    check(panel?.options?.enableScripts === true, "with scripts on");
+    check(panel?.posted?.length === 0, `nothing is posted before the webview says it is ready (${panel?.posted?.length})`);
+    panel?.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(10);
     check(panel?.posted?.some((m) => m.tag === "component" && m.key === "App.Widgets.counter" && m.label === "counter" && m.target === "native"), "and is told the component");
     if (!host || !panel) {
       check(false, "the rest of the preview tests need a host and a panel");
@@ -207,6 +213,52 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     await wait(50);
     check(generated === g0 + 1, "it asks once the host is ready");
     check(writes.filter((w) => w.path === propsPath).length === 1, "and an answer with the same hash is not written");
+
+    // The panel: the host's messages, and what the panel asks of the host
+    const knobItem = { path: "count", label: "count", kind: "int", item: null, choices: [], value: "3", readOnly: false, signal: true };
+    host.sendMany([
+      { t: "knobs", key: "App.Widgets.counter", items: [knobItem], stylesheets: ["App.Styles.sheet"] },
+      { t: "knob", path: "count", value: "4" },
+      ...Array.from({ length: 55 }, (_, i) => ({ t: "log", path: "onTick", args: [String(i)], at: 1000 + i })),
+    ]);
+    await until(() => panel.posted.filter((m) => m.tag === "log").length === 55, 3000);
+    check(panel.posted.some((m) => m.tag === "knobs" && m.items?.[0]?.value === "3") && panel.posted.some((m) => m.tag === "knob" && m.value === "4"), "the host's knobs reach the panel");
+    check(panel.posted.filter((m) => m.tag === "log").length === 55, "and its log");
+    panel.webview.onDidReceiveMessage.fire({ tag: "set", path: "count", value: "5" });
+    panel.webview.onDidReceiveMessage.fire({ tag: "resize", width: 768, height: 1024, scale: 1 });
+    panel.webview.onDidReceiveMessage.fire({ tag: "front" });
+    await until(() => host.received.some((m) => m.t === "front"), 2000);
+    check(host.received.some((m) => m.t === "set" && m.path === "count" && m.value === "5"), "a knob the panel sets is sent to the host");
+    check(host.received.some((m) => m.t === "resize" && m.width === 768 && m.height === 1024 && m.scale === 1), "and so are a resize");
+    check(host.received.some((m) => m.t === "front"), "and Bring to front");
+    panel.webview.onDidReceiveMessage.fire({ tag: "reveal", file: "/src/Widgets.fs", line: 7, column: 2 });
+    await wait(20);
+    const shownAt = calls.shown.at(-1);
+    check(shownAt?.document?.fileName === "/src/Widgets.fs" && shownAt.options?.selection?.start?.line === 6 && shownAt.options.selection.start.character === 2, "a reveal opens the file at the diagnostic's 1-based line and 0-based column");
+
+    // A hidden webview is gone: nothing is posted until it loads again, and then all it needs is
+    panel.visible = false;
+    panel.onDidChangeViewState.fire({ webviewPanel: panel });
+    const hiddenAt = panel.posted.length;
+    host.send({ t: "log", path: "onHidden", args: [], at: 2000 });
+    await wait(150);
+    check(panel.posted.length === hiddenAt, `nothing is posted while it is hidden (${panel.posted.length - hiddenAt})`);
+    panel.visible = true;
+    panel.onDidChangeViewState.fire({ webviewPanel: panel });
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    const replay = panel.posted.slice(hiddenAt);
+    check(replay[0]?.tag === "component" && replay[0].key === "App.Widgets.counter" && replay[0].limit === 50, `a webview that loads again is told the component first, with the log limit (${JSON.stringify(replay[0])})`);
+    check(replay.some((m) => m.tag === "host" && m.state === "running"), "then the host's state");
+    check(replay.find((m) => m.tag === "knobs")?.items?.[0]?.value === "5", "the knobs, with the values set since");
+    const replayed = replay.filter((m) => m.tag === "log");
+    check(replayed.length === 50 && replayed[0].args[0] === "6" && replayed.at(-1).path === "onHidden", `the last ranvier.preview.logLimit log entries (${replayed.length})`);
+    check(replay.findIndex((m) => m.tag === "log") > replay.findIndex((m) => m.tag === "knobs"), "the log last");
+    panel.webview.onDidReceiveMessage.fire({ tag: "clearLog" });
+    const clearedAt = panel.posted.length;
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    check(panel.posted.length > clearedAt && !panel.posted.slice(clearedAt).some((m) => m.tag === "log"), "a cleared log is not posted again");
 
     // Three saves 50 ms apart, each answer after 100 ms with another text
     let n = 0;
@@ -368,13 +420,18 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
 
     // Another component of the project opens in the running host, in the same panel
     const hostsNow = dotnet.hosts.length;
-    generate = (request) => answer(request, "panel");
+    const unresolved = [{ name: "App.Styles.gone", reason: "no value App.Styles.gone" }];
+    generate = (request) => ({ ...answer(request, "panel"), stylesheets: unresolved });
+    const postedAtOpen = panel.posted.length;
     await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Other.fs", "App.Other.panel");
     await until(() => host.received.some((m) => m.t === "open"), 2000);
     const opened = host.received.find((m) => m.t === "open");
     check(dotnet.hosts.length === hostsNow && opened?.key === "App.Other.panel" && opened.file === propsDir + sep + "App.Other.panel.fs", `another component of the project is opened in the running host (${JSON.stringify(opened)})`);
     check(decode(fake.files.get(`${dir}/props/App.Other.panel.fs`)) === textOf("App.Other.panel", "panel"), "after its props file is written");
     check(previewPanels().length === 1 && panel.title.includes("panel"), `in the same panel (${panel.title})`);
+    const atOpen = panel.posted.slice(postedAtOpen);
+    check(atOpen.some((m) => m.tag === "component" && m.key === "App.Other.panel"), "which is told the component");
+    check(atOpen.some((m) => m.tag === "unresolved" && same(m.unresolved, unresolved)), `and the stylesheets the generator could not resolve (${JSON.stringify(atOpen.find((m) => m.tag === "unresolved"))})`);
 
     // With no arguments, the component at the cursor: the last one declared at or above its line. The editor's lines
     // are 0-based and the server's 1-based: counter is on 0-based line 4, Gauge on 11
@@ -409,14 +466,20 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     await vscode.commands.executeCommand("ranvier.preview.resetState");
     await until(() => host.received.some((m) => m.t === "reset"), 2000);
     check(host.received.some((m) => m.t === "reset"), "resetState sends reset");
+    panel.webview.onDidReceiveMessage.fire({ tag: "reset" });
+    await until(() => host.received.filter((m) => m.t === "reset").length === 2, 2000);
+    check(host.received.filter((m) => m.t === "reset").length === 2, "and so does the panel's reset");
     // The restarted host ignores close, so it lives for the 2 s grace after a stop
     dotnet.host = { protocol: "1.0", linger: true };
     const hostsRestart = dotnet.hosts.length;
+    const postedAtRestart = panel.posted.length;
     await vscode.commands.executeCommand("ranvier.preview.restart");
     await until(() => dotnet.hosts.length > hostsRestart, 5000);
     dotnet.host = { protocol: "1.0" };
     const restarted = dotnet.hosts.at(-1);
     check(host.received.some((m) => m.t === "close") && argOf(restarted, "-open") === "App.Other.panel", `restart closes the host and starts another on the open component (${argOf(restarted, "-open")})`);
+    const progress = panel.posted.slice(postedAtRestart).filter((m) => m.tag === "host").map((m) => `${m.state}: ${(m.output ?? []).join(" | ")}`);
+    check(progress.some((p) => p.startsWith("building: ") && p.includes("Build succeeded.")), `the build's output shows in the panel as it comes (${progress.join("; ")})`);
 
     // Closing the panel closes the host; a save then asks nothing
     panel.dispose();

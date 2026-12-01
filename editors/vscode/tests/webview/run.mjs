@@ -1,9 +1,11 @@
 // Loads dist/webview.js into jsdom, with acquireVsCodeApi recording what the view posts, then drives it with the
-// messages the host sends (Messages.ToView) and checks what it draws and asks for.
+// messages the host sends (Messages.ToView) and checks what it draws and asks for. preview.test.mjs does the same for
+// the preview panel, dist/preview.js.
 import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runPreviewTests } from "./preview.test.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const bundle = readFileSync(join(root, "dist", "webview.js"), "utf8");
@@ -263,6 +265,9 @@ const shift = (g, by) => {
   check(all.drawn === 2000 && near.drawn > 0 && near.drawn < 600, `all of it, then a neighbourhood (${all.drawn}, ${near.drawn})`);
   check(near.ms < all.ms, `a neighbourhood of 2000 vertices draws faster than all of them (${near.ms.toFixed(0)} ms vs ${all.ms.toFixed(0)} ms)`);
 }
+
+// The preview panel
+await runPreviewTests({ root, check });
 
 console.log(`webview: ${passes} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

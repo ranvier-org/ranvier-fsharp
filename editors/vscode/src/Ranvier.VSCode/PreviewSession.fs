@@ -49,6 +49,10 @@ type internal Session =
       mutable Retry: Retry
       /// The last failure the retry rule acted on: its `ms` and diagnostics
       mutable Acted: string
+      /// The panel was shown the host's output in the last 200 ms
+      mutable Shown: bool
+      /// Output came since, and is due in the panel when the 200 ms end
+      mutable Due: bool
       mutable Closed: bool }
 
 let mutable private read: unit -> Settings.Settings = Settings.read
@@ -96,6 +100,10 @@ let generate (uri: string) (key: string) (root: string) : JS.Promise<Result<PP.G
 /// Forgets the project of each file saved so far: a new preview asks again
 let forgetProjects () : unit = projects.Clear()
 
+/// Shows the panel the stylesheets of the setting that the answer says the generator could not resolve
+let unresolved (answer: PP.GenerateAnswer) : unit =
+    PreviewPanel.post {| toPanel "unresolved" with unresolved = (if isNull answer.stylesheets then [||] else answer.stylesheets) |}
+
 let private endSession (s: Session) : unit =
     s.Closed <- true
 
@@ -125,16 +133,20 @@ let rec private regenerate (s: Session) : unit =
             |> Promise.bind (fun answer ->
                 match answer with
                 | _ when s.Closed -> Promise.lift ()
-                // writeProps compares with the text on disk, so a forced answer that is already there writes nothing
-                | Ok(Some a) when not (isNull a.text) && (force || a.hash <> s.Hash) ->
-                    PreviewHarness.writeProps s.Folder s.Key a.text
-                    |> Promise.map (fun _ -> s.Hash <- a.hash)
-                | Ok(Some a) when isNull a.text ->
+                | Ok(Some a) when not (isNull a.text) ->
+                    unresolved a
+
+                    // writeProps compares with the text on disk, so a forced answer that is already there writes nothing
+                    if force || a.hash <> s.Hash then
+                        PreviewHarness.writeProps s.Folder s.Key a.text
+                        |> Promise.map (fun _ -> s.Hash <- a.hash)
+                    else
+                        Promise.lift ()
+                | Ok(Some a) ->
                     let text = notMade a.reason
                     Client.log $"[preview] {text}"
                     PreviewPanel.post {| toPanel "fault" with message = text |}
                     Promise.lift ()
-                | Ok(Some _) -> Promise.lift ()
                 | Ok None ->
                     Client.log $"""[preview] {notMade ("no loaded project holds " + s.Uri)}"""
                     Promise.lift ()
@@ -229,9 +241,29 @@ let private hostChanged (s: Session) (state: string) : unit =
             output = s.Host.Output
             detail = s.Host.Reason |}
 
+/// The progress of a build or a start: the host's output, in the panel at once, then at most every 200 ms
+let rec private progress (s: Session) : unit =
+    if s.Shown then
+        s.Due <- true
+    elif isCurrent s && (s.Host.State = "building" || s.Host.State = "starting") then
+        s.Shown <- true
+        s.Due <- false
+        hostChanged s s.Host.State
+
+        JS.setTimeout
+            (fun () ->
+                s.Shown <- false
+
+                if s.Due then
+                    progress s)
+            200
+        |> ignore
+
+/// The host's events, for the session's life: the host itself lives on, for the next session of its project
 let private subscribe (s: Session) : unit =
     s.Subscriptions.Add(s.Host.onMessage |> Observable.subscribe (fun frame -> if isCurrent s then received s frame))
     s.Subscriptions.Add(s.Host.onState |> Observable.subscribe (fun state -> if isCurrent s then hostChanged s state))
+    s.Subscriptions.Add(s.Host.onOutput |> Observable.subscribe (fun _ -> if isCurrent s then progress s))
 
 /// Starts the session of the component `key` (`label`) of the file `uri`, on `host`, whose props file in `folder` has
 /// `hash`. The open session ends, and its host stops when it is another one.
@@ -268,6 +300,8 @@ let internal start
           Force = false
           Retry = Clear
           Acted = null
+          Shown = false
+          Due = false
           Closed = false }
 
     session <- Some next

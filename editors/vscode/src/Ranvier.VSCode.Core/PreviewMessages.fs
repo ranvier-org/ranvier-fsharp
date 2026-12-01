@@ -5,9 +5,10 @@ module Ranvier.VSCode.PreviewMessages
 module W = Ranvier.View.Preview.Protocol
 module P = Rfs.PreviewProtocol
 
-/// To the panel: "component" (the previewed component: `key`, `label`, `target`, and `missing` for what a props file
-/// cannot build), "host" (`state` of building, starting, running, stopped or failed, with the host's `output` lines and
-/// `detail`, why it stopped or failed), then the host's own messages by their fields: "status" (`state`, `ms`,
+/// To the panel: "component" (the previewed component: `key`, `label`, `target`, `missing` for what a props file
+/// cannot build, and `limit`, the log entries kept), "host" (`state` of building, starting, running, stopped or failed,
+/// with the host's `output` lines and `detail`, why it stopped or failed), "unresolved" (the stylesheets of the setting
+/// the generator could not resolve, with why), then the host's own messages by their fields: "status" (`state`, `ms`,
 /// `diagnostics`, `detail`), "knobs" (`key`, `items`, `stylesheets`), "knob" (`path`, `value`), "log" (`path`, `args`,
 /// `at`) and "fault" (`message`). The extension sends "fault" too, with the props file's `path` when the generated file
 /// does not compile.
@@ -28,11 +29,13 @@ type ToPanel =
        value: string
        args: string[]
        at: float
-       message: string |}
+       message: string
+       limit: int
+       unresolved: {| name: string; reason: string |}[] |}
 
 /// From the panel: "ready" (once mounted), "set" (knob `path` to the JSON text `value`), "reset", "restart", "resize"
-/// (`width` and `height` in logical pixels at `scale`), "front", "reveal" (open `file` at `line` and `column`) and
-/// "clearLog"
+/// (`width` and `height` in logical pixels at `scale`), "front", "reveal" (open `file` at the 1-based `line` and the
+/// 0-based `column`, as PreviewWire.diagnosticAt gives them) and "clearLog"
 type FromPanel =
     {| tag: string
        path: string
@@ -61,7 +64,9 @@ let toPanel (tag: string) : ToPanel =
        value = null
        args = Unchecked.defaultof<_>
        at = 0.
-       message = null |}
+       message = null
+       limit = 0
+       unresolved = Unchecked.defaultof<_> |}
 
 let fromPanel (tag: string) : FromPanel =
     {| tag = tag
