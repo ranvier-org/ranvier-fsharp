@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+The component preview: a Ranvier.View component renders in its own window, with props generated from its props type, and reloads as you save.
+- the "▶ Preview" lens, and the commands **Preview the Component at the Cursor**, **Preview a Component…**, **Restart the Preview Host** and **Reset the Preview's State**;
+- a panel beside the editor, with the host's status and each reload's time, compile errors linked to their source, a control for each prop, a log of the callbacks' calls, window sizes, and buttons to reset the state and restart the host;
+- the settings `ranvier.preview.codeLens`, `ranvier.preview.target`, `ranvier.preview.hostVersion`, `ranvier.preview.stylesheets` and `ranvier.preview.logLimit`;
+- a harness project under `.ionide/ranvier/preview/`, so nothing is added to the previewed project.
+
+It needs a ranvierautocomplete release with the `ranvier.preview.list` and `ranvier.preview.generate` commands, the .NET 10 SDK, and a project on Ranvier.View 0.9.0, for which it uses `Ranvier.View.WebCore.Hmr` 0.2.0 and `Ranvier.View.Preview` 0.1.0.
+
 ## 0.1.1
 
 The Marketplace listing: an icon, a banner, a shorter description and screenshots in the README. The extension itself is unchanged.
