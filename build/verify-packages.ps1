@@ -192,6 +192,9 @@ if (-not $OnlineOnly) {
                 Assert-True ($entries -contains 'tools/net10.0/any/FSharp.Compiler.Service.dll') "$id missing FSharp.Compiler.Service.dll"
                 Assert-True ($entries -contains 'tools/net10.0/any/Rfs.Reactive.dll') "$id missing Rfs.Reactive.dll"
                 Assert-True (-not ($entries -contains 'tools/net10.0/any/Microsoft.NET.StringTools.dll')) "$id must not bundle copy-local Microsoft.NET.StringTools.dll"
+                if ($id -eq 'Ranvier.AutoComplete') {
+                    Assert-True ($entries -contains 'tools/net10.0/any/FSharp.DependencyManager.Nuget.dll') "$id missing its NuGet script resolver"
+                }
                 if ($id -eq 'Ranvier.FSharp.Agent') {
                     Assert-True ($entries -contains 'tools/net10.0/any/ModelContextProtocol.Core.dll') "$id missing ModelContextProtocol.Core.dll"
                     Assert-True ($entries -contains 'tools/net10.0/any/Ranvier.Terminal.dll') "$id missing Ranvier.Terminal.dll (rfs tui)"
