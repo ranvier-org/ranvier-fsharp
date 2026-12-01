@@ -81,12 +81,24 @@ let connect (path: string) : Socket =
     emitJsExpr path "require('net').connect($0)"
 
 /// Where a .NET NamedPipeServerStream of this name listens: \\.\pipe\<name> on Windows, else the Unix socket
-/// <Path.GetTempPath()>CoreFxPipe_<name>, the temporary folder being Node's os.tmpdir()
+/// <Path.GetTempPath()>CoreFxPipe_<name>. On Unix, Path.GetTempPath() is TMPDIR with a trailing slash, or /tmp/ without
+/// it; Node's os.tmpdir() reads TMP and TEMP too, so it can name another folder.
 let pipePath (name: string) : string =
     if isWindows then
         "\\\\.\\pipe\\" + name
     else
-        emitJsExpr name "require('path').join(require('os').tmpdir(), 'CoreFxPipe_' + $0)"
+        let temp: string = emitJsExpr () "process.env.TMPDIR"
+
+        let folder =
+            if System.String.IsNullOrEmpty temp then "/tmp/"
+            elif temp.EndsWith "/" then temp
+            else temp + "/"
+
+        folder + "CoreFxPipe_" + name
+
+/// The full path of `path`, against the working folder when it is relative
+let fullPath (path: string) : string =
+    emitJsExpr path "require('path').resolve($0)"
 
 /// The parts joined with the platform's separator
 let join (parts: string[]) : string =

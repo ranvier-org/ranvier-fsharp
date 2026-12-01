@@ -3,19 +3,18 @@
 // `build ...`: prints RANVIER_FAKE_CONFIG's `lines` and exits with its `code`.
 //
 // `<Preview.Host.dll> -pipe <name> ...`: a preview host. It listens on the pipe the real host would create (\\.\pipe\<name>
-// on Windows, <tmpdir>/CoreFxPipe_<name> elsewhere), sends `hello` to each client, and speaks the frames of
-// Ranvier.View.Preview.Protocol. It reports to the test over the control socket RANVIER_FAKE_CONTROL, as JSON lines, and
-// takes the test's orders there.
+// on Windows, elsewhere <Path.GetTempPath()>CoreFxPipe_<name>, that is $TMPDIR or /tmp/), sends `hello` to each client,
+// and speaks the frames of Ranvier.View.Preview.Protocol. It reports to the test over the control socket
+// RANVIER_FAKE_CONTROL, as JSON lines, and takes the test's orders there.
 //
 // Config: `protocol` (hello's, "1.0" by default), `linger` (ignore `close`), `child` (start a child process that lives
 // until killed), `knobs` (the knobs a `restore` is applied to: a value whose JSON type differs from the knob's kind is
 // rejected, as a host whose props type changed rejects it), `exitAtStart` (exit with that code before listening).
-// Orders: `send` a message, `print` lines, `drop` the client's connection, `exit` with a code.
+// Orders: `send` a message, `sendMany` messages in one write, `garbage` (a frame of an unknown kind), `print` lines,
+// `drop` the client's connection, `exit` with a code.
 import { spawn } from "node:child_process";
 import { unlinkSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const config = JSON.parse(process.env.RANVIER_FAKE_CONFIG || "{}");
@@ -57,7 +56,9 @@ const kindOf = (json) => {
 
 function runHost() {
   const name = args[args.indexOf("-pipe") + 1];
-  const path = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `CoreFxPipe_${name}`);
+  // .NET's Path.GetTempPath() on Unix: $TMPDIR with a trailing slash, else /tmp/
+  const temp = process.env.TMPDIR ? (process.env.TMPDIR.endsWith("/") ? process.env.TMPDIR : process.env.TMPDIR + "/") : "/tmp/";
+  const path = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : `${temp}CoreFxPipe_${name}`;
   const control = connect(process.env.RANVIER_FAKE_CONTROL);
   let exiting = false;
   const report = (event) => { if (!exiting) control.write(JSON.stringify(event) + "\n"); };
@@ -107,6 +108,8 @@ function runHost() {
       const order = JSON.parse(buffered.slice(0, newline));
       buffered = buffered.slice(newline + 1);
       if (order.send) send(order.send);
+      if (order.sendMany) client?.write(Buffer.concat(order.sendMany.map(encode)));
+      if (order.garbage) client?.write(Buffer.from([1, 0, 0, 0, 9, 0]));
       if (order.print) for (const line of order.print) console.log(line);
       if (order.drop) client?.destroy();
       if (order.exit !== undefined) exit(order.exit);

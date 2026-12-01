@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
 import Module from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -57,6 +57,8 @@ export function createFakeDotnet() {
             send: (message) => order({ send: message }),
             print: (lines) => order({ print: lines }),
             drop: () => order({ drop: true }),
+            sendMany: (messages) => order({ sendMany: messages }),
+            garbage: () => order({ garbage: true }),
             exit: (code) => order({ exit: code }),
           };
           dotnet.hosts.push(host);
@@ -125,9 +127,11 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
       { path: "shown", label: "shown", kind: "readonly", item: null, choices: [], value: "Some 1", readOnly: true, signal: false },
     ];
 
-    // One host per project path
+    // One host per project file, by its full path, and on Windows whatever the case
     const host = H.forProject(project.path);
-    check(host === H.forProject(project.path) && host !== H.forProject(project.path + ".other"), "forProject keeps one host per project path");
+    const roundabout = [scratch, "My App", "..", "My App", "App.fsproj"].join(sep);
+    check(host === H.forProject(project.path) && host === H.forProject(roundabout) && host !== H.forProject(project.path + ".other"), "forProject keeps one host per project file");
+    if (process.platform === "win32") check(host === H.forProject(project.path.toUpperCase()) && host === H.forProject(project.path.toLowerCase()), "whatever the case on Windows");
     check(host.State === "stopped", `a new host is stopped (${host.State})`);
     const seen = watch(host);
 
@@ -284,28 +288,144 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     check(crashed.State === "stopped" && crashed.Output.length === 50 && crashed.Output[0] === "line 11" && crashed.Output.at(-1) === "line 60", `another exit is stopped with the last 50 lines (${crashed.State}, ${crashed.Output.length})`);
     check(dotnet.hosts.length === crashedAt + 1, "and no restart");
 
-    // A host that asks for a restart at each start is not restarted a sixth time within a minute
+    // A host that asks for a restart before it is ready, at each start, is not restarted a sixth time
     const looping = H.forProject(join(scratch, "Loop", "Loop.fsproj"));
     dotnet.host = { exitAtStart: 3 };
     const loopAt = dotnet.hosts.length;
     await looping.start(vscode.Uri.file(join(scratch, "Loop-77777777")), { ...project, path: join(scratch, "Loop", "Loop.fsproj") }, "Loop.view", "", false);
     await wait(300);
-    check(looping.State === "failed" && looping.Reason === "the preview host asked for a restart 6 times within a minute" && dotnet.hosts.length - loopAt === 6, `a restart loop fails after 6 hosts (${looping.State}: ${looping.Reason}, ${dotnet.hosts.length - loopAt})`);
+    check(looping.State === "failed" && looping.Reason === "the preview host asked for a restart 6 times before it was ready" && dotnet.hosts.length - loopAt === 6, `a restart loop fails after 6 hosts (${looping.State}: ${looping.Reason}, ${dotnet.hosts.length - loopAt})`);
     dotnet.host = { protocol: "1.0" };
 
-    // The Unix pipe path: <tmpdir>/CoreFxPipe_<name>, where .NET's NamedPipeServerStream listens
+    // Restarts of a host that was ready are healthy: seven in a row are all followed
+    const healthy = H.forProject(join(scratch, "Healthy", "Healthy.fsproj"));
+    const healthyAt = dotnet.hosts.length;
+    await healthy.start(vscode.Uri.file(join(scratch, "Healthy-99999999")), { ...project, path: join(scratch, "Healthy", "Healthy.fsproj") }, "Healthy.view", "", false);
+    for (let i = 0; i < 7 && healthy.State === "running"; i++) {
+      dotnet.hosts[healthyAt + i].send({ t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" });
+      await until(() => healthy.Ready);
+      dotnet.hosts[healthyAt + i].exit(3);
+      await until(() => dotnet.hosts.length > healthyAt + i + 1 || healthy.State === "failed");
+      await until(() => healthy.State === "running" || healthy.State === "failed");
+    }
+    check(healthy.State === "running" && dotnet.hosts.length - healthyAt === 8, `seven restarts after ready are followed (${healthy.State}: ${healthy.Reason}, ${dotnet.hosts.length - healthyAt} hosts)`);
+    await healthy.stop();
+
+    // Two starts that overlap: the later one wins, and no build or host is left untracked
+    const overlap = H.forProject(join(scratch, "Overlap", "Overlap.fsproj"));
+    const overlapFolder = vscode.Uri.file(join(scratch, "Overlap-12121212"));
+    const overlapProject = { ...project, path: join(scratch, "Overlap", "Overlap.fsproj") };
+    const opened = (from) => dotnet.hosts.slice(from).map((h) => h.argv[h.argv.indexOf("-open") + 1]);
+    const overlapAt = dotnet.hosts.length;
+    let from = dotnet.hosts.length;
+    let buildsFrom = builds(overlapFolder);
+    await Promise.all([overlap.start(overlapFolder, overlapProject, "A", "", false), overlap.start(overlapFolder, overlapProject, "B", "", false)]);
+    await wait(300);
+    check(builds(overlapFolder) - buildsFrom === 1 && JSON.stringify(opened(from)) === '["B"]' && overlap.Key === "B" && overlap.State === "running", `two starts with nothing running: the later one alone builds and runs (${builds(overlapFolder) - buildsFrom} builds, ${JSON.stringify(opened(from))}, ${overlap.Key}, ${overlap.State})`);
+    from = dotnet.hosts.length;
+    buildsFrom = builds(overlapFolder);
+    await Promise.all([overlap.start(overlapFolder, overlapProject, "C", "", false), overlap.start(overlapFolder, overlapProject, "D", "", false)]);
+    await wait(300);
+    check(builds(overlapFolder) - buildsFrom === 1 && JSON.stringify(opened(from)) === '["D"]' && overlap.Key === "D" && overlap.State === "running", `two starts while a host runs: the later one alone builds and runs (${builds(overlapFolder) - buildsFrom} builds, ${JSON.stringify(opened(from))}, ${overlap.Key}, ${overlap.State})`);
+    check(await until(() => dotnet.hosts.slice(overlapAt).filter((h) => isAlive(h.pid)).length === 1, 3000), "one host runs");
+    // and a stop after a start that waits for the old host ends that start
+    from = dotnet.hosts.length;
+    const late = overlap.start(overlapFolder, overlapProject, "E", "", false);
+    await overlap.stop();
+    await late;
+    await wait(300);
+    check(dotnet.hosts.length === from && overlap.State === "stopped" && builds(overlapFolder) - buildsFrom === 1, `a stop wins over the start before it (${dotnet.hosts.length - from} hosts, ${overlap.State})`);
+
+    // From the restore to status ready, a knobs does not replace the restored values; a knob and a set still update them
+    const guarded = H.forProject(join(scratch, "Guard", "Guard.fsproj"));
+    const guardedSeen = watch(guarded);
+    const guardKnobs = [knobs[0], knobs[1], { ...knobs[0], path: "size", label: "size", value: "2" }];
+    const ready = { t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" };
+    const restoredBy = (fake) => Object.fromEntries((fake.received[0]?.values ?? []).map((v) => [v.path, v.value]));
+    const guardAt = dotnet.hosts.length;
+    await guarded.start(vscode.Uri.file(join(scratch, "Guard-13131313")), { ...project, path: join(scratch, "Guard", "Guard.fsproj") }, "Guard.view", "", false);
+    const g1 = dotnet.hosts[guardAt];
+    g1.send(ready);
+    g1.send({ t: "knobs", key: "Guard.view", items: guardKnobs, stylesheets: [] });
+    await until(() => guarded.Ready && guardedSeen.messages.some((m) => m.t === "knobs"));
+    guarded.send(json({ t: "set", path: "count", value: "4" }));
+    await until(() => g1.received.some((m) => m.t === "set"));
+    // The next host rejects count and answers the restore with its default, before it is ready
+    dotnet.host = { protocol: "1.0", knobs: [{ ...knobs[0], kind: "string", value: "\"\"" }, knobs[1], guardKnobs[2]] };
+    g1.exit(3);
+    await until(() => dotnet.hosts.length > guardAt + 1 && guardedSeen.messages.filter((m) => m.t === "knobs").length >= 2);
+    const g2 = dotnet.hosts[guardAt + 1];
+    g2.send({ t: "knob", path: "size", value: "3" });
+    guarded.send(json({ t: "set", path: "label", value: "\"z\"" }));
+    await until(() => guardedSeen.messages.some((m) => m.t === "knob") && g2.received.some((m) => m.t === "set"));
+    dotnet.host = { protocol: "1.0" };
+    g2.exit(3);
+    await until(() => dotnet.hosts.length > guardAt + 2 && dotnet.hosts[guardAt + 2].received.length > 0);
+    const g3 = dotnet.hosts[guardAt + 2];
+    const r3 = restoredBy(g3);
+    check(r3.count === "4" && r3.label === "\"z\"" && r3.size === "3", `a knobs before ready leaves the restored values, and a knob and a set update them (${JSON.stringify(r3)})`);
+    g3.send(ready);
+    g3.send({ t: "knobs", key: "Guard.view", items: [{ ...knobs[0], value: "9" }], stylesheets: [] });
+    await until(() => guarded.Ready && guardedSeen.messages.some((m) => m.t === "knobs" && m.items.some((i) => i.value === "9")));
+    g3.exit(3);
+    await until(() => dotnet.hosts.length > guardAt + 3 && dotnet.hosts[guardAt + 3].received.length > 0);
+    const r4 = restoredBy(dotnet.hosts[guardAt + 3]);
+    check(r4.count === "9" && !("label" in r4) && !("size" in r4), `after status ready, a knobs replaces them (${JSON.stringify(r4)})`);
+    await guarded.stop();
+
+    // A frame this extension cannot read drops the connection and fails the host, killed at once (this one would
+    // linger after a close)
+    const garbled = H.forProject(join(scratch, "Garbled", "Garbled.fsproj"));
+    dotnet.host = { protocol: "1.0", linger: true };
+    const garbledAt = dotnet.hosts.length;
+    await garbled.start(vscode.Uri.file(join(scratch, "Garbled-14141414")), { ...project, path: join(scratch, "Garbled", "Garbled.fsproj") }, "Garbled.view", "", false);
+    const garbledFake = dotnet.hosts[garbledAt];
+    const garbledAtMs = Date.now();
+    garbledFake.garbage();
+    garbledFake.garbage();
+    await until(() => garbled.State === "failed");
+    const gone = await until(() => !isAlive(garbledFake.pid), 3000);
+    const goneMs = Date.now() - garbledAtMs;
+    check(garbled.State === "failed" && String(garbled.Reason).startsWith("the preview host sent a frame this extension cannot read"), `an unreadable frame fails the host (${garbled.Reason})`);
+    check(gone && goneMs < 1500 && !garbledFake.received.some((m) => m.t === "close"), `without a close on the broken connection, and the host is killed at once (${goneMs} ms)`);
+    dotnet.host = { protocol: "1.0" };
+
+    // A subscriber that throws, and a knobs it cannot read, do not stop the frames after them
+    const sturdy = H.forProject(join(scratch, "Sturdy", "Sturdy.fsproj"));
+    const sturdySeen = watch(sturdy);
+    sturdy.onMessage.AddHandler((_, f) => { if (JSON.parse(f.fields[0]).detail === "boom") throw new Error("a subscriber's bug"); });
+    const sturdyAt = dotnet.hosts.length;
+    await sturdy.start(vscode.Uri.file(join(scratch, "Sturdy-15151515")), { ...project, path: join(scratch, "Sturdy", "Sturdy.fsproj") }, "Sturdy.view", "", false);
+    const applied = (detail) => ({ t: "status", state: "applied", ms: 0, diagnostics: [], detail });
+    dotnet.hosts[sturdyAt].sendMany([applied("boom"), { t: "knobs", key: "Sturdy.view", items: null, stylesheets: [] }, applied("after")]);
+    await until(() => sturdySeen.messages.some((m) => m.detail === "after"), 3000);
+    check(sturdySeen.messages.some((m) => m.detail === "after") && sturdy.State === "running", "a throwing subscriber and an unreadable knobs do not stop the frames after them");
+    check(channel.lines.some((l) => l.includes("a subscriber's bug")), "the subscriber's error is logged");
+    await sturdy.stop();
+
+    // The Unix pipe path: <Path.GetTempPath()>CoreFxPipe_<name>, where .NET's NamedPipeServerStream listens. .NET reads
+    // TMPDIR alone, then /tmp/; Node's os.tmpdir() reads TMP and TEMP too, so a TMP without TMPDIR tells them apart
     if (process.platform === "win32") {
       console.log("SKIP the Unix pipe path (Windows)");
     } else {
-      const unix = H.forProject(join(scratch, "Unix", "Unix.fsproj"));
-      const unixAt = dotnet.hosts.length;
-      await unix.start(vscode.Uri.file(join(scratch, "Unix-66666666")), { ...project, path: join(scratch, "Unix", "Unix.fsproj") }, "Unix.view", "", false);
-      const unixFake = dotnet.hosts[unixAt];
-      const name = unixFake.argv[unixFake.argv.indexOf("-pipe") + 1];
-      // The fake reports its connection over the control socket, which can arrive after the hello
-      await until(() => unixFake.connections > 0, 2000);
-      check(unixFake.path === join(tmpdir(), `CoreFxPipe_${name}`) && unix.State === "running" && unixFake.connections === 1, `the host is reached at <tmpdir>/CoreFxPipe_<name> (${unixFake.path})`);
-      await unix.stop();
+      const saved = { TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+      try {
+        const unix = H.forProject(join(scratch, "Unix", "Unix.fsproj"));
+        for (const [tmp, tmpDir, expected] of [[scratch, undefined, "/tmp/"], [undefined, scratch, scratch + "/"]]) {
+          if (tmp === undefined) delete process.env.TMP; else process.env.TMP = tmp;
+          if (tmpDir === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmpDir;
+          const unixAt = dotnet.hosts.length;
+          await unix.start(vscode.Uri.file(join(scratch, "Unix-66666666")), { ...project, path: join(scratch, "Unix", "Unix.fsproj") }, "Unix.view", "", false);
+          const unixFake = dotnet.hosts[unixAt];
+          const name = unixFake.argv[unixFake.argv.indexOf("-pipe") + 1];
+          // The fake reports its connection over the control socket, which can arrive after the hello
+          await until(() => unixFake.connections > 0, 2000);
+          check(unixFake.path === `${expected}CoreFxPipe_${name}` && unix.State === "running" && unixFake.connections === 1, `with TMP=${tmp} and TMPDIR=${tmpDir}, the host is reached at ${expected}CoreFxPipe_<name> (${unix.State}: ${unixFake.path})`);
+          await unix.stop();
+        }
+      } finally {
+        for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
     }
   } finally {
     if (H) await H.stopAll();

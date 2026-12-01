@@ -49,9 +49,10 @@ let private GraceMs = 2000
 [<Literal>]
 let private KeptLines = 50
 
-/// The restarts allowed within a minute: a host that exits with 3 once more is failed, not built and started again
+/// The restarts allowed in a row from hosts that exit with 3 before their `status ready`: one more is a crash loop,
+/// failed rather than built and started again. A host that was ready and then asks for a restart is not counted.
 [<Literal>]
-let private MaxRestarts = 5
+let private MaxEarlyRestarts = 5
 
 let private parse (text: string) : obj =
     emitJsExpr text "(() => { try { return JSON.parse($0); } catch (e) { return null; } })()"
@@ -114,9 +115,10 @@ let private runProcess (command: string) (args: string[]) (onLine: string -> uni
 /// or `failed`, with `Reason` and the last 50 lines of `Output` saying why it stopped or failed.
 /// <remarks>
 /// The host's exit code decides what follows: 3 rebuilds and starts it again, 2 (arguments, pipe or project refused) is
-/// `failed`, and any other code is `stopped`. A frame sent before the host's `hello` waits for it, and an `open` waits
-/// for its `status ready`: edits saved during the warm-up are part of the host's starting snapshot. Frames a host did
-/// not get when it ended are dropped; the knob values reach the next host through `restore`.
+/// `failed`, and any other code is `stopped`. The sixth 3 in a row from hosts that never sent `status ready` is
+/// `failed`. A frame sent before the host's `hello` waits for it, and an `open` waits for its `status ready`: edits
+/// saved during the warm-up are part of the host's starting snapshot. Frames a host did not get when it ended are
+/// dropped; the knob values reach the next host through `restore`.
 /// </remarks>
 [<AttachMembers>]
 type PreviewHost(projectPath: string) =
@@ -143,9 +145,24 @@ type PreviewHost(projectPath: string) =
     let mutable openFile: string = null
     // The key of the host's last `knobs`: the component whose knobs the panel shows
     let mutable shownKey: string = null
-    let mutable restarts: float list = []
+    // Exits with 3 in a row of hosts that never sent `status ready`
+    let mutable earlyRestarts = 0
+    // This process has sent `status ready`
+    let mutable wasReady = false
+    // The key of the `restore` this process got, until its `status ready`: until then a `knobs` of that key can predate
+    // the restore, and does not replace the values restored
+    let mutable restoring: string = null
+    // One more for each `start` and `stop`: a start that waited for the old process goes on only if none came after it
+    let mutable calls = 0
     let mutable starting: (unit -> unit) list = []
     let mutable ending: (unit -> unit) list = []
+
+    /// Runs a listener's call; a listener that throws is logged, and the host goes on
+    let safely (f: unit -> unit) =
+        try
+            f ()
+        with e ->
+            Client.log $"[preview] a listener failed: {e.Message}"
 
     let setState (next: string) (why: string) =
         reason <- why
@@ -153,7 +170,7 @@ type PreviewHost(projectPath: string) =
 
         if next <> state then
             state <- next
-            states.Trigger next
+            safely (fun () -> states.Trigger next)
 
         if next <> "building" && next <> "starting" then
             let waiters = starting
@@ -169,7 +186,7 @@ type PreviewHost(projectPath: string) =
             output.RemoveAt 0
 
         Client.log ("[preview] " + line)
-        lines.Trigger line
+        safely (fun () -> lines.Trigger line)
 
     let knobKey () = if isNull shownKey then openKey else shownKey
 
@@ -210,7 +227,8 @@ type PreviewHost(projectPath: string) =
                 if not item.readOnly && item.kind <> "readonly" then
                     values[item.path] <- item.value
 
-            memory[key] <- values
+            if key <> restoring then
+                memory[key] <- values
         | "knob" when not (isNull shownKey) -> (valuesOf shownKey)[string message?path] <- string message?value
         | _ -> ()
 
@@ -278,6 +296,17 @@ type PreviewHost(projectPath: string) =
         setState "failed" why
         halt ()
 
+    /// Ends the running process, if any; the promise ends with it
+    let stopProcess () : JS.Promise<unit> =
+        match child with
+        | None -> Promise.lift ()
+        | Some _ ->
+            Promise.create (fun resolve _ ->
+                ending <- ending @ [ resolve ]
+
+                if not stopping then
+                    halt ())
+
     let rec build () =
         match launch with
         | None -> ()
@@ -321,7 +350,9 @@ type PreviewHost(projectPath: string) =
             reader <- FrameReader()
             greeted <- false
             ready <- false
+            wasReady <- false
             restoreDue <- true
+            restoring <- null
             let name = "ranvier-preview-" + Node.randomHex 8
 
             let args =
@@ -359,7 +390,7 @@ type PreviewHost(projectPath: string) =
                     greeted <- false
                     ready <- false)
 
-            s.onData (fun chunk -> if gen = run && opened then received chunk)
+            s.onData (fun chunk -> if gen = run && opened && not stopping then received chunk)
 
             s.onClose (fun () ->
                 if gen = run then
@@ -384,13 +415,19 @@ type PreviewHost(projectPath: string) =
                 Error e.Message
 
         match frames with
-        | Error message -> fail $"the preview host sent a frame this extension cannot read: {message}"
+        | Error message ->
+            // The reader is unusable now, and a close would go down the broken connection: the kill comes at once
+            dropSocket ()
+            fail $"the preview host sent a frame this extension cannot read: {message}"
         | Ok frames ->
             let gen = run
 
             for frame in frames do
                 if gen = run && state <> "failed" && not stopping then
-                    handle frame
+                    try
+                        handle frame
+                    with e ->
+                        Client.log $"[preview] a message of the host could not be read: {e.Message}"
 
     and handle (frame: Frame) =
         let message =
@@ -402,7 +439,7 @@ type PreviewHost(projectPath: string) =
 
         match t with
         | "hello" ->
-            messages.Trigger frame
+            safely (fun () -> messages.Trigger frame)
 
             match versionProblem (string message?protocol) with
             | Some problem -> fail problem
@@ -412,20 +449,28 @@ type PreviewHost(projectPath: string) =
 
                 if restoreDue then
                     restoreDue <- false
-                    restoreFrame openKey |> Option.iter write
+
+                    match restoreFrame openKey with
+                    | Some restore ->
+                        write restore
+                        restoring <- openKey
+                    | None -> ()
 
                 flush ()
         | "status" ->
             if string message?state = "ready" then
                 ready <- true
+                wasReady <- true
+                earlyRestarts <- 0
+                restoring <- null
 
-            messages.Trigger frame
+            safely (fun () -> messages.Trigger frame)
             flush ()
         | "knobs"
         | "knob" ->
             remember message
-            messages.Trigger frame
-        | _ -> messages.Trigger frame
+            safely (fun () -> messages.Trigger frame)
+        | _ -> safely (fun () -> messages.Trigger frame)
 
     and exited (code: int) =
         child <- None
@@ -435,11 +480,11 @@ type PreviewHost(projectPath: string) =
         if stopping then
             finishStop ()
         elif code = 3 then
-            let now = Node.now ()
-            restarts <- now :: (restarts |> List.filter (fun at -> now - at < 60000.))
+            if not wasReady then
+                earlyRestarts <- earlyRestarts + 1
 
-            if restarts.Length > MaxRestarts then
-                setState "failed" $"the preview host asked for a restart {restarts.Length} times within a minute"
+            if earlyRestarts > MaxEarlyRestarts then
+                setState "failed" $"the preview host asked for a restart {earlyRestarts} times before it was ready"
             else
                 build ()
         elif code = 2 then
@@ -476,20 +521,28 @@ type PreviewHost(projectPath: string) =
     member _.PropsFile: string = openFile
 
     /// Builds the harness in `folder` and runs its host for `project`, opening `key` (whose props file, `propsFile`,
-    /// is written already), with the project's CSS extracted when `css`. A running host is stopped first. The promise
-    /// ends once the host has said `hello`, or has failed or stopped.
-    member this.start (folder: Uri) (project: PP.Project) (key: string) (propsFile: string) (css: bool) : JS.Promise<unit> =
+    /// is written already), with the project's CSS extracted when `css`. A running host is stopped first; a `start` or
+    /// `stop` called while it ends wins, and this one then starts nothing. The promise ends once the host has said
+    /// `hello`, or has failed or stopped, or once a later call has won.
+    member _.start (folder: Uri) (project: PP.Project) (key: string) (propsFile: string) (css: bool) : JS.Promise<unit> =
+        calls <- calls + 1
+        let call = calls
+
         promise {
-            do! this.stop ()
-            launch <- Some(folder, project, css)
-            openKey <- key
-            openFile <- propsFile
-            shownKey <- null
-            restarts <- []
-            pending.Clear()
-            do! Promise.create (fun resolve _ ->
-                starting <- resolve :: starting
-                build ())
+            do! stopProcess ()
+
+            if call = calls then
+                launch <- Some(folder, project, css)
+                openKey <- key
+                openFile <- propsFile
+                shownKey <- null
+                earlyRestarts <- 0
+                pending.Clear()
+
+                do!
+                    Promise.create (fun resolve _ ->
+                        starting <- starting @ [ resolve ]
+                        build ())
         }
 
     /// Writes a frame to the host, once it has said `hello`; an `open`, and what follows it, once it is ready too
@@ -501,25 +554,24 @@ type PreviewHost(projectPath: string) =
             flush ()
 
     /// Sends `close`, and kills the host's process tree if it still runs 2 s later. The promise ends with the process.
+    /// A `start` still waiting for the old process starts nothing.
     member _.stop() : JS.Promise<unit> =
-        match child with
-        | None -> Promise.lift ()
-        | Some _ ->
-            Promise.create (fun resolve _ ->
-                ending <- resolve :: ending
-
-                if not stopping then
-                    halt ())
+        calls <- calls + 1
+        stopProcess ()
 
 let private hosts = Dictionary<string, PreviewHost>()
 
-/// The host of the project file `projectPath`, made on first use and kept, with its knob values, for the session
+/// The host of the project file `projectPath`, made on first use and kept, with its knob values, for the session. The
+/// file is told by its full path, and on Windows whatever its case.
 let forProject (projectPath: string) : PreviewHost =
-    match hosts.TryGetValue projectPath with
+    let full = Node.fullPath projectPath
+    let key = if Node.isWindows then full.ToLowerInvariant() else full
+
+    match hosts.TryGetValue key with
     | true, host -> host
     | _ ->
         let host = PreviewHost projectPath
-        hosts[projectPath] <- host
+        hosts[key] <- host
         host
 
 /// Stops every host, as the extension deactivates
