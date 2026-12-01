@@ -55,8 +55,8 @@ let diagnosticTests =
         "Preview diagnostics"
         [ test "a positioned entry gives its file, line and column as the host sent them" {
               Expect.equal
-                  (PreviewWire.diagnosticAt "C:\a b\Counter.fs(12,5): error FS0001: x")
-                  (Some("C:\a b\Counter.fs", 12, 5))
+                  (PreviewWire.diagnosticAt @"C:\a b\Counter.fs(12,5): error FS0001: x")
+                  (Some(@"C:\a b\Counter.fs", 12, 5))
                   "a Windows path with a space"
 
               Expect.equal (PreviewWire.diagnosticAt "/src/a(b)/C.fs(3,0): warning: x (1,2): y") (Some("/src/a(b)/C.fs", 3, 0)) "parentheses in the path and the message"
@@ -66,6 +66,10 @@ let diagnosticTests =
               Expect.equal (PreviewWire.diagnosticAt "FSI did not evaluate Counter.fs") None "prose"
               Expect.equal (PreviewWire.diagnosticAt "C.fs(a,b): x") None "not numbers"
               Expect.equal (PreviewWire.diagnosticAt "") None "empty"
+              Expect.equal (PreviewWire.diagnosticAt "x(99999999999,1): m") None "a line past int"
+              Expect.equal (PreviewWire.diagnosticAt "x(1,99999999999): m") None "a column past int"
+              Expect.equal (PreviewWire.diagnosticAt "C.fs(1,2)") None "nothing after the position"
+              Expect.equal (PreviewWire.diagnosticAt "C.fs(1,2):x") None "no space after the colon"
           } ]
 
 let messageTests =
