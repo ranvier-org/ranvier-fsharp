@@ -21,7 +21,8 @@ open FSharp.Compiler.Text
 /// One previewable component.
 type Found =
     {
-        /// Namespace.Module.name for a value or function, the type's full name for a type.
+        /// Namespace.Module.name for a value or function (the module's full name, which FCS spells as compiled, and the
+        /// value's compiled name: the key the hot-reload host patches by), the type's full name for a type.
         Key: string
         Label: string
         /// "value", "function", "members" or "class".
@@ -29,7 +30,7 @@ type Found =
         Range: range
         /// None for unit props.
         Props: FSharpType option
-        /// A function's arguments, in order, without unit ones.
+        /// A function's named arguments, in order, without unit ones: a function of unit has none.
         Args: (string * FSharpType) list
         Symbol: FSharpSymbol
         /// False when the symbol, its props type or one of their enclosing entities is private or internal.
@@ -129,9 +130,9 @@ let private ofValue (v: FSharpMemberOrFunctionOrValue) (args: FSharpMemberOrFunc
             |> Option.defaultValue ""
 
         Some
-            { Key = owner + v.DisplayName
+            { Key = owner + v.CompiledName
               Label = v.DisplayName
-              Shape = if arguments.IsEmpty then "value" else "function"
+              Shape = if args.IsEmpty then "value" else "function"
               Range = v.DeclarationLocation
               Props = props
               Args = arguments

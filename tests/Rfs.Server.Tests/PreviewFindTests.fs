@@ -50,10 +50,12 @@ let private loaded =
          let results = graph.AllFileResults().GetAwaiter().GetResult()
          spec, results)
 
-let private shapes () =
+let private componentsIn (file: string) =
     let _, results = loaded.Force()
-    let key = results.Keys |> Seq.find (fun k -> Path.GetFileName k = "Shapes.fs")
+    let key = results.Keys |> Seq.find (fun k -> Path.GetFileName k = file)
     PreviewFind.find results[key].CheckResultsNotKept
+
+let private shapes () = componentsIn "Shapes.fs"
 
 [<Tests>]
 let tests =
@@ -110,6 +112,27 @@ let tests =
 
               for marker in [ "counter"; "card"; "Board"; "Panel"; "secret"; "listView" ] do
                   Expect.equal found["PreviewView.Shapes." + marker].Range.StartLine (lineOf marker) marker
+          }
+
+          test "keys are the compiled names the hot-reload host reads" {
+              // From the CLR: PreviewView.Keys+CounterModule, +Outer+Inner, and the property Renamed.
+              let keys = componentsIn "Keys.fs" |> List.map _.Key |> List.sort
+
+              Expect.equal
+                  keys
+                  [ "PreviewView.Keys.CounterModule.shared"
+                    "PreviewView.Keys.Outer.Inner.deep"
+                    "PreviewView.Keys.Renamed"
+                    "PreviewView.Keys.make" ]
+                  "Keys.fs"
+          }
+
+          test "a function of unit is a function with no arguments" {
+              let make = componentsIn "Keys.fs" |> List.find (fun f -> f.Key = "PreviewView.Keys.make")
+              Expect.equal make.Shape "function" "make ()"
+              Expect.isEmpty make.Args "no named arguments"
+              let original = componentsIn "Keys.fs" |> List.find (fun f -> f.Key = "PreviewView.Keys.Renamed")
+              Expect.equal original.Shape "value" "a value"
           }
 
           test "projectOf reads the view packages from the references" {

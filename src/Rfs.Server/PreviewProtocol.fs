@@ -32,6 +32,7 @@ type Component =
        key: string
        label: string
        // "value", "function", "members" or "class".
+       // A "function" with no args is a function of unit, called with ().
        shape: string
        at: Rfs.GraphProtocol.Range
        // The props type as the user writes it, or null for unit props.
