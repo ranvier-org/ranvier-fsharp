@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createVscode } from "./vscode.mjs";
 import { runPreviewHarnessTests } from "./preview-harness.test.mjs";
+import { createFakeDotnet, runPreviewHostTests } from "./preview-host.test.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -13,9 +14,13 @@ const fixture = JSON.parse(readFileSync(join(root, "tests", "fixtures", "graph.j
 const fake = createVscode();
 const { vscode, calls, server } = fake;
 
+// `dotnet`, spawned through child_process, is fake-preview-host.mjs
+const dotnet = createFakeDotnet();
 const load = Module._load;
 Module._load = function (request, ...rest) {
-  return request === "vscode" ? vscode : load.call(this, request, ...rest);
+  if (request === "vscode") return vscode;
+  if (request === "child_process" || request === "node:child_process") return dotnet.childProcess;
+  return load.call(this, request, ...rest);
 };
 const extension = Module.createRequire(import.meta.url)(join(root, "dist", "extension.js"));
 
@@ -263,6 +268,9 @@ check(calls.statusBar.text.includes("no server"), `a server without the commands
 
 // The preview harness writer
 await runPreviewHarnessTests({ vscode, fake, check });
+
+// The preview host manager
+await runPreviewHostTests({ vscode, check, dotnet });
 
 console.log(`host: ${passes} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

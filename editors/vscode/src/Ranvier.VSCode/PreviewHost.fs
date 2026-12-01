@@ -1,0 +1,527 @@
+/// The preview host of a project: the manager builds the harness PreviewHarness wrote, runs its `Preview.Host.dll` with
+/// a pipe, and talks to it with the frames of Ranvier.View.Preview.Protocol (the Hmr README's "Preview mode" is the
+/// contract). It keeps the knob values it sees, per component key, and restores them in the next host it starts.
+module Ranvier.VSCode.PreviewHost
+
+open System.Collections.Generic
+open Fable.Core
+open Fable.Core.JsInterop
+open Vscode
+open Ranvier.View.Preview.Protocol
+
+module PP = Rfs.PreviewProtocol
+
+/// Why a harness build failed when another VS Code window's host holds the harness's files (Review Focus 2)
+[<Literal>]
+let OtherWindow = "a preview of this project is running in another window"
+
+/// What to update when the host's protocol has another major version than this extension's copy; None when it matches
+let versionProblem (protocol: string) : string option =
+    let text = if isNull protocol then "" else protocol
+    let dot = text.IndexOf '.'
+    let head = if dot < 0 then text else text.Substring(0, dot)
+
+    let major =
+        match System.Int32.TryParse head with
+        | true, value -> value
+        | _ -> -1
+
+    if major = Major then
+        None
+    elif major > Major then
+        Some $"this extension is too old for the project's Ranvier.View (protocol {text}); update Ranvier for F#"
+    else
+        Some $"the project's Ranvier.View is too old for this extension (protocol {text})"
+
+/// A build output line saying that a running host holds the harness's files: MSB3027 or MSB3021 on Preview.Host
+let isLockedLine (line: string) : bool =
+    (line.Contains "MSB3027" || line.Contains "MSB3021") && line.Contains "Preview.Host"
+
+[<Literal>]
+let private RetryMs = 200
+
+[<Literal>]
+let private ConnectMs = 30000.
+
+[<Literal>]
+let private GraceMs = 2000
+
+[<Literal>]
+let private KeptLines = 50
+
+/// The restarts allowed within a minute: a host that exits with 3 once more is failed, not built and started again
+[<Literal>]
+let private MaxRestarts = 5
+
+let private parse (text: string) : obj =
+    emitJsExpr text "(() => { try { return JSON.parse($0); } catch (e) { return null; } })()"
+
+let private stringify (value: obj) : string = emitJsExpr value "JSON.stringify($0)"
+
+/// The `t` of a JSON frame, or null
+let private kindOf (frame: Frame) : string =
+    match frame with
+    | Json text ->
+        let message = parse text
+        if isNull message then null else message?t
+    | Binary _ -> null
+
+/// Runs `command`, giving each line of its stdout and stderr to `onLine`, then its exit code (-1 for a signal or a
+/// process that did not start) to `onEnd`, once. The end waits for the output to close, at most 1 s after the exit:
+/// a process the child started can hold the output open.
+let private runProcess (command: string) (args: string[]) (onLine: string -> unit) (onEnd: int -> unit) : Node.ChildProcess =
+    let child = Node.spawn command args
+    let mutable ended = false
+
+    let reader (stream: Node.Readable) =
+        let mutable partial = ""
+        stream.utf8 ()
+
+        stream.onText (fun text ->
+            let parts = (partial + text).Split '\n'
+            partial <- parts[parts.Length - 1]
+
+            for i in 0 .. parts.Length - 2 do
+                onLine (parts[i].TrimEnd '\r'))
+
+        fun () ->
+            if partial <> "" then
+                onLine (partial.TrimEnd '\r')
+                partial <- ""
+
+    let flushOut = reader child.stdout
+    let flushErr = reader child.stderr
+    let codeOf (code: obj) = if isNull code then -1 else unbox<int> code
+
+    let finish (code: int) =
+        if not ended then
+            ended <- true
+            flushOut ()
+            flushErr ()
+            onEnd code
+
+    child.onError (fun error ->
+        if not ended then
+            onLine $"{command}: {Node.errorText error}"
+            finish -1)
+
+    child.onClose (fun code -> finish (codeOf code))
+    child.onExit (fun code -> JS.setTimeout (fun () -> finish (codeOf code)) 1000 |> ignore)
+    child
+
+/// The preview host of one project. `start` builds the harness and runs the host, `send` writes a frame to it, `stop`
+/// ends it. The state (`onState`) is `stopped`, `building`, `starting` (the host runs, before its `hello`), `running`
+/// or `failed`, with `Reason` and the last 50 lines of `Output` saying why it stopped or failed.
+/// <remarks>
+/// The host's exit code decides what follows: 3 rebuilds and starts it again, 2 (arguments, pipe or project refused) is
+/// `failed`, and any other code is `stopped`. A frame sent before the host's `hello` waits for it, and an `open` waits
+/// for its `status ready`: edits saved during the warm-up are part of the host's starting snapshot. Frames a host did
+/// not get when it ended are dropped; the knob values reach the next host through `restore`.
+/// </remarks>
+[<AttachMembers>]
+type PreviewHost(projectPath: string) =
+    let messages = FSharp.Control.Event<Frame>()
+    let states = FSharp.Control.Event<string>()
+    let lines = FSharp.Control.Event<string>()
+    // Knob values by component key, then by path: JSON text, as `set` and `restore` carry them
+    let memory = Dictionary<string, Dictionary<string, string>>()
+    let output = ResizeArray<string>()
+    let pending = ResizeArray<Frame>()
+    let mutable state = "stopped"
+    let mutable reason: string = null
+    // One more for each process started: the callbacks of an earlier process compare and do nothing
+    let mutable run = 0
+    let mutable child: Node.ChildProcess option = None
+    let mutable socket: Node.Socket option = None
+    let mutable reader = FrameReader()
+    let mutable greeted = false
+    let mutable ready = false
+    let mutable restoreDue = false
+    let mutable stopping = false
+    let mutable launch: (Uri * PP.Project * bool) option = None
+    let mutable openKey: string = null
+    let mutable openFile: string = null
+    // The key of the host's last `knobs`: the component whose knobs the panel shows
+    let mutable shownKey: string = null
+    let mutable restarts: float list = []
+    let mutable starting: (unit -> unit) list = []
+    let mutable ending: (unit -> unit) list = []
+
+    let setState (next: string) (why: string) =
+        reason <- why
+        Client.log (if isNull why then $"[preview] {next}" else $"[preview] {next}: {why}")
+
+        if next <> state then
+            state <- next
+            states.Trigger next
+
+        if next <> "building" && next <> "starting" then
+            let waiters = starting
+            starting <- []
+
+            for resolve in waiters do
+                resolve ()
+
+    let addLine (line: string) =
+        output.Add line
+
+        if output.Count > KeptLines then
+            output.RemoveAt 0
+
+        Client.log ("[preview] " + line)
+        lines.Trigger line
+
+    let knobKey () = if isNull shownKey then openKey else shownKey
+
+    let valuesOf (key: string) =
+        match memory.TryGetValue key with
+        | true, values -> values
+        | _ ->
+            let values = Dictionary<string, string>()
+            memory[key] <- values
+            values
+
+    /// What the extension's own frames say: the open key, and the knob values the panel sets
+    let note (frame: Frame) =
+        match frame with
+        | Json text ->
+            let message = parse text
+
+            if not (isNull message) then
+                match string message?t with
+                | "set" when not (isNull (knobKey ())) -> (valuesOf (knobKey ()))[string message?path] <- string message?value
+                | "reset" when not (isNull (knobKey ())) -> memory.Remove(knobKey ()) |> ignore
+                | "open" ->
+                    openKey <- string message?key
+                    openFile <- string message?file
+                | _ -> ()
+        | Binary _ -> ()
+
+    /// What the host's frames say of the knobs: `knobs` gives every value of its key, `knob` one of the shown key's.
+    /// A readonly knob's value is display text, never restored.
+    let remember (message: obj) =
+        match string message?t with
+        | "knobs" ->
+            let key = string message?key
+            shownKey <- key
+            let values = Dictionary<string, string>()
+
+            for item in unbox<KnobInfo[]> message?items do
+                if not item.readOnly && item.kind <> "readonly" then
+                    values[item.path] <- item.value
+
+            memory[key] <- values
+        | "knob" when not (isNull shownKey) -> (valuesOf shownKey)[string message?path] <- string message?value
+        | _ -> ()
+
+    let write (frame: Frame) =
+        match socket with
+        | Some s -> s.write (Frame.encode frame)
+        | None -> ()
+
+    let flush () =
+        let mutable go = true
+
+        while go && greeted && pending.Count > 0 do
+            let frame = pending[0]
+
+            if not ready && kindOf frame = "open" then
+                go <- false
+            else
+                pending.RemoveAt 0
+                write frame
+
+    let restoreFrame (key: string) : Frame option =
+        match memory.TryGetValue key with
+        | true, values when values.Count > 0 ->
+            let entries = [| for KeyValue(path, value) in values -> {| path = path; value = value |} |]
+            Some(Json(stringify {| t = "restore"; key = key; values = entries |}))
+        | _ -> None
+
+    let dropSocket () =
+        match socket with
+        | Some s ->
+            socket <- None
+            s.destroy ()
+        | None -> ()
+        greeted <- false
+        ready <- false
+
+    let finishStop () =
+        stopping <- false
+
+        if state <> "failed" then
+            setState "stopped" null
+
+        let waiters = ending
+        ending <- []
+
+        for resolve in waiters do
+            resolve ()
+
+    /// Ends the running process: `close` when the host is connected, then the kill of its tree after 2 s; at once
+    /// without a connection
+    let halt () =
+        match child with
+        | Some c ->
+            stopping <- true
+
+            if socket.IsSome then
+                write (Json(stringify {| t = "close" |}))
+                let gen = run
+                JS.setTimeout (fun () -> if gen = run && child.IsSome then Node.killTree c) GraceMs |> ignore
+            else
+                Node.killTree c
+        | None -> ()
+
+    let fail (why: string) =
+        setState "failed" why
+        halt ()
+
+    let rec build () =
+        match launch with
+        | None -> ()
+        | Some(folder, _, _) ->
+            run <- run + 1
+            let gen = run
+            output.Clear()
+            setState "building" null
+            let mutable locked = false
+
+            let onLine line =
+                if gen = run then
+                    if isLockedLine line then
+                        locked <- true
+
+                    addLine line
+
+            let args = [| "build"; Node.join [| folder.fsPath; "Preview.Host.fsproj" |]; "-c"; "Debug"; "-nologo" |]
+
+            child <- Some(runProcess "dotnet" args onLine (fun code -> if gen = run then built code locked))
+
+    and built (code: int) (locked: bool) =
+        child <- None
+
+        if stopping then
+            pending.Clear()
+            finishStop ()
+        elif code = 0 then
+            startHost ()
+        else
+            pending.Clear()
+            setState "failed" (if locked then OtherWindow else $"the preview harness did not build (dotnet build exited with {code})")
+
+    and startHost () =
+        match launch with
+        | None -> ()
+        | Some(folder, project, css) ->
+            run <- run + 1
+            let gen = run
+            output.Clear()
+            reader <- FrameReader()
+            greeted <- false
+            ready <- false
+            restoreDue <- true
+            let name = "ranvier-preview-" + Node.randomHex 8
+
+            let args =
+                [| Node.join [| folder.fsPath; "bin"; "Debug"; project.targetFramework; "Preview.Host.dll" |]
+                   "-project"
+                   project.path
+                   "-props"
+                   Node.join [| folder.fsPath; "props" |]
+                   "-open"
+                   openKey
+                   "-pipe"
+                   name
+                   if css then
+                       "-css" |]
+
+            setState "starting" null
+            child <- Some(runProcess "dotnet" args (fun line -> if gen = run then addLine line) (fun code -> if gen = run then exited code))
+            connect gen (Node.pipePath name) (Node.now ())
+
+    /// Connects to the host's pipe, every 200 ms until it answers, for 30 s from `since`; again when the connection
+    /// closes while the host runs
+    and connect (gen: int) (path: string) (since: float) =
+        if gen = run && child.IsSome && not stopping then
+            let s = Node.connect path
+            let mutable opened = false
+            s.onError ignore
+
+            s.onConnect (fun () ->
+                if gen <> run || stopping then
+                    s.destroy ()
+                else
+                    opened <- true
+                    socket <- Some s
+                    reader <- FrameReader()
+                    greeted <- false
+                    ready <- false)
+
+            s.onData (fun chunk -> if gen = run && opened then received chunk)
+
+            s.onClose (fun () ->
+                if gen = run then
+                    if opened then
+                        match socket with
+                        | Some current when obj.ReferenceEquals(current, s) ->
+                            socket <- None
+                            greeted <- false
+                            ready <- false
+                            connect gen path (Node.now ())
+                        | _ -> ()
+                    elif Node.now () - since < ConnectMs then
+                        JS.setTimeout (fun () -> connect gen path since) RetryMs |> ignore
+                    elif child.IsSome && not stopping then
+                        fail "the preview host did not open its pipe within 30 s")
+
+    and received (chunk: byte[]) =
+        let frames =
+            try
+                Ok(reader.Push(chunk, 0, chunk.Length))
+            with e ->
+                Error e.Message
+
+        match frames with
+        | Error message -> fail $"the preview host sent a frame this extension cannot read: {message}"
+        | Ok frames ->
+            let gen = run
+
+            for frame in frames do
+                if gen = run && state <> "failed" && not stopping then
+                    handle frame
+
+    and handle (frame: Frame) =
+        let message =
+            match frame with
+            | Json text -> parse text
+            | Binary _ -> null
+
+        let t: string = if isNull message then null else message?t
+
+        match t with
+        | "hello" ->
+            messages.Trigger frame
+
+            match versionProblem (string message?protocol) with
+            | Some problem -> fail problem
+            | None ->
+                greeted <- true
+                setState "running" null
+
+                if restoreDue then
+                    restoreDue <- false
+                    restoreFrame openKey |> Option.iter write
+
+                flush ()
+        | "status" ->
+            if string message?state = "ready" then
+                ready <- true
+
+            messages.Trigger frame
+            flush ()
+        | "knobs"
+        | "knob" ->
+            remember message
+            messages.Trigger frame
+        | _ -> messages.Trigger frame
+
+    and exited (code: int) =
+        child <- None
+        dropSocket ()
+        pending.Clear()
+
+        if stopping then
+            finishStop ()
+        elif code = 3 then
+            let now = Node.now ()
+            restarts <- now :: (restarts |> List.filter (fun at -> now - at < 60000.))
+
+            if restarts.Length > MaxRestarts then
+                setState "failed" $"the preview host asked for a restart {restarts.Length} times within a minute"
+            else
+                build ()
+        elif code = 2 then
+            setState "failed" "the preview host refused its arguments, its pipe or the project (exit code 2)"
+        else
+            setState "stopped" $"the preview host exited with code {code}"
+
+    member _.Project: string = projectPath
+
+    /// The host's frames, `hello` first
+    member _.onMessage: IEvent<Frame> = messages.Publish
+
+    /// `stopped`, `building`, `starting`, `running` or `failed`
+    member _.onState: IEvent<string> = states.Publish
+
+    /// Each line the build and the host print, also written to the Ranvier output channel
+    member _.onOutput: IEvent<string> = lines.Publish
+
+    member _.State: string = state
+
+    /// Why the host stopped or failed, or null
+    member _.Reason: string = reason
+
+    /// The last 50 lines of the build, or of the host once it started
+    member _.Output: string[] = output.ToArray()
+
+    /// The host has sent `status ready` on this connection
+    member _.Ready: bool = ready
+
+    /// The component the host opens, from `start` or the last `open` sent
+    member _.Key: string = openKey
+
+    /// The props file of `Key`, as `start` or the last `open` gave it
+    member _.PropsFile: string = openFile
+
+    /// Builds the harness in `folder` and runs its host for `project`, opening `key` (whose props file, `propsFile`,
+    /// is written already), with the project's CSS extracted when `css`. A running host is stopped first. The promise
+    /// ends once the host has said `hello`, or has failed or stopped.
+    member this.start (folder: Uri) (project: PP.Project) (key: string) (propsFile: string) (css: bool) : JS.Promise<unit> =
+        promise {
+            do! this.stop ()
+            launch <- Some(folder, project, css)
+            openKey <- key
+            openFile <- propsFile
+            shownKey <- null
+            restarts <- []
+            pending.Clear()
+            do! Promise.create (fun resolve _ ->
+                starting <- resolve :: starting
+                build ())
+        }
+
+    /// Writes a frame to the host, once it has said `hello`; an `open`, and what follows it, once it is ready too
+    member _.send(frame: Frame) : unit =
+        note frame
+
+        if child.IsSome && not stopping then
+            pending.Add frame
+            flush ()
+
+    /// Sends `close`, and kills the host's process tree if it still runs 2 s later. The promise ends with the process.
+    member _.stop() : JS.Promise<unit> =
+        match child with
+        | None -> Promise.lift ()
+        | Some _ ->
+            Promise.create (fun resolve _ ->
+                ending <- resolve :: ending
+
+                if not stopping then
+                    halt ())
+
+let private hosts = Dictionary<string, PreviewHost>()
+
+/// The host of the project file `projectPath`, made on first use and kept, with its knob values, for the session
+let forProject (projectPath: string) : PreviewHost =
+    match hosts.TryGetValue projectPath with
+    | true, host -> host
+    | _ ->
+        let host = PreviewHost projectPath
+        hosts[projectPath] <- host
+        host
+
+/// Stops every host, as the extension deactivates
+let stopAll () : JS.Promise<unit> =
+    hosts.Values |> Seq.map (fun host -> host.stop ()) |> Promise.all |> Promise.map ignore
