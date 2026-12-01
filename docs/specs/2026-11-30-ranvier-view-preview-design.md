@@ -20,7 +20,7 @@ Project 1 is designed in full. Projects 2 to 5 are outlined, and each gets its o
 **View-owned state:**
 
 - **The knob registry** in `PreviewSession`: path to signal, codec, owner and stored text. Its nearest core primitive is `Journal.key` (Ranvier `Journal.fs`), also a keyed registry of signal and codec. The core lacks what the registry needs: reading a key's current encoded value; writing by key outside a replay; a notification for writes that didn't come from the host; working on a graph without a journal; value knobs, which aren't signals; and reusing a signal across runs after a codec-compatibility check. Project 3 builds on `Journal.key`, or extends the core, rather than keeping two registries.
-- **Agreement:** asked of the user on 2026-12-01, with the Ranvier.View pull request. Pending.
+- **Agreement:** given by the user on 2026-12-01, with the Ranvier.View pull request (ranvier-org/Ranvier.View#221).
 - **Value-knob stored text and pending restores:** plain values, not reactive state.
 - **The callback log**, capped at 5000 entries: a drain queue for the editor.
 - **The stylesheet list** of the last run.
