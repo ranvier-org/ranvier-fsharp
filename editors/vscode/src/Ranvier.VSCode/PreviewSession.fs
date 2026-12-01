@@ -1,0 +1,316 @@
+/// The open preview: the component it shows and its project's host. While it lasts, a save of an F# file of its
+/// project asks the server for the props file again (`saved`), and a failure of the generated file is asked for once
+/// more, then reported as the generator's bug. The host's messages go to the panel (PreviewPanel).
+module Ranvier.VSCode.PreviewSession
+
+open System.Collections.Generic
+open Fable.Core
+open Fable.Core.JsInterop
+open Vscode
+open Ranvier.VSCode.PreviewMessages
+
+module PP = Rfs.PreviewProtocol
+module W = Ranvier.View.Preview.Protocol
+
+/// What the panel says when the generated props file still fails after it was made again
+[<Literal>]
+let GeneratorBug = "the generated props file does not compile; this is a bug in Ranvier for F#"
+
+/// What a failure of the generated file has led to
+type internal Retry =
+    /// Nothing asked yet
+    | Clear
+    /// The props file was asked for once more
+    | Asked
+    /// The generator's bug was shown: nothing more is asked until a status says `applied`
+    | Reported
+
+type internal Session =
+    { /// The component's file, the URI the server is asked with
+      Uri: string
+      Key: string
+      Label: string
+      Project: PP.Project
+      /// The workspace folder: the harness lives under it, and CSS stylesheet entries are relative to it
+      Root: Uri
+      /// The harness folder
+      Folder: Uri
+      Host: PreviewHost.PreviewHost
+      Subscriptions: ResizeArray<System.IDisposable>
+      /// The hash of the props file the session wrote last
+      mutable Hash: string
+      /// A generate request is in flight
+      mutable Busy: bool
+      /// A save asked for the props file while a request was in flight, or before the host was ready
+      mutable Again: bool
+      /// The next request writes its answer whatever its hash: the retry of a failed props file, which can differ on
+      /// disk from what the session wrote (a user may have edited it from a diagnostic)
+      mutable Force: bool
+      mutable Retry: Retry
+      /// The last failure the retry rule acted on: its `ms` and diagnostics
+      mutable Acted: string
+      mutable Closed: bool }
+
+let mutable private read: unit -> Settings.Settings = Settings.read
+let mutable private session: Session option = None
+/// The project file of each file saved during a preview, as the server answered; null for none
+let private projects = Dictionary<string, JS.Promise<string>>()
+
+let settings () : Settings.Settings = read ()
+
+let private parse (text: string) : obj =
+    emitJsExpr text "(() => { try { return JSON.parse($0); } catch (e) { return null; } })()"
+
+/// A message to the host, as a JSON frame
+let json (message: obj) : W.Frame = W.Json(emitJsExpr message "JSON.stringify($0)")
+
+let internal current () : Session option = session
+
+let private isCurrent (s: Session) =
+    match session with
+    | Some current -> obj.ReferenceEquals(current, s)
+    | None -> false
+
+/// A path as two paths are compared: full, with forward slashes, and in lower case on Windows
+let private pathKey (path: string) : string =
+    let full = (Node.fullPath path).Replace('\\', '/')
+    if Node.isWindows then full.ToLowerInvariant() else full
+
+/// The setting's stylesheets as the server takes them: a CSS file (ending `.css`) as a full path against the workspace
+/// folder, an F# name as written, without the double backticks of a quoted identifier
+let private stylesheetsFor (root: string) (entries: string[]) : string[] =
+    entries
+    |> Array.map (fun entry ->
+        let e = (string entry).Trim()
+
+        if e.ToLowerInvariant().EndsWith ".css" then
+            Node.resolveFrom root e
+        else
+            e.Replace("``", ""))
+
+/// Asks the server for the props file of the component `key` of the file `uri`, with the setting's stylesheets, CSS
+/// files resolved against the workspace folder `root`
+let generate (uri: string) (key: string) (root: string) : JS.Promise<Result<PP.GenerateAnswer option, string>> =
+    Client.previewGenerate uri key (stylesheetsFor root (settings ()).PreviewStylesheets)
+
+/// Forgets the project of each file saved so far: a new preview asks again
+let forgetProjects () : unit = projects.Clear()
+
+let private endSession (s: Session) : unit =
+    s.Closed <- true
+
+    for d in s.Subscriptions do
+        d.Dispose()
+
+    s.Subscriptions.Clear()
+
+    if isCurrent s then
+        session <- None
+
+/// Asks the server for the session's props file, and writes it when its hash changed. One request at a time, and none
+/// before the host is ready: a save meanwhile asks again once the request ends, or once the host says `ready`, so the
+/// saves in between make one request and the latest answer is the file's.
+let rec private regenerate (s: Session) : unit =
+    if not s.Closed then
+        if s.Busy || not s.Host.Ready then
+            s.Again <- true
+        else
+            s.Busy <- true
+            s.Again <- false
+            let force = s.Force
+            s.Force <- false
+            let notMade (why: string) = $"the props file of {s.Label} was not made again: {why}"
+
+            generate s.Uri s.Key s.Root.fsPath
+            |> Promise.bind (fun answer ->
+                match answer with
+                | _ when s.Closed -> Promise.lift ()
+                // writeProps compares with the text on disk, so a forced answer that is already there writes nothing
+                | Ok(Some a) when not (isNull a.text) && (force || a.hash <> s.Hash) ->
+                    PreviewHarness.writeProps s.Folder s.Key a.text
+                    |> Promise.map (fun _ -> s.Hash <- a.hash)
+                | Ok(Some a) when isNull a.text ->
+                    let text = notMade a.reason
+                    Client.log $"[preview] {text}"
+                    PreviewPanel.post {| toPanel "fault" with message = text |}
+                    Promise.lift ()
+                | Ok(Some _) -> Promise.lift ()
+                | Ok None ->
+                    Client.log $"""[preview] {notMade ("no loaded project holds " + s.Uri)}"""
+                    Promise.lift ()
+                | Error reason ->
+                    Client.log $"""[preview] {notMade ("ranvier.preview.generate failed: " + reason)}"""
+                    Promise.lift ())
+            |> Promise.catch (fun error -> Client.log $"[preview] the props file of {s.Key} was not written: {Node.errorText (box error)}")
+            |> Promise.iter (fun () ->
+                s.Busy <- false
+
+                if s.Again then
+                    regenerate s)
+
+/// The props file a failure's diagnostics name, if any: a file of the harness's props folder
+let private generatedFile (s: Session) (diagnostics: string[]) : string option =
+    let folder = pathKey (Node.join [| s.Folder.fsPath; "props" |]) + "/"
+
+    (if isNull diagnostics then [||] else diagnostics)
+    |> Array.tryPick (fun entry ->
+        match PreviewWire.diagnosticAt entry with
+        | Some(file, _, _) when (pathKey file).StartsWith folder -> Some file
+        | _ -> None)
+
+/// The retry rule for a generated file that fails. A failure counts once: the host repeats its last status, `ms` and
+/// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure. While a
+/// request for the props file is in flight or due, a failure is of the file that request replaces: it is recorded, so a
+/// note that repeats it once the answer is written is known as a repeat, and the rule does not move.
+let private onStatus (s: Session) (status: W.Status) : unit =
+    match status.state with
+    | "ready" ->
+        if s.Again && not s.Busy then
+            regenerate s
+    | "applied" -> s.Retry <- Clear
+    | "failed" ->
+        match generatedFile s status.diagnostics with
+        | None -> ()
+        | Some file ->
+            let failure = string status.ms + "\n" + String.concat "\n" status.diagnostics
+
+            if failure <> s.Acted then
+                s.Acted <- failure
+
+                if not (s.Busy || s.Again) then
+                    match s.Retry with
+                    | Clear ->
+                        s.Retry <- Asked
+                        s.Force <- true
+                        Client.log $"[preview] the generated props file failed, so it is asked for once more: {file}"
+                        regenerate s
+                    | Asked ->
+                        s.Retry <- Reported
+                        Client.log $"[preview] {GeneratorBug}: {file}"
+                        PreviewPanel.post {| toPanel "fault" with message = $"{GeneratorBug}: {file}"; path = file |}
+                    | Reported -> ()
+    | _ -> ()
+
+/// Passes the host's messages to the panel, and acts on its statuses
+let private received (s: Session) (frame: W.Frame) : unit =
+    match frame with
+    | W.Json text ->
+        let m = parse text
+
+        if not (isNull m) then
+            match string m?t with
+            | "status" ->
+                let status = unbox<W.Status> m
+
+                PreviewPanel.post
+                    {| toPanel "status" with
+                        state = status.state
+                        ms = status.ms
+                        diagnostics = status.diagnostics
+                        detail = status.detail |}
+
+                onStatus s status
+            | "knobs" ->
+                PreviewPanel.post
+                    {| toPanel "knobs" with
+                        key = m?key
+                        items = m?items
+                        stylesheets = m?stylesheets |}
+            | "knob" -> PreviewPanel.post {| toPanel "knob" with path = m?path; value = m?value |}
+            | "log" -> PreviewPanel.post {| toPanel "log" with path = m?path; args = m?args; at = m?at |}
+            | "fault" -> PreviewPanel.post {| toPanel "fault" with message = m?message |}
+            | _ -> ()
+    | W.Binary _ -> ()
+
+let private hostChanged (s: Session) (state: string) : unit =
+    PreviewPanel.post
+        {| toPanel "host" with
+            state = state
+            output = s.Host.Output
+            detail = s.Host.Reason |}
+
+let private subscribe (s: Session) : unit =
+    s.Subscriptions.Add(s.Host.onMessage |> Observable.subscribe (fun frame -> if isCurrent s then received s frame))
+    s.Subscriptions.Add(s.Host.onState |> Observable.subscribe (fun state -> if isCurrent s then hostChanged s state))
+
+/// Starts the session of the component `key` (`label`) of the file `uri`, on `host`, whose props file in `folder` has
+/// `hash`. The open session ends, and its host stops when it is another one.
+let internal start
+    (uri: string)
+    (key: string)
+    (label: string)
+    (project: PP.Project)
+    (root: Uri)
+    (folder: Uri)
+    (host: PreviewHost.PreviewHost)
+    (hash: string)
+    : Session =
+    match session with
+    | Some old ->
+        endSession old
+
+        if not (obj.ReferenceEquals(old.Host, host)) then
+            old.Host.stop () |> ignore
+    | None -> ()
+
+    let next =
+        { Uri = uri
+          Key = key
+          Label = label
+          Project = project
+          Root = root
+          Folder = folder
+          Host = host
+          Subscriptions = ResizeArray()
+          Hash = hash
+          Busy = false
+          Again = false
+          Force = false
+          Retry = Clear
+          Acted = null
+          Closed = false }
+
+    session <- Some next
+    subscribe next
+    next
+
+/// The user closed the panel: the session ends, and its host stops
+let close () : unit =
+    match session with
+    | Some s ->
+        endSession s
+        s.Host.stop () |> ignore
+    | None -> ()
+
+/// After a save of an F# file: while a preview is open, a file of its project asks for the props file again
+let saved (document: TextDocument) : unit =
+    match session with
+    | Some s when Vs.isFSharp document ->
+        let uri = string document.uri
+
+        if uri = s.Uri then
+            regenerate s
+        else
+            let project =
+                match projects.TryGetValue uri with
+                | true, known -> known
+                | _ ->
+                    let asking =
+                        Client.previewList uri "file"
+                        |> Promise.map (fun answer ->
+                            match answer with
+                            | Ok(Some list) when not (isNull (box list.project)) -> list.project.path
+                            | _ ->
+                                projects.Remove uri |> ignore
+                                null)
+
+                    projects[uri] <- asking
+                    asking
+
+            project
+            |> Promise.iter (fun path ->
+                if isCurrent s && not (isNull path) && pathKey path = pathKey s.Project.path then
+                    regenerate s)
+    | _ -> ()
+
+let init (current: unit -> Settings.Settings) : unit = read <- current

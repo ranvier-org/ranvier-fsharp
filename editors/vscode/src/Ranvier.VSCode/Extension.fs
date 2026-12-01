@@ -225,7 +225,7 @@ let activate (context: ExtensionContext) : unit =
     let pokeOnType, _ = Vs.debounce (fun () -> settings.RefreshDelay) Store.poke
 
     Vs.on Exports.workspace.onDidSaveTextDocument (fun document ->
-        Preview.saved document
+        PreviewSession.saved document
 
         if Vs.isFSharp document && settings.AutoRefresh = "onSave" then
             Store.poke ())
