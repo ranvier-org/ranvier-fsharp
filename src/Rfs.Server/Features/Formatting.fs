@@ -22,7 +22,10 @@ type private ToolKind =
 
 let private toolCache = ConcurrentDictionary<string, ToolKind>(StringComparer.OrdinalIgnoreCase)
 
-let internal clearToolCacheForTests () : unit = toolCache.Clear()
+/// Forgets every resolved tool, so the next format looks for Fantomas again (the rfs agent calls it after a miss, since the user may install Fantomas and retry).
+let internal clearToolCache () : unit = toolCache.Clear()
+
+let internal toolCacheCount () : int = toolCache.Count
 
 let private splitLines (text: string) : string[] =
     text.Split '\n' |> Array.map (fun s -> s.TrimEnd '\r')

@@ -46,6 +46,10 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
     let documents = Documents(host)
     let mutable service: ReactiveService option = None
     let mutable heldWalks: ManualResetEventSlim = null
+    // Test seams: a formatter in place of Fantomas, how long a format may take, and a step that runs just before edits are written
+    let mutable formatRunner: Formatting.FormattingRunner option = None
+    let mutable formatTimeout = TimeSpan.FromSeconds 60.
+    let mutable beforeWrite: unit -> unit = ignore
     // Any thread: bumped by each project load and each graph the analysis builds
     let mutable graphStamp = 0
     // How long no file has been offered before the analysis runs: short, as the daemon has no keystrokes to wait out
@@ -585,10 +589,91 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
 
         loop, (fun () -> count)
 
+    /// Writes the edits to disk (keeping a UTF-8 BOM the file had), re-syncs the touched files and re-checks every project they affect.
+    /// Returns the number of compiler errors after the check and the first ten of them as report lines.
+    /// `expected` holds the text each listed file had when the edits were computed; when a file on disk differs, nothing is written and the
+    /// result is an error (empty means no guard).
+    let applyEditsToDisk (expected: Map<string, string>) (editsByFile: Map<string, TextEdit list>) : Task<Result<int * string list, string>> =
+        task {
+            beforeWrite ()
+
+            let changedOnDisk =
+                editsByFile
+                |> Map.toList
+                |> List.tryPick (fun (filePath, _) ->
+                    expected
+                    |> Map.toSeq
+                    |> Seq.tryFind (fun (k, _) -> String.Equals(Path.GetFullPath k, Path.GetFullPath filePath, StringComparison.OrdinalIgnoreCase))
+                    |> Option.bind (fun (_, text) -> if File.ReadAllText filePath <> text then Some filePath else None))
+
+            match changedOnDisk with
+            | Some filePath -> return Error $"%s{relPath filePath} changed on disk while rfs was working; run the command again"
+            | None ->
+                let touchedPaths = ResizeArray<string>()
+
+                for KeyValue(filePath, edits) in editsByFile do
+                    let sortedDesc =
+                        edits
+                        |> List.sortByDescending (fun e -> int e.Range.Start.Line, int e.Range.Start.Character)
+
+                    let origText = File.ReadAllText filePath
+                    let updated =
+                        sortedDesc
+                        |> List.fold
+                            (fun acc e ->
+                                let rfsEdit: Rfs.Lsp.Edit =
+                                    { Range =
+                                        { Start = { Line = int e.Range.Start.Line; Character = int e.Range.Start.Character }
+                                          End = { Line = int e.Range.End.Line; Character = int e.Range.End.Character } }
+                                      Text = e.NewText }
+
+                                Document.apply acc rfsEdit)
+                            origText
+
+                    // Preserve BOM presence if original file had UTF-8 BOM; otherwise write UTF-8 without BOM
+                    let rawBytes = File.ReadAllBytes filePath
+                    let hasBom = rawBytes.Length >= 3 && rawBytes[0] = 0xEFuy && rawBytes[1] = 0xBBuy && rawBytes[2] = 0xBFuy
+                    File.WriteAllText(filePath, updated, UTF8Encoding(hasBom))
+                    touchedPaths.Add filePath
+
+                do! syncDiskCoreAsync (List.ofSeq touchedPaths)
+                let affectedGraphs =
+                    touchedPaths
+                    |> Seq.collect (fun p ->
+                        match workspace.OwnersOf p with
+                        | [] -> []
+                        | owners -> owners @ (owners |> List.collect workspace.ReferencingProjects))
+                    |> Seq.distinct
+                    |> List.ofSeq
+
+                let! dicts = Task.WhenAll(affectedGraphs |> List.map (fun tg -> tg.AllDiagnostics()))
+                let errs =
+                    dicts
+                    |> Array.collect (fun d -> d.Values |> Array.concat)
+                    |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
+
+                let lines =
+                    errs
+                    |> Array.truncate 10
+                    |> Array.map (fun d -> $"%s{relPath d.FileName}:%d{d.StartLine}:%d{d.StartColumn + 1} error %s{diagCode d}: %s{singleLineMessage d.Message}")
+                    |> List.ofArray
+
+                return Ok(errs.Length, lines)
+        }
+
     member _.WorkspaceRoot = workspaceRoot
     member _.RanvierMode: RanvierMode = mode
     member internal _.Ranvier: ReactiveService option = Volatile.Read &service
     member internal _.GraphStamp: int = Volatile.Read &graphStamp
+
+    /// Replaces Fantomas in `format` (tests).
+    member internal _.UseFormatRunner(runner: Formatting.FormattingRunner option) : unit = formatRunner <- runner
+
+    /// Sets how long `format` waits for the formatter (tests).
+    member internal _.SetFormatTimeout(timeout: TimeSpan) : unit = formatTimeout <- timeout
+
+    /// Sets a step that runs after the edits are computed and before they are written (tests).
+    member internal _.SetBeforeWrite(step: unit -> unit) : unit = beforeWrite <- step
 
     /// The gate the analysis's walks wait on: kept for a service that starts later
     member internal _.HoldWalks(walkGate: ManualResetEventSlim) : unit =
@@ -996,7 +1081,58 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                             let modeNorm = mode.Trim().ToLowerInvariant()
                             let cap = if maxResults <= 0 then 100 else min maxResults 500
 
-                            if modeNorm = "incoming" || modeNorm = "outgoing" then
+                            if modeNorm = "supertypes" || modeNorm = "subtypes" then
+                                let! preparedOpt = TypeHierarchy.prepare scope graph fullPath resolved.Line0 resolved.Char0 ct
+
+                                match preparedOpt with
+                                | None
+                                | Some [||] ->
+                                    let symName = String.Join(".", resolved.Names)
+                                    return Error $"Symbol '%s{symName}' is not a type, so it has no type hierarchy."
+                                | Some items ->
+                                    let maxDepth = 5
+                                    let seen = HashSet<string>()
+                                    let shown = ref 0
+                                    let omitted = ref 0
+
+                                    let describe (it: TypeHierarchyItem) =
+                                        let p = Paths.ofUri it.Uri
+                                        $"%A{it.Kind} %s{it.Name} (%s{relPath p}:%d{int it.SelectionRange.Start.Line + 1}:%d{int it.SelectionRange.Start.Character + 1})"
+
+                                    let keyOf (it: TypeHierarchyItem) =
+                                        $"%s{it.Uri}|%d{it.SelectionRange.Start.Line}|%d{it.SelectionRange.Start.Character}"
+
+                                    let rec walk (it: TypeHierarchyItem) (depth: int) : Task<unit> =
+                                        task {
+                                            if seen.Add(keyOf it) then
+                                                if shown.Value < cap then
+                                                    sb.AppendLine(String(' ', depth * 2) + describe it) |> ignore
+                                                    shown.Value <- shown.Value + 1
+                                                else
+                                                    omitted.Value <- omitted.Value + 1
+
+                                                if depth < maxDepth then
+                                                    let! next =
+                                                        if modeNorm = "supertypes" then
+                                                            TypeHierarchy.supertypes scope graph it ct
+                                                        else
+                                                            TypeHierarchy.subtypes scope graph it ct
+
+                                                    for child in defaultArg next [||] do
+                                                        do! walk child (depth + 1)
+                                        }
+
+                                    do! walk items[0] 0
+                                    sw.Stop()
+
+                                    if omitted.Value > 0 then
+                                        sb.AppendLine($"... (+%d{omitted.Value} more)") |> ignore
+
+                                    let found = shown.Value + omitted.Value - 1
+                                    let noun = if found = 1 then modeNorm.TrimEnd 's' else modeNorm
+                                    sb.Append($"%d{found} %s{noun} of %s{items[0].Name}, up to %d{maxDepth} level(s) (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+                                    return Ok(sb.ToString())
+                            elif modeNorm = "incoming" || modeNorm = "outgoing" then
                                 let! preparedOpt = CallHierarchy.prepare scope graph fullPath resolved.Line0 resolved.Char0 ct
 
                                 match preparedOpt with
@@ -1209,75 +1345,329 @@ type internal SemanticEngine(workspaceRoot: string, ?explicitProjects: string li
                                     return Ok "Rename produced 0 edits."
                                 else
                                     let sb = StringBuilder()
-                                    let touchedPaths = ResizeArray<string>()
                                     let mutable totalEdits = 0
 
                                     for filePath, edits in editsByFile do
                                         totalEdits <- totalEdits + edits.Length
-                                        let rp = relPath filePath
-                                        let sortedDesc =
-                                            edits
-                                            |> Array.sortByDescending (fun e -> int e.Range.Start.Line, int e.Range.Start.Character)
-
-                                        if applyEdits then
-                                            let origText = File.ReadAllText filePath
-                                            let updated =
-                                                sortedDesc
-                                                |> Array.fold
-                                                    (fun acc e ->
-                                                        let rfsEdit: Rfs.Lsp.Edit =
-                                                            { Range =
-                                                                { Start = { Line = int e.Range.Start.Line; Character = int e.Range.Start.Character }
-                                                                  End = { Line = int e.Range.End.Line; Character = int e.Range.End.Character } }
-                                                              Text = e.NewText }
-
-                                                        Document.apply acc rfsEdit)
-                                                    origText
-
-                                            // Preserve BOM presence if original file had UTF-8 BOM; otherwise write UTF-8 without BOM
-                                            let rawBytes = File.ReadAllBytes filePath
-                                            let hasBom = rawBytes.Length >= 3 && rawBytes[0] = 0xEFuy && rawBytes[1] = 0xBBuy && rawBytes[2] = 0xBFuy
-                                            File.WriteAllText(filePath, updated, UTF8Encoding(hasBom))
-                                            touchedPaths.Add filePath
-
                                         let lineNums =
                                             edits
                                             |> Array.map (fun e -> string (int e.Range.Start.Line + 1))
                                             |> Array.distinct
 
                                         let joinedLines = String.Join(", ", lineNums)
-                                        sb.AppendLine($"%s{rp}: %d{edits.Length} edit(s) at line(s) %s{joinedLines}") |> ignore
+                                        sb.AppendLine($"%s{relPath filePath}: %d{edits.Length} edit(s) at line(s) %s{joinedLines}") |> ignore
 
                                     if applyEdits then
-                                        do! syncDiskCoreAsync (List.ofSeq touchedPaths)
-                                        let affectedGraphs =
-                                            touchedPaths
-                                            |> Seq.collect (fun p ->
-                                                match workspace.OwnersOf p with
-                                                | [] -> []
-                                                | owners -> owners @ (owners |> List.collect workspace.ReferencingProjects))
-                                            |> Seq.distinct
-                                            |> List.ofSeq
-
-                                        let! dicts = Task.WhenAll(affectedGraphs |> List.map (fun tg -> tg.AllDiagnostics()))
-                                        let errs =
-                                            dicts
-                                            |> Array.collect (fun d -> d.Values |> Array.concat)
-                                            |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
-
+                                        let! applied = applyEditsToDisk Map.empty (editsByFile |> List.map (fun (f, e) -> f, List.ofArray e) |> Map.ofList)
+                                        // no guard is passed, so applyEditsToDisk cannot answer Error here
+                                        let errCount, errLines = match applied with Ok r -> r | Error e -> invalidOp e
                                         sw.Stop()
-                                        sb.Append($"Renamed to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s), %d{errs.Length} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+                                        sb.Append($"Renamed to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s), %d{errCount} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
 
-                                        if errs.Length > 0 then
+                                        if errCount > 0 then
                                             sb.AppendLine() |> ignore
 
-                                            for d in Array.truncate 10 errs do
-                                                sb.AppendLine($"%s{relPath d.FileName}:%d{d.StartLine}:%d{d.StartColumn + 1} error %s{diagCode d}: %s{singleLineMessage d.Message}") |> ignore
+                                            for l in errLines do
+                                                sb.AppendLine l |> ignore
                                     else
                                         sw.Stop()
                                         sb.Append($"Dry-run rename to '%s{newName}': %d{totalEdits} edit(s) across %d{editsByFile.Length} file(s) (%d{sw.ElapsedMilliseconds}ms)") |> ignore
 
                                     return Ok(sb.ToString().TrimEnd())
+            })
+
+    member _.FixAsync
+        (rawFile: string, line1Based: int, col1BasedOpt: int option, symbolOpt: string option, applyOpt: string option, ct: CancellationToken)
+        : Task<Result<string, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let text = File.ReadAllText fullPath
+
+                        match PositionResolver.resolve text line1Based col1BasedOpt symbolOpt with
+                        | Error e -> return Error e
+                        | Ok resolved ->
+                            let allLines = text.Split('\n')
+                            let lineText = allLines[resolved.Line0].TrimEnd('\r')
+                            let pos0: Ionide.LanguageServerProtocol.Types.Position = { Line = uint32 resolved.Line0; Character = uint32 resolved.Char0 }
+
+                            let range: Ionide.LanguageServerProtocol.Types.Range =
+                                if col1BasedOpt.IsSome || symbolOpt.IsSome then
+                                    { Start = pos0; End = pos0 }
+                                else
+                                    { Start = { Line = uint32 resolved.Line0; Character = 0u }
+                                      End = { Line = uint32 resolved.Line0; Character = uint32 lineText.Length } }
+
+                            let! fileDiags = graph.Diagnostics fullPath
+
+                            let lineDiags =
+                                fileDiags
+                                |> Array.filter (fun d -> d.StartLine <= resolved.Line0 + 1 && d.EndLine >= resolved.Line0 + 1)
+                                |> Array.map CodeActions.fcsDiagToLsp
+
+                            let config =
+                                { FSharpConfig.Default with
+                                    UnusedOpensAnalyzer = true
+                                    UnusedDeclarationsAnalyzer = true
+                                    SimplifyNameAnalyzer = true }
+
+                            let request: CodeActionParams =
+                                { TextDocument = { Uri = Paths.toUri fullPath }
+                                  Range = range
+                                  Context = { Diagnostics = lineDiags; Only = None; TriggerKind = None }
+                                  WorkDoneToken = None
+                                  PartialResultToken = None }
+
+                            let! result = CodeActions.provide config scope graph fullPath request ct
+
+                            let actions =
+                                match result with
+                                | Some items ->
+                                    items
+                                    |> Array.choose (function
+                                        | U2.C2 ca when ca.Edit.IsSome -> Some ca
+                                        | _ -> None)
+                                | None -> [||]
+
+                            let editsOf (ca: CodeAction) : (string * TextEdit[]) list =
+                                match ca.Edit with
+                                | Some { Changes = Some map } -> [ for KeyValue(uri, edits) in map -> Paths.ofUri uri, edits ]
+                                | Some { DocumentChanges = Some dcs } ->
+                                    [ for dc in dcs do
+                                          match dc with
+                                          | U4.C1 tde ->
+                                              yield
+                                                  Paths.ofUri tde.TextDocument.Uri,
+                                                  tde.Edits
+                                                  |> Array.map (function
+                                                      | U2.C1 te -> te
+                                                      | U2.C2 ate -> { Range = ate.Range; NewText = ate.NewText })
+                                          | _ -> () ]
+                                | _ -> []
+
+                            let describe (i: int) (ca: CodeAction) =
+                                let perFile = editsOf ca
+                                let k = perFile |> List.sumBy (fun (_, e) -> e.Length)
+                                let files = perFile |> List.map (fst >> relPath) |> List.distinct |> String.concat ", "
+                                let kind = ca.Kind |> Option.defaultValue "other"
+                                $"%d{i + 1}. [%s{kind}] %s{ca.Title}: %d{k} edit(s) in %s{files}"
+
+                            match applyOpt with
+                            | None ->
+                                if actions.Length = 0 then
+                                    return Ok $"No code actions with edits at %s{relPath fullPath}:%d{line1Based}."
+                                else
+                                    return Ok(String.Join("\n", actions |> Array.mapi describe))
+                            | Some sel ->
+                                let sel = sel.Trim()
+
+                                let chosen =
+                                    match Int32.TryParse sel with
+                                    | true, n when n >= 1 && n <= actions.Length -> Some actions[n - 1]
+                                    | true, _ -> None
+                                    | false, _ -> actions |> Array.tryFind (fun a -> String.Equals(a.Title, sel, StringComparison.OrdinalIgnoreCase))
+
+                                match chosen with
+                                | None ->
+                                    let have = if actions.Length = 0 then "none" else String.Join("; ", actions |> Array.mapi describe)
+                                    return Error $"No code action '%s{sel}' at %s{relPath fullPath}:%d{line1Based}. Available: %s{have}"
+                                | Some ca ->
+                                    let sw = Stopwatch.StartNew()
+
+                                    let byFile =
+                                        editsOf ca
+                                        |> List.groupBy fst
+                                        |> List.map (fun (f, xs) -> f, xs |> List.collect (snd >> List.ofArray))
+                                        |> Map.ofList
+
+                                    let total = byFile |> Map.toList |> List.sumBy (fun (_, e) -> e.Length)
+                                    let! applied = applyEditsToDisk (Map.ofList [ fullPath, text ]) byFile
+
+                                    match applied with
+                                    | Error e -> return Error e
+                                    | Ok(errCount, errLines) ->
+                                        sw.Stop()
+                                        let sb = StringBuilder()
+                                        sb.Append($"Applied '%s{ca.Title}': %d{total} edit(s) across %d{byFile.Count} file(s), %d{errCount} compiler error(s) after check (%d{sw.ElapsedMilliseconds}ms)") |> ignore
+
+                                        for l in errLines do
+                                            sb.AppendLine().Append l |> ignore
+
+                                        return Ok(sb.ToString())
+            })
+
+    /// Formats a file (or a line range) with Fantomas at four spaces. Returns the report line and whether the file differs from its
+    /// formatted form (so `--check` can fail a build); `check` leaves the file alone.
+    member _.FormatCoreAsync(rawFile: string, lines: (int * int) option, check: bool, ct: CancellationToken) : Task<Result<string * bool, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let options: FormattingOptions =
+                            { TabSize = 4u
+                              InsertSpaces = true
+                              TrimTrailingWhitespace = None
+                              InsertFinalNewline = None
+                              TrimFinalNewlines = None }
+
+                        let sourceText = File.ReadAllText fullPath
+                        let srcLines = sourceText.Split('\n') |> Array.map (fun l -> l.TrimEnd '\r')
+                        // A final line break ends the last line; it does not start another
+                        let lineCount = if sourceText.Length = 0 then 0 elif sourceText.EndsWith '\n' then srcLines.Length - 1 else srcLines.Length
+
+                        match lines with
+                        | Some(a, b) when min a b > lineCount ->
+                            return Error $"%s{relPath fullPath} has %d{lineCount} line(s); --lines %d{a}-%d{b} starts past the end."
+                        | _ ->
+
+                            use timeoutCts = CancellationTokenSource.CreateLinkedTokenSource ct
+
+                            let format: Task<TextEdit[] option> =
+                                match lines with
+                                | None -> Formatting.formatDocument formatRunner graph fullPath options timeoutCts.Token
+                                | Some(a, b) ->
+                                    let last = min lineCount (max a b)
+                                    let first = min (min a b) last
+
+                                    let range: Ionide.LanguageServerProtocol.Types.Range =
+                                        { Start = { Line = uint32 (first - 1); Character = 0u }
+                                          End = { Line = uint32 (last - 1); Character = uint32 srcLines[last - 1].Length } }
+
+                                    Formatting.formatRange formatRunner graph fullPath range options timeoutCts.Token
+
+                            let! outcome =
+                                task {
+                                    try
+                                        let! edits = format.WaitAsync(formatTimeout, ct)
+                                        return Ok edits
+                                    with :? TimeoutException ->
+                                        timeoutCts.Cancel()
+                                        // the formatter's own failure after we stopped waiting is nobody's to observe
+                                        format.ContinueWith((fun (t: Task<TextEdit[] option>) -> t.Exception |> ignore), TaskScheduler.Default) |> ignore
+                                        return Error $"Fantomas did not finish in %d{int formatTimeout.TotalSeconds} s on %s{relPath fullPath}; the file was not changed."
+                                }
+
+                            match outcome with
+                            | Error e -> return Error e
+                            | Ok None ->
+                                // The tool is cached as missing per directory; forget that so an install is found on the next call
+                                Formatting.clearToolCache ()
+
+                                return
+                                    Error
+                                        $"Could not format %s{relPath fullPath}: no Fantomas found, or it failed on this file. Install it with `dotnet tool install fantomas` (a local tool in .config/dotnet-tools.json, or --global) and retry."
+                            | Ok(Some edits) when check ->
+                                let differs = edits.Length > 0
+                                return Ok((if differs then $"%s{relPath fullPath} would change" else $"%s{relPath fullPath} is formatted"), differs)
+                            | Ok(Some edits) when edits.Length = 0 -> return Ok($"formatted %s{relPath fullPath}: 0 edit(s)", false)
+                            | Ok(Some edits) ->
+                                let! applied = applyEditsToDisk (Map.ofList [ fullPath, sourceText ]) (Map.ofList [ fullPath, List.ofArray edits ])
+
+                                match applied with
+                                | Error e -> return Error e
+                                | Ok(errCount, errLines) ->
+                                    let sb = StringBuilder()
+                                    sb.Append($"formatted %s{relPath fullPath}: %d{edits.Length} edit(s)") |> ignore
+
+                                    if errCount > 0 then
+                                        sb.Append($", %d{errCount} compiler error(s) after check") |> ignore
+
+                                        for l in errLines do
+                                            sb.AppendLine().Append l |> ignore
+
+                                    return Ok(sb.ToString(), false)
+            })
+
+    member this.FormatAsync(rawFile: string, lines: (int * int) option, check: bool, ct: CancellationToken) : Task<Result<string, string>> =
+        task {
+            let! r = this.FormatCoreAsync(rawFile, lines, check, ct)
+            return r |> Result.map fst
+        }
+
+    member _.TypesAsync(rawFile: string, lines: (int * int) option, ct: CancellationToken) : Task<Result<string, string>> =
+        withLock (fun () ->
+            task {
+                let fullPath = resolveInputPath rawFile
+
+                if not (File.Exists fullPath) then
+                    return Error $"File not found: %s{relPath fullPath}"
+                else
+                    do! syncDiskCoreAsync [ fullPath ]
+
+                    match pickGraphFor fullPath with
+                    | None -> return Error $"File is not in any loaded F# project: %s{relPath fullPath}"
+                    | Some graph ->
+                        let srcLines = (File.ReadAllText fullPath).Split('\n') |> Array.map (fun l -> l.TrimEnd '\r')
+
+                        let first, last =
+                            match lines with
+                            | Some(a, b) -> max 1 (min a b), min srcLines.Length (max a b)
+                            | None -> 1, srcLines.Length
+
+                        let range: Ionide.LanguageServerProtocol.Types.Range =
+                            { Start = { Line = uint32 (first - 1); Character = 0u }
+                              End = { Line = uint32 (max (first - 1) (last - 1)); Character = 10000u } }
+
+                        let config = { TypeAnnotations = true; ParameterNames = true; DisableLongTooltip = false }
+                        let! hintsOpt = InlayHints.provide config graph fullPath range ct
+                        let hints = defaultArg hintsOpt [||]
+                        let cap = 300
+
+                        let label (h: InlayHint) =
+                            match h.Label with
+                            | U2.C1 s -> s
+                            | U2.C2 parts -> parts |> Array.map (fun p -> p.Value) |> String.concat ""
+
+                        let rows =
+                            hints
+                            |> Array.sortBy (fun h -> h.Position.Line, h.Position.Character)
+                            |> Array.map (fun h ->
+                                let l0 = int h.Position.Line
+                                let c0 = int h.Position.Character
+                                let pos = $"%d{l0 + 1}:%d{c0 + 1}"
+
+                                if h.Kind = Some InlayHintKind.Type then
+                                    let lineText = if l0 < srcLines.Length then srcLines[l0] else ""
+                                    let e = min c0 lineText.Length
+                                    let mutable s = e
+
+                                    while s > 0 && (Char.IsLetterOrDigit lineText[s - 1] || lineText[s - 1] = '_' || lineText[s - 1] = '\'') do
+                                        s <- s - 1
+
+                                    // The row's position is the identifier's start, so it can be passed to `rfs symbol`
+                                    $"%d{l0 + 1}:%d{s + 1} %s{lineText.Substring(s, e - s)}%s{label h}"
+                                else
+                                    $"%s{pos} %s{label h}")
+
+                        let sb = StringBuilder()
+
+                        for r in rows |> Array.truncate cap do
+                            sb.AppendLine r |> ignore
+
+                        if rows.Length > cap then
+                            sb.AppendLine($"+%d{rows.Length - cap} more") |> ignore
+
+                        if rows.Length = 0 then
+                            return Ok $"No type or parameter hints in %s{relPath fullPath}."
+                        else
+                            return Ok(sb.ToString().TrimEnd())
             })
 
     member _.Dispose() =

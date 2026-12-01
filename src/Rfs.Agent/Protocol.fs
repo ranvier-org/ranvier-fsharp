@@ -151,6 +151,46 @@ module JsonUtil =
         else
             None
 
+    /// The `apply` field of a fix request: a string (a title or a number as text) or a JSON integer, read as text.
+    /// Absent or null is `Ok None`; any other kind is an error rather than a silent listing.
+    let applySelector (o: JsonObject) : Result<string option, string> =
+        let mutable node: JsonNode = null
+
+        if o.TryGetPropertyValue("apply", &node) && not (isNull node) then
+            match node with
+            | :? JsonValue as v ->
+                match v.TryGetValue<string>() with
+                | true, s -> Ok(if String.IsNullOrWhiteSpace s then None else Some s)
+                | _ ->
+                    match v.TryGetValue<int>() with
+                    | true, n -> Ok(Some(string n))
+                    | _ -> Error "fix 'apply' must be a string (title or number) or an integer."
+            | _ -> Error "fix 'apply' must be a string (title or number) or an integer."
+        else
+            Ok None
+
+    /// Reads `a-b` (1-based, inclusive) as an ordered line pair; `None` when it is not two positive integers.
+    let parseLineRange (s: string) : (int * int) option =
+        match s.Split('-', StringSplitOptions.TrimEntries) with
+        | [| a; b |] ->
+            match Int32.TryParse a, Int32.TryParse b with
+            | (true, x), (true, y) when x >= 1 && y >= 1 -> Some(min x y, max x y)
+            | _ -> None
+        | [| a |] ->
+            match Int32.TryParse a with
+            | true, x when x >= 1 -> Some(x, x)
+            | _ -> None
+        | _ -> None
+
+    /// The `lines` field of a request (`"a-b"`): absent is `Ok None`, a malformed value is an error.
+    let lineRange (o: JsonObject) : Result<(int * int) option, string> =
+        match str o "lines" with
+        | None -> Ok None
+        | Some s ->
+            match parseLineRange s with
+            | Some r -> Ok(Some r)
+            | None -> Error $"'lines' must look like 10-20 (1-based, inclusive); got '%s{s}'."
+
     let intOpt (o: JsonObject) (name: string) : int option =
         let mutable node: JsonNode = null
 

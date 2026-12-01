@@ -194,6 +194,80 @@ module internal DaemonDispatch =
                         resp["error"] <- JsonValue.Create "rename requires 'file', 'line' (1-based integer), and 'newName'."
                         return resp
 
+                | "fix" ->
+                    match JsonUtil.str req "file", JsonUtil.intOpt req "line" with
+                    | Some file, Some line ->
+                        let colOpt = JsonUtil.intOpt req "column"
+                        let symOpt = JsonUtil.str req "symbol"
+                        let! res =
+                            match JsonUtil.applySelector req with
+                            | Ok applyOpt -> engine.FixAsync(file, line, colOpt, symOpt, applyOpt, ct)
+                            | Error e -> Task.FromResult(Error e)
+
+                        match res with
+                        | Ok txt ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "fix requires 'file' and 'line' (1-based integer)."
+                        return resp
+
+                | "types" ->
+                    match JsonUtil.str req "file", JsonUtil.lineRange req with
+                    | _, Error msg ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create msg
+                        return resp
+                    | Some file, Ok lines ->
+                        let! res = engine.TypesAsync(file, lines, ct)
+
+                        match res with
+                        | Ok txt ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | None, _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "types requires 'file' (string)."
+                        return resp
+
+                | "format" ->
+                    match JsonUtil.str req "file", JsonUtil.lineRange req with
+                    | _, Error msg ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create msg
+                        return resp
+                    | Some file, Ok lines ->
+                        let check = JsonUtil.boolOpt req "check" |> Option.defaultValue false
+                        let! res = engine.FormatCoreAsync(file, lines, check, ct)
+
+                        match res with
+                        | Ok(txt, differs) ->
+                            resp["ok"] <- JsonValue.Create true
+                            resp["text"] <- JsonValue.Create txt
+                            // The CLI's exit code reads the error count: a file that would change counts as one, so --check fails a script
+                            if check && differs then
+                                resp["errors"] <- JsonValue.Create 1
+                        | Error msg ->
+                            resp["ok"] <- JsonValue.Create false
+                            resp["error"] <- JsonValue.Create msg
+
+                        return resp
+                    | None, _ ->
+                        resp["ok"] <- JsonValue.Create false
+                        resp["error"] <- JsonValue.Create "format requires 'file' (string)."
+                        return resp
+
                 | other ->
                     resp["ok"] <- JsonValue.Create false
                     resp["error"] <- JsonValue.Create $"Unknown daemon operation: '%s{other}'."

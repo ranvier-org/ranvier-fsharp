@@ -34,10 +34,11 @@ Agent / User
   │
   ├──▶ `rfs <cmd>` (CLI stdio mode) ─────────┐
   │      check | symbol | refs | search      │
-  │      rename | status                     ▼
+  │      rename | fix | types | format       │
+  │      status                              ▼
   │                                  Named Pipe Client (`rfs-daemon-<stateHash>-<wsHash>`)
   └──▶ `rfs mcp` (MCP stdio proxy) ──────────┤   auto-spawns via Win32 CreateProcessW
-         6 tools (`rfs_*`; 7 with `rfs_ranvier`) over JSON-RPC     │   (`bInheritHandles = false`, `0x08000200`)
+         10 tools (`rfs_*`; 9 without `rfs_ranvier`) over JSON-RPC │   (`bInheritHandles = false`, `0x08000200`)
                                              ▼
                                   Detached Daemon (`rfs daemon run`)
                                     ├─ SemanticEngine (Ranvier GraphHost + Workspace + PositionResolver)

@@ -166,7 +166,7 @@ let private deleteWholeLinesEdit (lines: string[]) (startLine0: int) (endLine0: 
               End = { Line = uint32 el; Character = uint32 endLen } }
           NewText = "" }
 
-let private fcsDiagToLsp (d: FSharpDiagnostic) : Diagnostic =
+let internal fcsDiagToLsp (d: FSharpDiagnostic) : Diagnostic =
     let sev =
         match d.Severity with
         | FSharpDiagnosticSeverity.Error -> DiagnosticSeverity.Error

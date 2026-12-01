@@ -67,9 +67,12 @@ module internal Cli =
               "Semantic commands (daemon-backed, auto-reaps stale processes):"
               "  check [<file-or-project>] [--errors-only] [--all] [--no-downstream] [--no-ranvier] [--project <name>] [--fail-on-error]"
               "  symbol <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>]"
-              "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing] [--max <n>]"
+              "  refs <file>[:<line>[:<col>]] [<line>] [<symbol-or-col>] [--symbol <name>] [--col <n>] [--uses-only|--incoming|--outgoing|--supertypes|--subtypes] [--max <n>]"
               "  search [<query>] [--file <file>] [--max <n>]"
               "  rename <file>[:<line>[:<col>]] [<line>] [<old-symbol>] <new-name> [--symbol <name>] [--col <n>] [--dry-run]"
+              "  fix <file>:<line>[:<col>] [--symbol <name>] [--apply <n|title>]   list the code actions offered there; --apply applies one"
+              "  types <file> [--lines <a>-<b>]   inferred types and parameter names of a file (inlay hints)"
+              "  format <file> [--lines <a>-<b>] [--check]   format with Fantomas; --check only reports, exit 1 if the file would change"
               "  status [--json] [--reload]"
               "  ranvier status | graph [<file>] | at <file>:<line>[:<col>] | find <name> [<file>] | hazards [<file>]   (run `rfs ranvier` for usage)"
               ""
@@ -232,6 +235,38 @@ module internal Cli =
             | Some line when line < 1 -> Error $"Line number must be >= 1 (got %d{line})."
             | Some line -> Ok(file, line, colOpt, symOpt, List.ofSeq extras)
 
+    /// `<file> [--lines <a>-<b>] [--check]`: the arguments of `types` and `format`. Returns the file, the line range and whether `--check` was given;
+    /// `--check` is an error where `allowCheck` is false.
+    let internal parseFileLinesArgs (command: string) (allowCheck: bool) (args: string list) : Result<string * (int * int) option * bool, string> =
+        let mutable file: string option = None
+        let mutable lines: (int * int) option = None
+        let mutable check = false
+        let mutable error: string option = None
+        let mutable cur = args
+
+        while error.IsNone && not cur.IsEmpty do
+            match cur with
+            | "--lines" :: v :: rest ->
+                match JsonUtil.parseLineRange v with
+                | Some r -> lines <- Some r
+                | None -> error <- Some $"--lines expects <a>-<b> (1-based, inclusive); got '%s{v}'."
+
+                cur <- rest
+            | "--check" :: rest when allowCheck ->
+                check <- true
+                cur <- rest
+            | x :: rest when file.IsNone && not (isFlag x) ->
+                file <- Some x
+                cur <- rest
+            | x :: _ ->
+                error <- Some $"Unexpected argument in %s{command}: %s{x}"
+            | [] -> ()
+
+        match error, file with
+        | Some e, _ -> Error e
+        | None, None -> Error $"Expected <file> for %s{command}."
+        | None, Some f -> Ok(f, lines, check)
+
     let private callDaemon (wsRoot: string) (req: JsonObject) (failOnErrorCount: bool) : Task<int> =
         task {
             try
@@ -244,7 +279,7 @@ module internal Cli =
                     if not (String.IsNullOrEmpty text) then
                         Console.Out.WriteLine text
 
-                    // Only `check` answers with counts; the other operations succeed when the daemon says ok.
+                    // Only `check` and `format` answer with counts (`format --check` reports a file that would change as one error); the other operations succeed when the daemon says ok.
                     let errors = JsonUtil.intOpt resp "errors" |> Option.defaultValue 0
                     let failedProjects = JsonUtil.intOpt resp "failedProjects" |> Option.defaultValue 0
                     return CheckSummary.exitCode failOnErrorCount errors failedProjects
@@ -485,6 +520,12 @@ module internal Cli =
                         | "--outgoing" :: rest ->
                             mode <- "outgoing"
                             cur <- rest
+                        | "--supertypes" :: rest ->
+                            mode <- "supertypes"
+                            cur <- rest
+                        | "--subtypes" :: rest ->
+                            mode <- "subtypes"
+                            cur <- rest
                         | "--max" :: v :: rest ->
                             match Int32.TryParse v with
                             | true, m when m >= 1 -> maxResults <- m
@@ -602,6 +643,67 @@ module internal Cli =
                             finalCol |> Option.iter (fun c -> req["column"] <- JsonValue.Create c)
                             finalSym |> Option.iter (fun s -> req["symbol"] <- JsonValue.Create s)
                             return! callDaemon wsRoot req false
+
+                | "fix" :: fixArgs ->
+                    let mutable applyOpt: string option = None
+                    let filtered = ResizeArray<string>()
+                    let mutable cur = fixArgs
+
+                    while not cur.IsEmpty do
+                        match cur with
+                        | "--apply" :: v :: rest ->
+                            applyOpt <- Some v
+                            cur <- rest
+                        | x :: rest ->
+                            filtered.Add x
+                            cur <- rest
+                        | [] -> ()
+
+                    match parsePositionArgs (List.ofSeq filtered) with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, line, colOpt, symOpt, []) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "fix"
+                        req["file"] <- JsonValue.Create file
+                        req["line"] <- JsonValue.Create line
+                        colOpt |> Option.iter (fun c -> req["column"] <- JsonValue.Create c)
+                        symOpt |> Option.iter (fun s -> req["symbol"] <- JsonValue.Create s)
+                        applyOpt |> Option.iter (fun a -> req["apply"] <- JsonValue.Create a)
+                        return! callDaemon wsRoot req false
+                    | Ok(_, _, _, _, extras) ->
+                        Console.Error.WriteLine("Unexpected arguments in fix: " + String.Join(" ", extras))
+                        return 1
+
+                | "types" :: typesArgs ->
+                    match parseFileLinesArgs "types" false typesArgs with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, lines, _) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "types"
+                        req["file"] <- JsonValue.Create file
+                        lines |> Option.iter (fun (a, b) -> req["lines"] <- JsonValue.Create $"%d{a}-%d{b}")
+                        return! callDaemon wsRoot req false
+
+                | "format" :: formatArgs ->
+                    match parseFileLinesArgs "format" true formatArgs with
+                    | Error msg ->
+                        Console.Error.WriteLine msg
+                        return 1
+                    | Ok(file, lines, check) ->
+                        let wsRoot = WorkspaceRoot.resolve wsOpt (Some file)
+                        let req = JsonObject()
+                        req["op"] <- JsonValue.Create "format"
+                        req["file"] <- JsonValue.Create file
+                        req["check"] <- JsonValue.Create check
+                        lines |> Option.iter (fun (a, b) -> req["lines"] <- JsonValue.Create $"%d{a}-%d{b}")
+                        // --check exits 1 when the file would change: the daemon reports that as one error
+                        return! callDaemon wsRoot req check
 
                 | unknown :: _ ->
                     Console.Error.WriteLine $"Unknown command '%s{unknown}'. Run 'rfs --help' for usage."

@@ -83,8 +83,8 @@ module internal McpServerHost =
                 "symbol"
               makeTool
                 "rfs_references"
-                "Semantic workspace-wide references or call hierarchy (uses/incoming/outgoing) for an F# symbol at 1-based line."
-                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"mode":{"type":"string","enum":["all","uses","incoming","outgoing"]},"maxResults":{"type":"integer","minimum":1,"maximum":500}},"required":["file","line"]}"""
+                "Semantic workspace-wide references, call hierarchy (incoming/outgoing) or type hierarchy (supertypes/subtypes, five levels) for an F# symbol at 1-based line."
+                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"mode":{"type":"string","enum":["all","uses","incoming","outgoing","supertypes","subtypes"]},"maxResults":{"type":"integer","minimum":1,"maximum":500}},"required":["file","line"]}"""
                 "references"
               makeTool
                 "rfs_search"
@@ -96,6 +96,21 @@ module internal McpServerHost =
                 "Semantically rename an F# symbol across projects cleanly; applies edits and re-checks compiler diagnostics."
                 """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"newName":{"type":"string"},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"apply":{"type":"boolean","description":"Apply to disk and verify errors (default true)"}},"required":["file","line","newName"]}"""
                 "rename"
+              makeTool
+                "rfs_fix"
+                "List the compiler and analyzer code actions (quick fixes, unused-open removal and the like) offered at a 1-based line or position, numbered with kind, title and edit count; set apply to a number or a title to apply one and re-check."
+                """{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"},"apply":{"type":"string","description":"Number or title of a listed action to apply to disk; omit to list"}},"required":["file","line"]}"""
+                "fix"
+              makeTool
+                "rfs_types"
+                "Inferred types and parameter names of a file as the editor shows them as inlay hints: one row per binding as '<line>:<col> <name>: <type>' (parameter hints as '<line>:<col> <param> ='), at most 300 rows. Pass lines such as 10-40 to narrow."
+                """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"}},"required":["file"]}"""
+                "types"
+              makeTool
+                "rfs_format"
+                "Format an F# file, or a 1-based line range of it, with Fantomas, using the file's .editorconfig (four spaces when there is none), and write it to disk; set check=true to only report whether the file would change. Needs Fantomas (dotnet tool install fantomas)."
+                """{"type":"object","properties":{"file":{"type":"string"},"lines":{"type":"string","description":"1-based inclusive line range such as 10-40; omit for the whole file"},"check":{"type":"boolean","description":"Report only; leave the file unchanged (default false)"}},"required":["file"]}"""
+                "format"
               makeTool
                 "rfs_status"
                 "Daemon status, loaded projects, RAM usage, and Ranvier incremental check counters; set reload=true after project changes."
@@ -130,7 +145,7 @@ module internal McpServerHost =
         McpServerOptions(
             ServerInfo = Implementation(Name = "ranvier-fsharp", Version = AgentVersion.semver ()),
             ServerInstructions =
-                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses, and rfs_rename for safe multi-file renames."
+                "F# semantic compiler tools backed by Ranvier incremental daemon. Lines/columns are 1-based; pass 'symbol' with 'line' to avoid column counting. Prefer rfs_check after edits (incremental vs slow dotnet build), rfs_symbol for exact inferred types/defs, rfs_references for accurate workspace uses (also the type hierarchy), rfs_rename for safe multi-file renames, rfs_fix to list or apply the compiler's code actions at a line, rfs_types for the inferred types of a file, and rfs_format to format a file or line range with Fantomas."
                 + (if ranvier then
                        " In projects that reference Ranvier, use rfs_ranvier to ask what a signal write wakes, who reads or sets a node, and why a hazard check fires."
                    else

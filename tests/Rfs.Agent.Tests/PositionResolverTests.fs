@@ -8,6 +8,23 @@ open Rfs.Agent
 [<Tests>]
 let tests =
     testList "PositionResolver & Cli" [
+        test "fix apply accepts a string or an integer and rejects other kinds" {
+            let read json = JsonUtil.applySelector (JsonNode.Parse(json: string) :?> JsonObject)
+            Expect.equal (read """{"apply":1}""") (Ok(Some "1")) "a JSON number is the index"
+            Expect.equal (read """{"apply":"2"}""") (Ok(Some "2")) "a numeric string is the index"
+            Expect.equal (read """{"apply":"Remove unused open"}""") (Ok(Some "Remove unused open")) "a title"
+            Expect.equal (read "{}") (Ok None) "absent lists"
+            Expect.equal (read """{"apply":null}""") (Ok None) "null lists"
+            Expect.isTrue (Result.isError (read """{"apply":true}""")) "a bool is an error"
+            Expect.isTrue (Result.isError (read """{"apply":1.5}""")) "a fraction is an error"
+        }
+
+        test "types rejects --check and format accepts it" {
+            Expect.isTrue (Result.isError (Cli.parseFileLinesArgs "types" false [ "a.fs"; "--check" ])) "types has nothing to check"
+            Expect.equal (Cli.parseFileLinesArgs "format" true [ "a.fs"; "--lines"; "3-9"; "--check" ]) (Ok("a.fs", Some(3, 9), true)) "format --check"
+            Expect.equal (Cli.parseFileLinesArgs "types" false [ "a.fs"; "--lines"; "3-9" ]) (Ok("a.fs", Some(3, 9), false)) "types --lines"
+        }
+
         test "splitFileLineCol handles Windows drive letters and optional col" {
             let f1, l1, c1 = Cli.splitFileLineCol @"C:\repo\src\Foo.fs:42:7"
             Expect.equal f1 @"C:\repo\src\Foo.fs" "file with line and col"
@@ -105,5 +122,14 @@ let tests =
                 match Cli.ranvierRequest words with
                 | Ok _ -> failtest $"Expected Error for %A{words}"
                 | Error e -> Expect.stringContains e "rfs ranvier" $"usage named for %A{words}"
+        }
+
+        test "parseLineRange reads a-b in order and refuses anything else" {
+            Expect.equal (JsonUtil.parseLineRange "10-20") (Some(10, 20)) "a-b"
+            Expect.equal (JsonUtil.parseLineRange "20-10") (Some(10, 20)) "reordered"
+            Expect.equal (JsonUtil.parseLineRange "7") (Some(7, 7)) "one line"
+            Expect.isNone (JsonUtil.parseLineRange "0-3") "zero"
+            Expect.isNone (JsonUtil.parseLineRange "a-b") "words"
+            Expect.isNone (JsonUtil.parseLineRange "1-2-3") "three parts"
         }
     ]
