@@ -248,14 +248,15 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
 
 /// The retry rule for a generated file that fails. A failure counts once: the host repeats its last status, `ms` and
 /// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure. While a
-/// request for the props file is in flight or due, a failure is left alone: it is of the file that request replaces.
+/// request for the props file is in flight or due, a failure is of the file that request replaces: it is recorded, so a
+/// note that repeats it once the answer is written is known as a repeat, and the rule does not move.
 let private onStatus (s: Session) (status: W.Status) : unit =
     match status.state with
     | "ready" ->
         if s.Again && not s.Busy then
             regenerate s
     | "applied" -> s.Retry <- Clear
-    | "failed" when not (s.Busy || s.Again) ->
+    | "failed" ->
         match generatedFile s status.diagnostics with
         | None -> ()
         | Some file ->
@@ -264,17 +265,18 @@ let private onStatus (s: Session) (status: W.Status) : unit =
             if failure <> s.Acted then
                 s.Acted <- failure
 
-                match s.Retry with
-                | Clear ->
-                    s.Retry <- Asked
-                    s.Force <- true
-                    Client.log $"[preview] the generated props file failed, so it is asked for once more: {file}"
-                    regenerate s
-                | Asked ->
-                    s.Retry <- Reported
-                    Client.log $"[preview] {GeneratorBug}: {file}"
-                    post {| toPanel "fault" with message = $"{GeneratorBug}: {file}"; path = file |}
-                | Reported -> ()
+                if not (s.Busy || s.Again) then
+                    match s.Retry with
+                    | Clear ->
+                        s.Retry <- Asked
+                        s.Force <- true
+                        Client.log $"[preview] the generated props file failed, so it is asked for once more: {file}"
+                        regenerate s
+                    | Asked ->
+                        s.Retry <- Reported
+                        Client.log $"[preview] {GeneratorBug}: {file}"
+                        post {| toPanel "fault" with message = $"{GeneratorBug}: {file}"; path = file |}
+                    | Reported -> ()
     | _ -> ()
 
 /// Passes the host's messages to the panel, and acts on its statuses

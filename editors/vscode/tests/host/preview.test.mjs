@@ -327,6 +327,30 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "retry 2"), `the retry rewrites a props file that differs on disk, though its hash is the one written last (${JSON.stringify(decode(fake.files.get(propsPath)))})`);
     host.send({ t: "status", state: "applied", ms: 75, diagnostics: [], detail: "patch: Widgets.fs" });
 
+    // A failure left alone while the retry's request is in flight is still known: a note that repeats it after the
+    // answer is written is no bug, and a new failure after that is
+    retries = 0;
+    generate = (request) => {
+      const i = ++retries;
+      retrying++;
+      return new Promise((r) => setTimeout(() => { retrying--; r(answer(request, `noted ${i}`)); }, 300));
+    };
+    const g6 = generated;
+    const bugsAtNote = bugs().length;
+    host.send(failed(76));
+    await until(() => generated === g6 + 1, 2000);
+    host.send(failed(77));
+    await until(() => retrying === 0 && retries === 1, 3000);
+    await wait(100);
+    check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "noted 1"), "the retry's answer is written");
+    host.send(failed(77, "knob count: set to 5"));
+    await wait(200);
+    check(bugs().length === bugsAtNote && generated === g6 + 1, "a note repeating a failure that came while the retry was in flight shows no bug and asks nothing");
+    host.send(failed(78));
+    await until(() => bugs().length > bugsAtNote, 2000);
+    check(bugs().length === bugsAtNote + 1, "a new failure after the regenerated file is evaluated is the generator's bug");
+    host.send({ t: "status", state: "applied", ms: 79, diagnostics: [], detail: "patch: Widgets.fs" });
+
     // A regeneration the server cannot answer is logged
     const channel = calls.channels.find((c) => c.name === "Ranvier");
     const logged = (text) => (channel?.lines ?? []).some((l) => l.startsWith("[preview]") && l.includes(text));
