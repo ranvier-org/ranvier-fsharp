@@ -1,7 +1,7 @@
 // A stand-in for the vscode module: enough of the API for dist/extension.js to activate and run its commands, each call
 // recorded. `server` answers the commands the language server would register through Ionide's client.
 export function createVscode() {
-  const calls = { registered: new Map(), executed: [], contexts: {}, infos: [], warnings: [], panels: [], opened: [], shown: [], updates: [], quickPicks: [], clipboard: null };
+  const calls = { registered: new Map(), executed: [], contexts: {}, infos: [], warnings: [], panels: [], opened: [], shown: [], updates: [], quickPicks: [], channels: [], clipboard: null };
   const server = { commands: {} };
   const config = {};
   const quickPickAnswers = [];
@@ -50,7 +50,11 @@ export function createVscode() {
 
   const window = {
     activeTextEditor: editor,
-    createOutputChannel: (name) => ({ name, lines: [], appendLine(l) { this.lines.push(l); }, show() {}, dispose() {} }),
+    createOutputChannel: (name) => {
+      const channel = { name, lines: [], appendLine(l) { this.lines.push(l); }, show() {}, dispose() {} };
+      calls.channels.push(channel);
+      return channel;
+    },
     createStatusBarItem: (id) => (calls.statusBar = { id, text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} }),
     createTreeView: (id, options) => (calls.tree = { id, options, visible: true, message: undefined, onDidChangeVisibility: event(), dispose() {} }),
     createWebviewPanel: (viewType, title, showOptions, options) => {

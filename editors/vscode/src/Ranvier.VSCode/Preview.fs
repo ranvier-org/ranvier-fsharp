@@ -49,6 +49,9 @@ type private Session =
       mutable Busy: bool
       /// A save asked for the props file while a request was in flight, or before the host was ready
       mutable Again: bool
+      /// The next request writes its answer whatever its hash: the retry of a failed props file, which can differ on
+      /// disk from what the session wrote (a user may have edited it from a diagnostic)
+      mutable Force: bool
       mutable Retry: Retry
       /// The last failure the retry rule acted on: its `ms` and diagnostics
       mutable Acted: string
@@ -201,20 +204,31 @@ let rec private regenerate (s: Session) : unit =
         else
             s.Busy <- true
             s.Again <- false
+            let force = s.Force
+            s.Force <- false
             let sheets = stylesheetsFor s.Root.fsPath (settings ()).PreviewStylesheets
+            let notMade (why: string) = $"the props file of {s.Label} was not made again: {why}"
 
             Client.previewGenerate s.Uri s.Key sheets
             |> Promise.bind (fun answer ->
                 match answer with
-                | Ok(Some a) when not s.Closed && not (isNull a.text) && a.hash <> s.Hash ->
+                | _ when s.Closed -> Promise.lift ()
+                // writeProps compares with the text on disk, so a forced answer that is already there writes nothing
+                | Ok(Some a) when not (isNull a.text) && (force || a.hash <> s.Hash) ->
                     PreviewHarness.writeProps s.Folder s.Key a.text
                     |> Promise.map (fun _ -> s.Hash <- a.hash)
-                | Ok(Some a) when not s.Closed && isNull a.text ->
-                    let text = $"the props file of {s.Label} was not made again: {a.reason}"
+                | Ok(Some a) when isNull a.text ->
+                    let text = notMade a.reason
                     Client.log $"[preview] {text}"
                     post {| toPanel "fault" with message = text |}
                     Promise.lift ()
-                | _ -> Promise.lift ())
+                | Ok(Some _) -> Promise.lift ()
+                | Ok None ->
+                    Client.log $"""[preview] {notMade ("no loaded project holds " + s.Uri)}"""
+                    Promise.lift ()
+                | Error reason ->
+                    Client.log $"""[preview] {notMade ("ranvier.preview.generate failed: " + reason)}"""
+                    Promise.lift ())
             |> Promise.catch (fun error -> Client.log $"[preview] the props file of {s.Key} was not written: {Node.errorText (box error)}")
             |> Promise.iter (fun () ->
                 s.Busy <- false
@@ -233,14 +247,15 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
         | _ -> None)
 
 /// The retry rule for a generated file that fails. A failure counts once: the host repeats its last status, `ms` and
-/// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure.
+/// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure. While a
+/// request for the props file is in flight or due, a failure is left alone: it is of the file that request replaces.
 let private onStatus (s: Session) (status: W.Status) : unit =
     match status.state with
     | "ready" ->
         if s.Again && not s.Busy then
             regenerate s
     | "applied" -> s.Retry <- Clear
-    | "failed" ->
+    | "failed" when not (s.Busy || s.Again) ->
         match generatedFile s status.diagnostics with
         | None -> ()
         | Some file ->
@@ -252,6 +267,7 @@ let private onStatus (s: Session) (status: W.Status) : unit =
                 match s.Retry with
                 | Clear ->
                     s.Retry <- Asked
+                    s.Force <- true
                     Client.log $"[preview] the generated props file failed, so it is asked for once more: {file}"
                     regenerate s
                 | Asked ->
@@ -367,6 +383,7 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                           Hash = answer.hash
                           Busy = false
                           Again = false
+                          Force = false
                           Retry = Clear
                           Acted = null
                           Closed = false }

@@ -1,9 +1,13 @@
 // The preview commands of dist/extension.js against the stub server's ranvier.preview.list and ranvier.preview.generate,
 // the fake workspace.fs and fake-preview-host.mjs: the contributions, the lens, show (the harness, the props file and the
-// host), regeneration on save, the rule for a generated file that fails, and what the panel is told.
+// host), regeneration on save, the rule for a generated file that fails, and what the panel is told. The preview
+// settings' normalisation is checked on Fickl's Settings.js, bundled with `vscode` left to the fake.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import Module from "node:module";
+import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { build } from "esbuild";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (condition, ms = 10000) => {
@@ -48,6 +52,39 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
   check(logLimit?.default === 500 && logLimit.minimum === 50 && logLimit.maximum === 5000, "ranvier.preview.logLimit is 500, within 50..5000");
   const context = manifest.contributes.menus["editor/context"].find((m) => m.command === "ranvier.preview.show");
   check(!!context && /editorLangId == fsharp/.test(context.when) && !/analysisOn/.test(context.when), `an editor/context entry shows the component at the cursor, whatever the analysis (${context?.when})`);
+
+  // Settings.read on the fake configuration: the preview settings' defaults, and how it normalises them
+  const scratch = mkdtempSync(join(tmpdir(), "ranvier-settings-"));
+  const keys = ["ranvier.preview.codeLens", "ranvier.preview.logLimit", "ranvier.preview.target", "ranvier.preview.stylesheets", "ranvier.preview.hostVersion"];
+  const before = Object.fromEntries(keys.map((k) => [k, fake.config[k]]));
+  try {
+    const outfile = join(scratch, "Settings.cjs");
+    await build({
+      entryPoints: [join(root, "src/Ranvier.VSCode/fickl-out/Settings.js")],
+      outfile, bundle: true, platform: "node", format: "cjs", target: "node20", external: ["vscode"], logLevel: "warning",
+    });
+    const S = Module.createRequire(import.meta.url)(outfile);
+    for (const k of keys) delete fake.config[k];
+    const defaults = S.read();
+    check(
+      defaults.PreviewCodeLens === true && defaults.PreviewLogLimit === 500 && defaults.PreviewTarget === "native" && defaults.PreviewHostVersion === "" && defaults.PreviewStylesheets.length === 0,
+      "Settings.read gives the preview settings' defaults"
+    );
+    fake.config["ranvier.preview.logLimit"] = 10;
+    fake.config["ranvier.preview.target"] = "browser";
+    fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "", "   ", "App.Styles.sheet"];
+    fake.config["ranvier.preview.hostVersion"] = "  0.2.1 ";
+    const odd = S.read();
+    check(odd.PreviewLogLimit === 50, `a logLimit of 10 is read as 50 (${odd.PreviewLogLimit})`);
+    check(odd.PreviewTarget === "native", `a target of "browser" is read as "native" (${odd.PreviewTarget})`);
+    check(JSON.stringify(odd.PreviewStylesheets) === '["styles/app.css","App.Styles.sheet"]', `blank stylesheet entries are dropped (${JSON.stringify(odd.PreviewStylesheets)})`);
+    check(odd.PreviewHostVersion === "0.2.1", `the hostVersion is trimmed (${JSON.stringify(odd.PreviewHostVersion)})`);
+    fake.config["ranvier.preview.logLimit"] = 9999;
+    check(S.read().PreviewLogLimit === 5000, "a logLimit of 9999 is read as 5000");
+  } finally {
+    for (const k of keys) if (before[k] === undefined) delete fake.config[k]; else fake.config[k] = before[k];
+    rmSync(scratch, { recursive: true, force: true });
+  }
 
   // The server: three components in Widgets.fs (one generatable, one needing captured props, one generic), one in
   // Other.fs, and a file of another project
@@ -254,6 +291,57 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(generated === g2 + 2, "an applied status clears it: the next failure asks again");
     await wait(100);
 
+    // A second save while the retry's request is in flight (a double Ctrl+S): the failure the host repeats meanwhile
+    // is of the file that request replaces, so it is no bug; the first failure after the answer is
+    host.send({ t: "status", state: "applied", ms: 55, diagnostics: [], detail: "patch: Widgets.fs" });
+    let retries = 0;
+    let retrying = 0;
+    generate = (request) => {
+      const i = ++retries;
+      retrying++;
+      return new Promise((r) => setTimeout(() => { retrying--; r(answer(request, `retry ${i}`)); }, 300));
+    };
+    const g4 = generated;
+    const bugsBefore = bugs().length;
+    host.send(failed(60));
+    await until(() => generated === g4 + 1, 2000);
+    vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+    host.send(failed(61));
+    await wait(100);
+    check(bugs().length === bugsBefore, "a failure while the retry's request is in flight, after a second save, shows no bug");
+    await until(() => retrying === 0 && retries === 2, 3000);
+    await wait(100);
+    check(generated === g4 + 2 && decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "retry 2"), `the retry and the save ask once each, and the last answer is written (${generated - g4})`);
+    host.send(failed(62));
+    await until(() => bugs().length > bugsBefore, 2000);
+    check(bugs().length === bugsBefore + 1, "the first failure after the answer is the generator's bug");
+
+    // A props file edited on disk, its generated text unchanged: the retry writes it back
+    host.send({ t: "status", state: "applied", ms: 65, diagnostics: [], detail: "patch: Widgets.fs" });
+    generate = (request) => answer(request, "retry 2");
+    fake.files.set(propsPath, new TextEncoder().encode("// edited by hand\n"));
+    const g5 = generated;
+    host.send(failed(70));
+    await until(() => generated === g5 + 1, 2000);
+    await wait(100);
+    check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "retry 2"), `the retry rewrites a props file that differs on disk, though its hash is the one written last (${JSON.stringify(decode(fake.files.get(propsPath)))})`);
+    host.send({ t: "status", state: "applied", ms: 75, diagnostics: [], detail: "patch: Widgets.fs" });
+
+    // A regeneration the server cannot answer is logged
+    const channel = calls.channels.find((c) => c.name === "Ranvier");
+    const logged = (text) => (channel?.lines ?? []).some((l) => l.startsWith("[preview]") && l.includes(text));
+    generate = () => null;
+    vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+    await until(() => logged("was not made again: no loaded project holds"), 2000);
+    check(logged("was not made again: no loaded project holds file:///src/Widgets.fs"), "a null answer to a regeneration is logged");
+    generate = () => {
+      throw new Error("the server went away");
+    };
+    vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+    await until(() => logged("the server went away"), 2000);
+    check(logged("was not made again: ranvier.preview.generate failed: the server went away"), "and so is a failed one");
+    await wait(50);
+
     // Another component of the project opens in the running host, in the same panel
     const hostsNow = dotnet.hosts.length;
     generate = (request) => answer(request, "panel");
@@ -264,15 +352,24 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(decode(fake.files.get(`${dir}/props/App.Other.panel.fs`)) === textOf("App.Other.panel", "panel"), "after its props file is written");
     check(previewPanels().length === 1 && panel.title.includes("panel"), `in the same panel (${panel.title})`);
 
-    // With no arguments, the component at the cursor: the last one at or above it
+    // With no arguments, the component at the cursor: the last one declared at or above its line. The editor's lines
+    // are 0-based and the server's 1-based: counter is on 0-based line 4, Gauge on 11
     const active = { document: fake.editor.document, selection: fake.editor.selection };
     fake.editor.document = widgetsDoc;
-    fake.editor.selection = { active: new vscode.Position(7, 0) };
+    const showAt = async (line) => {
+      fake.editor.selection = { active: new vscode.Position(line, 0) };
+      await vscode.commands.executeCommand("ranvier.preview.show");
+    };
     generate = (request) => answer(request, "cursor");
-    await vscode.commands.executeCommand("ranvier.preview.show");
+    const gCursor = generated;
+    await showAt(3);
+    check(generated === gCursor && (calls.infos.at(-1) ?? "").includes("no Ranvier.View component at or above the cursor"), `a cursor above every component previews nothing (${calls.infos.at(-1)})`);
+    await showAt(11);
+    check(generated === gCursor && (calls.infos.at(-1) ?? "").startsWith("Gauge needs captured props"), `a cursor on a component's own declaration line is that component's (${calls.infos.at(-1)})`);
+    await showAt(4);
     fake.editor.document = active.document;
     fake.editor.selection = active.selection;
-    check(executed("ranvier.preview.generate").at(-1)?.args?.[0]?.key === "App.Widgets.counter", "show with no arguments previews the component at the cursor");
+    check(generated === gCursor + 1 && executed("ranvier.preview.generate").at(-1)?.args?.[0]?.key === "App.Widgets.counter", "show with no arguments previews the component at the cursor, on its declaration line");
     await until(() => host.received.filter((m) => m.t === "open").length === 2, 2000);
     check(host.received.filter((m) => m.t === "open").at(-1)?.key === "App.Widgets.counter", "in the running host");
 
