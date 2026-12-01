@@ -5,6 +5,27 @@ Status: design, for approval. Branch `docs/view-preview-design`.
 This document covers five projects. It fixes the pieces, the protocol between them, where each lands and in what order.
 Project 1 is designed in full. Projects 2 to 5 are outlined, and each gets its own design pass before it is built.
 
+## Core and view state
+
+**Core primitives used:**
+
+- **`Graph` and `graph.Run`:** the session and the host run everything on the graph's thread.
+- **`createRoot`, `runWithOwner` and `Owner.Dispose`:** one root per preview session, one scope per signal knob, and one scope per run, disposed after the next run succeeds.
+- **`createSignal`:** a signal knob's value.
+- **`createEffect` with `untrack`:** watches a signal knob for writes by the component.
+- **`batch` and `flush`:** a host write to a signal knob.
+- **`JournalCodec<'T>`:** a knob's text form, chosen so project 3 can hand the same codec to `Journal.key`.
+- **`fine`'s bridge:** re-runs setup under the instance's owner.
+
+**View-owned state:**
+
+- **The knob registry** in `PreviewSession`: path to signal, codec, owner and stored text. Its nearest core primitive is `Journal.key` (Ranvier `Journal.fs`), also a keyed registry of signal and codec. The core lacks what the registry needs: reading a key's current encoded value; writing by key outside a replay; a notification for writes that didn't come from the host; working on a graph without a journal; value knobs, which aren't signals; and reusing a signal across runs after a codec-compatibility check. Project 3 builds on `Journal.key`, or extends the core, rather than keeping two registries.
+- **Agreement:** asked of the user on 2026-12-01, with the Ranvier.View pull request. Pending.
+- **Value-knob stored text and pending restores:** plain values, not reactive state.
+- **The callback log**, capped at 5000 entries: a drain queue for the editor.
+- **The stylesheet list** of the last run.
+- **In the Hmr preview host:** the previews by key, the last good mount, the held-reload flags and the saved engine cells. These are mount bookkeeping over `fine`'s existing engine.
+
 ## Why
 
 You want previews like the React and Solid preview extensions for Ranvier.View DSL components: a VS Code panel that

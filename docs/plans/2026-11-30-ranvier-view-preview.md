@@ -1,5 +1,9 @@
 # Live preview of Ranvier.View components, project 1: implementation plan
 
+## Core and view state
+
+The design spec's section of the same name lists the core primitives this plan uses and the view-owned state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** a "Preview" lens on each Ranvier.View DSL component opens a panel with live controls and a callback log,
