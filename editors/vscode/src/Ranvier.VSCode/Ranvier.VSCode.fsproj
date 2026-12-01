@@ -16,6 +16,7 @@
     <Compile Include="Client.fs" />
     <Compile Include="Store.fs" />
     <Compile Include="Saved.fs" />
+    <Compile Include="PreviewHarness.fs" />
     <Compile Include="GraphPanel.fs" />
     <Compile Include="Tree.fs" />
     <Compile Include="StatusBar.fs" />

@@ -1,0 +1,106 @@
+// PreviewHarness on the fake workspace.fs: the folder name, the versions of the host packages, and the files written
+// under .ionide/ranvier/preview. The module is not in dist/extension.js until the host manager uses it, so the test
+// bundles Fickl's output for it, with `vscode` left to the fake.
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import Module from "node:module";
+import { build } from "esbuild";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+export async function runPreviewHarnessTests({ vscode, fake, check }) {
+  const scratch = mkdtempSync(join(tmpdir(), "ranvier-harness-"));
+  try {
+    const outfile = join(scratch, "PreviewHarness.cjs");
+    await build({
+      entryPoints: [join(root, "src/Ranvier.VSCode/fickl-out/PreviewHarness.js")],
+      outfile, bundle: true, platform: "node", format: "cjs", target: "node20", external: ["vscode"], logLevel: "warning",
+    });
+    const H = Module.createRequire(import.meta.url)(outfile);
+    const text = (path) => (fake.files.has(path) ? new TextDecoder().decode(fake.files.get(path)) : undefined);
+    const rootUri = vscode.Uri.file("/src");
+    const base = "/src/.ionide/ranvier/preview";
+    const sha8 = (s) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 8);
+    // A Result as Fickl compiles it: tag 0 is Ok, with its value in fields[0]
+    const ok = (r) => r.tag === 0;
+    const value = (r) => r.fields[0];
+
+    const projectPath = "C:\\src\\My App é\\App.fsproj";
+    const project = { path: projectPath, name: "App", targetFramework: "net10.0", ranvierView: "Ranvier.View/0.9.0", hmr: null, cssBindings: false };
+    const versions = { hmr: "0.2.0", preview: "0.1.0", traced: false };
+
+    // The folder name: the file name without its extension, then the first 8 hex of the SHA-256 of the whole path
+    const name = H.folderName(projectPath);
+    check(name === `App-${sha8(projectPath)}` && /^App-[0-9a-f]{8}$/.test(name), `the folder is App-<8 hex> (${name})`);
+    check(H.folderName("/home/me/My.App.fsproj") === `My.App-${sha8("/home/me/My.App.fsproj")}`, "a name with dots loses only the extension");
+
+    // The versions: the setting, then the project's own Hmr, then the table's row
+    const table = { "Ranvier.View/0.9.0": { hmr: "0.2.0", preview: "0.1.0" }, "Ranvier.View/0.8.0": { hmr: "0.1.5", preview: "0.0.9" } };
+    const pick = (p, setting, t = table) => H.hostVersions(p, setting, t);
+    const set = pick(project, "9.9.9");
+    check(ok(set) && value(set).hmr === "9.9.9" && value(set).preview === "0.1.0" && value(set).traced === false, "the setting gives the Hmr version, and the row the preview's");
+    const bare = pick({ ...project, ranvierView: "Ranvier.View/0.7.0" }, "9.9.9");
+    check(ok(bare) && value(bare).hmr === "9.9.9" && value(bare).preview === "9.9.9", "the setting with no row stands for both");
+    const own = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.1.7" }, "");
+    check(ok(own) && value(own).hmr === "0.1.7" && value(own).preview === "0.1.0", "the project's own Hmr, with the row's preview");
+    const row = pick(project, "");
+    check(ok(row) && value(row).hmr === "0.2.0" && value(row).preview === "0.1.0", "else the row of the project's Ranvier.View");
+    const old = pick({ ...project, ranvierView: "Ranvier.View/0.8.0" }, "");
+    check(ok(old) && value(old).hmr === "0.1.5" && value(old).preview === "0.0.9", "another row gives its own pair");
+    const traced = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.9.0" }, "");
+    check(ok(traced) && value(traced).traced === true && value(traced).hmr === "0.2.0", "a traced project is flagged, and uses the row of its version");
+    const none = pick({ ...project, ranvierView: "Ranvier.View/0.1.0" }, "");
+    check(!ok(none) && value(none) === "no preview host is known for Ranvier.View/0.1.0; set ranvier.preview.hostVersion", `no row is an error (${value(none)})`);
+    const nothing = pick({ ...project, ranvierView: null }, "");
+    check(!ok(nothing), "a project without Ranvier.View is an error too");
+
+    // write: the folder and its files
+    const folder = await H.write(rootUri, project, versions);
+    const dir = `${base}/${name}`;
+    check(folder.fsPath === dir, `write returns the folder (${folder.fsPath})`);
+    check(text(`${base}/.gitignore`) === "*\n", "the root holds a .gitignore of *");
+    check(text(`${dir}/Directory.Build.props`) === "<Project />\n" && text(`${dir}/Directory.Build.targets`) === "<Project />\n", "empty Directory.Build props and targets");
+    const packages = text(`${dir}/Directory.Packages.props`) ?? "";
+    check(/<ManagePackageVersionsCentrally>false<\/ManagePackageVersionsCentrally>/.test(packages), "central package management is off");
+    const proj = text(`${dir}/Preview.Host.fsproj`) ?? "";
+    check(proj.includes("<OutputType>Exe</OutputType>") && proj.includes("<TargetFramework>net10.0</TargetFramework>"), "an exe for the project's framework");
+    check(proj.includes(`<ProjectReference Include="${projectPath}" />`), "the ProjectReference holds the path unchanged");
+    check(proj.includes('<PackageReference Include="Ranvier.View.WebCore.Hmr" Version="0.2.0" />') && proj.includes('<PackageReference Include="Ranvier.View.Preview" Version="0.1.0" />'), "the host packages at the chosen versions");
+    check(!proj.includes(".Traced"), "an untraced project uses the untraced packages");
+    check(/<Target Name="CopyProjectOutput" AfterTargets="Build"/.test(proj), "CopyProjectOutput runs after Build");
+    check(/<Compile Include="Program.fs" \/>/.test(proj), "Program.fs is the one compiled file");
+    check(/\r/.test(proj) === false, "LF line endings");
+    const program = text(`${dir}/Program.fs`) ?? "";
+    check(program.includes("[<EntryPoint>]") && program.includes("Ranvier.View.WebCore.Hmr.Dev.Preview argv"), "Program.fs is the entry point calling Dev.Preview");
+
+    // A path that XML must escape, and the traced packages
+    const odd = { ...project, path: "C:\\src\\R&D <x>\\\"Lib\".fsproj", name: "Lib", ranvierView: "Ranvier.View.Traced/0.9.0" };
+    const oddFolder = await H.write(rootUri, odd, { ...versions, traced: true });
+    const oddProj = text(`${oddFolder.fsPath}/Preview.Host.fsproj`) ?? "";
+    check(oddProj.includes('Include="C:\\src\\R&amp;D &lt;x&gt;\\&quot;Lib&quot;.fsproj"'), "the path is XML-escaped");
+    check(oddProj.includes('"Ranvier.View.WebCore.Hmr.Traced"') && oddProj.includes('"Ranvier.View.Preview.Traced"'), "a traced project uses the traced packages");
+
+    // A second write changes nothing
+    const writes = [];
+    const writeFile = vscode.workspace.fs.writeFile;
+    vscode.workspace.fs.writeFile = async (uri, content) => { writes.push(uri.fsPath); return writeFile(uri, content); };
+    await H.write(rootUri, project, versions);
+    check(writes.length === 0, `a second write writes nothing (${writes.join(", ")})`);
+    // and a changed version rewrites the project file alone
+    await H.write(rootUri, project, { ...versions, preview: "0.1.1" });
+    check(writes.length === 1 && writes[0] === `${dir}/Preview.Host.fsproj`, `a new version rewrites the project file alone (${writes.join(", ")})`);
+    vscode.workspace.fs.writeFile = writeFile;
+
+    // writeProps: true when it wrote
+    const first = await H.writeProps(folder, "Ns_counter", "module A\n");
+    const again = await H.writeProps(folder, "Ns_counter", "module A\n");
+    const changed = await H.writeProps(folder, "Ns_counter", "module B\n");
+    check(first === true && again === false && changed === true, `writeProps is true, false, then true (${first}, ${again}, ${changed})`);
+    check(text(`${dir}/props/Ns_counter.fs`) === "module B\n", "into props/<key>.fs");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}

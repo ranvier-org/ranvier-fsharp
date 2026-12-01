@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createVscode } from "./vscode.mjs";
+import { runPreviewHarnessTests } from "./preview-harness.test.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -259,6 +260,9 @@ delete server.commands["ranvier.graph"];
 await vscode.commands.executeCommand("ranvier.graph.refresh");
 await wait(10);
 check(calls.statusBar.text.includes("no server"), `a server without the commands is named (${calls.statusBar.text})`);
+
+// The preview harness writer
+await runPreviewHarnessTests({ vscode, fake, check });
 
 console.log(`host: ${passes} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
