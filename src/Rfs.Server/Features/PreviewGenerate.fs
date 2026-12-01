@@ -87,6 +87,31 @@ let private valuePath (v: FSharpMemberOrFunctionOrValue) =
 let private keyOf (e: FSharpEntity) =
     e.TryFullName |> Option.defaultWith (fun () -> e.DisplayName)
 
+let private requiresQualifiedAccess (e: FSharpEntity) =
+    attempt false (fun () ->
+        e.Attributes
+        |> Seq.exists (fun a -> a.AttributeType.TryFullName = Some "Microsoft.FSharp.Core.RequireQualifiedAccessAttribute"))
+
+/// Whether the module holds an expression-level item of that name: a union case of a union without
+/// RequireQualifiedAccess, an exception, or a value.
+let private holdsItem (m: FSharpEntity) (name: string) =
+    attempt false (fun () ->
+        m.NestedEntities
+        |> Seq.exists (fun n ->
+            (n.IsFSharpExceptionDeclaration && n.DisplayName = name)
+            || (n.IsFSharpUnion
+                && not (requiresQualifiedAccess n)
+                && n.UnionCases |> Seq.exists (fun c -> c.Name = name)))
+        || m.MembersFunctionsAndValues |> Seq.exists (fun v -> v.DisplayName = name))
+
+/// A union case as source writes it: Type.Case, or Module.Case when Module.Type would resolve to an item of the
+/// module named like the type, as the case of a single-case union named after its type does.
+let private unionCasePath (e: FSharpEntity) (case: string) =
+    match e.DeclaringEntity with
+    | Some m when m.IsFSharpModule && not (requiresQualifiedAccess e) && holdsItem m e.DisplayName ->
+        entityPath m + "." + ident case
+    | _ -> entityPath e + "." + ident case
+
 let private ownerOf (v: FSharpMemberOrFunctionOrValue) =
     v.DeclaringEntity |> Option.map keyOf |> Option.defaultValue ""
 
@@ -247,7 +272,7 @@ let private isReactive (t: FSharpType) =
         t.AllInterfaces
         |> Seq.exists (fun i -> PreviewFind.fullNameOf i = Some "Ranvier.IReactive`1"))
 
-let private kindOf (t: FSharpType) : Kind =
+let private resolvedKindOf (t: FSharpType) : Kind =
     let t = PreviewFind.strip t
 
     if t.IsGenericParameter then
@@ -301,6 +326,11 @@ let private kindOf (t: FSharpType) : Kind =
                 else
                     Opaque "a class"
 
+/// What a value of a type is built as; opaque when the checker can't read the type, as for one from a reference that
+/// didn't load.
+let private kindOf (t: FSharpType) : Kind =
+    attempt (Opaque "a type the checker could not resolve") (fun () -> resolvedKindOf t)
+
 /// Whether building a value of t builds one of the record or union target, outside the containers that start empty.
 let rec private contains (target: string) (seen: Set<string>) (t: FSharpType) : bool =
     let within (e: FSharpEntity) (types: FSharpType list) =
@@ -339,6 +369,8 @@ let private knobFor (t: FSharpType) : (string * string) option =
 /// A generated expression, laid out on one line when it fits the rules below, and on several otherwise.
 type private Expr =
     | Line of string
+    /// <c>fun ... -> ...</c>, in parentheses wherever an item can follow it, since its body would take that item in.
+    | Lambda of string
     /// <c>{ A = a; B = b }</c> or the anonymous form: one line for one field on one line.
     | Record of opening: string * closing: string * fields: (string * Expr) list
     /// <c>head(a, b)</c>: one line when every argument is.
@@ -351,7 +383,8 @@ type private Expr =
 let rec private oneLine (e: Expr) : string option =
     match e with
     | Line s -> Some s
-    | Record(o, c, [ name, v ]) -> oneLine v |> Option.map (fun s -> o + name + " = " + s + c)
+    | Lambda s -> Some("(" + s + ")")
+    | Record(o, c, [ name, v ]) -> bare v |> Option.map (fun s -> o + name + " = " + s + c)
     | Record _ -> None
     | Call(head, args) ->
         let parts = args |> List.map oneLine
@@ -363,8 +396,15 @@ let rec private oneLine (e: Expr) : string option =
     | Boxes(head, []) -> Some(head + " [||]")
     | Boxes(head, [ item ]) -> oneLine item |> Option.map (fun s -> head + " [| " + s + " |]")
     | Boxes _ -> None
-    | Wrap(before, inner, after) -> oneLine inner |> Option.map (fun s -> before + s + after)
+    | Wrap(before, inner, after) -> bare inner |> Option.map (fun s -> before + s + after)
     | Match _ -> None
+
+/// One line, with a lambda left bare: for a position nothing follows, such as a record field's value or the inside of
+/// parentheses.
+and private bare (e: Expr) : string option =
+    match e with
+    | Lambda s -> Some s
+    | _ -> oneLine e
 
 let private indent (n: int) (lines: string list) =
     let pad = String(' ', n)
@@ -393,6 +433,7 @@ let rec private render (e: Expr) : string list =
 
         match e with
         | Line s -> [ s ]
+        | Lambda s -> [ "(" + s + ")" ]
         | Record(o, c, fields) ->
             let pad = String(' ', o.Length)
 
@@ -400,7 +441,8 @@ let rec private render (e: Expr) : string list =
             |> List.mapi (fun i (name, v) ->
                 let lead = (if i = 0 then o else pad) + name + " ="
 
-                match oneLine v with
+                // The next field starts on its own line, so a lambda's body can't take it in.
+                match bare v with
                 | Some s -> [ lead + " " + s ]
                 | None -> lead :: indent (o.Length + 2) (render v))
             |> List.concat
@@ -464,7 +506,7 @@ type private Builder(reflect: bool) =
     // Outside reflect mode every type the props hold is public (F# requires it of a public type's fields), and an open
     // type parameter is reported where its value is built.
     let name (t: FSharpType) =
-        if reflect then typeText true t else Some(display t)
+        if reflect then attempt None (fun () -> typeText true t) else Some(display t)
 
     let cannotName (path: string) (t: FSharpType) =
         fail path t "a non-public type the file cannot name"
@@ -521,7 +563,7 @@ type private Builder(reflect: bool) =
         | EmptyOf zero -> contextual (Line zero)
         | Callback(domains, range) ->
             let wildcards = domains |> List.map (fun _ -> "_")
-            contextual (Line("fun " + String.Join(" ", wildcards) + " -> " + zeroTyped range))
+            contextual (Lambda("fun " + String.Join(" ", wildcards) + " -> " + zeroTyped range))
         | TupleOf(isStruct, items) ->
             let parts = items |> List.map (fun i -> this.Zero path i outer |> this.AsTyped path i)
             let text = (if isStruct then "struct (" else "(") + String.Join(", ", parts |> List.map lineOf) + ")"
@@ -541,17 +583,18 @@ type private Builder(reflect: bool) =
                 boxedValue (
                     Line("Reflected.record " + literal key + " [| " + String.Join("; ", parts |> List.map lineOf) + " |]")
                 )
-            elif reflect && (name t).IsNone then
-                cannotName path t
             else
-                // The first field names the record's type, so the value needs no expected type.
-                let parts =
-                    fields
-                    |> List.mapi (fun i (n, ft) ->
-                        let label = if i = 0 then entityPath e + "." + ident n else ident n
-                        label + " = " + (this.Zero path ft (key :: outer) |> this.AsTyped path ft |> lineOf))
+                match name t with
+                | None -> cannotName path t
+                | Some ty ->
+                    // The annotation gives the labels their record wherever the value sits. A label qualified by the
+                    // type's path instead can resolve to a field of that name, as Handler: Handler does.
+                    let parts =
+                        fields
+                        |> List.map (fun (n, ft) ->
+                            ident n + " = " + (this.Zero path ft (key :: outer) |> this.AsTyped path ft |> lineOf))
 
-                typed (Line("{ " + String.Join("; ", parts) + " }"))
+                    typed (Line("({ " + String.Join("; ", parts) + " }: " + ty + ")"))
         | UnionOf(e, cases) ->
             let key = keyOf e
 
@@ -578,7 +621,7 @@ type private Builder(reflect: bool) =
                     elif reflect && (name t).IsNone then
                         cannotName path t
                     else
-                        let head = entityPath e + "." + ident case
+                        let head = unionCasePath e case
 
                         let parts =
                             fields |> List.map (fun (_, ft) -> this.Zero path ft (key :: outer) |> this.AsTyped path ft |> lineOf)
@@ -725,7 +768,7 @@ type private Builder(reflect: bool) =
                                     | _ ->
                                         Boxes(head, fields |> List.map (build >> fun (b, at, ft) -> (this.AsBoxed at ft b).Expr))
                                 else
-                                    let head = entityPath e + "." + ident case
+                                    let head = unionCasePath e case
 
                                     match fields with
                                     | [] -> Line head
@@ -851,7 +894,7 @@ type private Builder(reflect: bool) =
                     "(" + log + "; " + lineOf zero + ")", zero.Typed
 
             let text = "fun " + String.Join(" ", parameters |> List.map fst) + " -> " + body
-            { Expr = Line text; Boxed = false; Typed = reflect && resultTyped }
+            { Expr = Lambda text; Boxed = false; Typed = reflect && resultTyped }
 
 /// A stylesheet entry: a CSS file, a string value, a function of unit to string, or skipped with a reason.
 type private Sheet =
@@ -913,6 +956,11 @@ let generate (found: PreviewFind.Found) (stylesheets: (string * FSharpMemberOrFu
     match found.Reason with
     | Some reason -> builder.Fail("", found.Key, reason)
     | None -> ()
+
+    match found.Shape, found.Symbol with
+    | ("value" | "function"), (:? FSharpMemberOrFunctionOrValue)
+    | ("members" | "class"), (:? FSharpEntity) -> ()
+    | shape, _ -> builder.Fail("", found.Key, "an unknown component shape: " + shape)
 
     let props =
         found.Props
@@ -1045,7 +1093,8 @@ let generate (found: PreviewFind.Found) (stylesheets: (string * FSharpMemberOrFu
                     "(Ranvier.View.Dsl.Builders.Component.ofMembers<" + entityPath e + ", " + propsType + "> ())"
                 else
                     "(Ranvier.View.Dsl.Builders.Component.ofClass " + entityPath e + ")"
-            | shape, _ -> failwithf "a component of shape %s over %s" shape (v.GetType().Name)
+            // An unknown shape is unbuildable at the root, so no text is made.
+            | _ -> ""
 
         let propsText =
             match props, reflect with

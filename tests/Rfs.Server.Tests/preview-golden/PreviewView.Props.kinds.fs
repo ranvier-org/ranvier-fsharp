@@ -7,6 +7,7 @@ let preview: Preview =
     Preview.create "PreviewView.Props.kinds" (fun p ->
         let props: PreviewView.Props.KindsProps =
             { Count = p.Signal("count", Knob.int, 0)
+              ``type`` = p.Value("type", Knob.string, "")
               Label = p.Value("label", Knob.string, "")
               Number = p.Value("number", Knob.int, 0)
               Ratio = p.Value("ratio", Knob.float, 0.0)
@@ -41,6 +42,12 @@ let preview: Preview =
               OnClick = fun () -> p.Log("onClick", [||])
               OnPick = fun a1 a2 -> p.Log("onPick", [| box a1; box a2 |])
               Format = fun a1 -> (p.Log("format", [| box a1 |]); "")
+              Action =
+                match p.Value("action", Knob.cases [| "Idle"; "Pressed" |], "Idle") with
+                | "Pressed" -> PreviewView.Props.Action.Pressed((fun () -> p.Log("action/Pressed/onPress", [||])), p.Value("action/Pressed/label", Knob.string, ""))
+                | _ -> PreviewView.Props.Action.Idle
+              Hook = ((fun () -> p.Log("hook.item1", [||])), p.Value("hook.item2", Knob.int, 0))
+              Handler = p.Signal("handler", Knob.readOnly<PreviewView.Props.Handler> (), ({ OnFire = (fun _ -> ()); Name = ""; Hooks = ((fun _ -> ()), 0); Press = PreviewView.Props.Pressing((fun _ -> ()), "") }: PreviewView.Props.Handler))
               Draft = (let seed = p.Signal("draft", Knob.string, "") in Ranvier.Api.createEditable (fun _ -> seed.Value)) }
 
         Preview.render PreviewView.Props.kinds props)

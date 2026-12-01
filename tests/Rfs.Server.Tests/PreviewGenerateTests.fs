@@ -77,7 +77,12 @@ let private keys =
       "PreviewView.Keys.make"
       "PreviewView.Props.kinds"
       "PreviewView.Props.opaque"
-      "PreviewView.Props.hidden" ]
+      "PreviewView.Props.hidden"
+      "PreviewView.Props.pressable"
+      "PreviewView.Props.titled"
+      "PreviewView.Props.pair"
+      "PreviewView.Props.labelled"
+      "PreviewView.Props.Meter" ]
 
 let private withStylesheets = "PreviewView.Shapes.counter.stylesheets"
 
@@ -191,8 +196,8 @@ let tests =
                             if d.Severity = FSharpDiagnosticSeverity.Warning then
                                 yield describe d ]
 
-              Expect.isEmpty errors "no errors in the fixture with the generated texts"
-              Expect.isEmpty warnings "no warnings in the generated texts"
+              Expect.equal errors [] "no errors in the fixture with the generated texts"
+              Expect.equal warnings [] "no warnings in the generated texts"
           }
 
           test "an interface, a class and a generic parameter are unbuildable, by path" {
@@ -218,6 +223,33 @@ let tests =
                       (missing |> Array.map (fun m -> m.path, m.reason) |> List.ofArray)
                       [ "", "generic" ]
                       "listView"
+          }
+
+          test "an Editable is made over a knob signal created outside its seed" {
+              // R46: the seed runs in a pure memo, where p.Signal would create nodes and throw.
+              match PreviewGenerate.generate (componentOf "PreviewView.Props.kinds") [] with
+              | PreviewGenerate.Unbuildable missing -> failtestf "kinds unbuildable: %A" missing
+              | PreviewGenerate.Text text ->
+                  Expect.stringContains
+                      text
+                      "Draft = (let seed = p.Signal(\"draft\", Knob.string, \"\") in Ranvier.Api.createEditable (fun _ -> seed.Value))"
+                      "the signal is bound before createEditable"
+
+                  Expect.isFalse (text.Contains "createEditable (fun _ -> (p.Signal") "no signal inside the seed"
+                  Expect.isFalse (text.Contains "createEditable (fun _ -> p.Signal") "no signal inside the seed"
+          }
+
+          test "an unknown shape is unbuildable at the root, not an exception" {
+              let found = { componentOf "PreviewView.Shapes.counter" with Shape = "mystery" }
+
+              match PreviewGenerate.generate found [] with
+              | PreviewGenerate.Text text -> failtest $"generated text for an unknown shape:
+%s{text}"
+              | PreviewGenerate.Unbuildable missing ->
+                  Expect.equal
+                      (missing |> Array.map (fun m -> m.path, m.typeName, m.reason) |> List.ofArray)
+                      [ "", "PreviewView.Shapes.counter", "an unknown component shape: mystery" ]
+                      "the root names the shape"
           }
 
           test "stylesheets that don't resolve or aren't CSS text are skipped, and left out of the text" {
