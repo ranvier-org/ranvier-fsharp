@@ -13,7 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Ranvier" Version="0.2.7" />
     <PackageReference Include="Ranvier.View" Version="0.9.0" />
-    <PackageReference Include="Ranvier.View.Preview" Version="0.1.0-local.1" />
+    <PackageReference Include="Ranvier.View.Preview" Version="0.1.0" />
     <PackageReference Include="Ranvier.Css" Version="0.4.0" />
     <PackageReference Include="Ranvier.Css.View" Version="0.4.1" />
     <PackageReference Include="Ranvier.Css.Bindings" Version="0.2.2" />
