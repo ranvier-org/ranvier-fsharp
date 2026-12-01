@@ -429,6 +429,9 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
         ProjectGraph.CreateWithMode(host, spec, mode, [])
 
     static member internal CreateWithMode(host: GraphHost, spec: ProjectSpec, mode: Rfs.Checker.FileMode, references: ProjectGraph list) : Task<ProjectGraph> =
+        ProjectGraph.CreateWithSources(host, spec, mode, references, Map.empty)
+
+    static member internal CreateWithSources(host: GraphHost, spec: ProjectSpec, mode: Rfs.Checker.FileMode, references: ProjectGraph list, sources: Map<string, string>) : Task<ProjectGraph> =
         task {
             let options = ProjectSpec.toFcsOptions spec
 
@@ -467,7 +470,15 @@ and [<Sealed>] ProjectGraph private (host: GraphHost, project: ProjectShared, sp
 
             // Nothing else of the graph runs yet, so the process's allocations are the context's
             project.AddPhase("createProject", Diagnostics.Stopwatch.GetTimestamp() - started, GC.GetTotalAllocatedBytes true - allocated)
-            let texts = spec.SourceFiles |> List.map (fun f -> f, File.ReadAllText f, 0L) |> Array.ofList
+            let texts =
+                spec.SourceFiles
+                |> List.map (fun path ->
+                    let text =
+                        match sources.TryFind path with
+                        | Some buffer -> buffer
+                        | None -> File.ReadAllText path
+                    path, text, 0L)
+                |> Array.ofList
             let wanted = HashSet<int>()
 
             if mode = Declarations then

@@ -313,7 +313,7 @@ type Publisher(host: GraphHost, workspace: Workspace, client: RanvierClient, doc
 
         let groups = Dictionary<string, Rfs.Lsp.Diagnostic list>(StringComparer.OrdinalIgnoreCase)
 
-        for d in settled |> Array.map FcsDiagnostics.ofFcs do
+        for d in Seq.append (workspace.ScriptDiagnostics source) (settled |> Seq.map FcsDiagnostics.ofFcs) do
             let t = target d
             groups[t] <- (match groups.TryGetValue t with | true, l -> l | _ -> []) @ [ d ]
 

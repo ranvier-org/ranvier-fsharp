@@ -167,7 +167,49 @@ let tests =
     testSequenced
     <| testList
         "Completion"
-        [ testTask "completion equals FCS on Deps positions" {
+        [ testTask "a standalone unsaved script resolves loads, survives edits and releases its graph on close" {
+              let! s = startSessionWith depsDir [ depsProject ] false ignore |> within
+              use _ = disposing s
+              let dir = Directory.CreateTempSubdirectory("rfs-script-")
+              try
+                  let path = Path.Combine(dir.FullName, "Scratch.fsx")
+                  let helper = Path.Combine(dir.FullName, "Support.fsx")
+                  File.WriteAllText(helper, "let answer = System.DateTime.Today")
+                  let source = "#load \"Support.fsx\"\nlet stamp = Support.answer.Day\n"
+                  do! s.Lsp.DidOpen(path, source)
+                  let at = after source "Support.answer." 0
+                  let! members = completionNames s path at
+                  Expect.contains members "DayOfWeek" "a type from a loaded script resolves"
+                  let graph = s.Server.Workspace.ProjectOf(path).Value
+
+                  let lineStart = { Rfs.Lsp.Line = 1; Rfs.Lsp.Character = 0 }
+                  do! s.Lsp.DidChange(path, 1, { Range = { Start = lineStart; End = lineStart }; Text = "// explanation\n" })
+                  let! afterEdit = completionNames s path (fst at + 1, snd at)
+                  Expect.contains afterEdit "DayOfWeek" "the unsaved edit is checked at its new position"
+                  Expect.isTrue (obj.ReferenceEquals(graph, s.Server.Workspace.ProjectOf(path).Value)) "body edits keep the graph"
+
+                  File.WriteAllText(Path.Combine(dir.FullName, "Other.fsx"), "let answer = System.TimeSpan.Zero")
+                  let updated = "#load \"Other.fsx\"\nlet stamp = Other.answer.Days\n"
+                  let start = { Rfs.Lsp.Line = 0; Rfs.Lsp.Character = 0 }
+                  let finish = { Rfs.Lsp.Line = 3; Rfs.Lsp.Character = 0 }
+                  do! s.Lsp.DidChange(path, 2, { Range = { Start = start; End = finish }; Text = updated })
+                  let! other = completionNames s path (after updated "Other.answer." 0)
+                  Expect.contains other "TotalDays" "changing a directive resolves its new closure"
+                  Expect.isFalse (Set.contains "DayOfWeek" other) "the old closure is gone"
+                  let close = JsonObject()
+                  let document = JsonObject()
+                  document["uri"] <- JsonValue.Create(Paths.toUri path)
+                  close["textDocument"] <- document
+                  do! s.Lsp.Notify("textDocument/didClose", close)
+                  do! eventually "script graph disposal" (fun () -> (s.Server.Workspace.ProjectOf path).IsNone)
+                  do! s.Lsp.DidOpen(path, source)
+                  let! reopened = completionNames s path at
+                  Expect.contains reopened "DayOfWeek" "reopening resolves the original closure"
+              finally
+                  dir.Delete(true)
+          }
+
+          testTask "completion equals FCS on Deps positions" {
               let! s = startSession () |> within
               use _ = disposing s
               do! openAll s [ a; b; c ]

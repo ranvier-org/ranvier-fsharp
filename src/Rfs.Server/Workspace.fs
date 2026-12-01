@@ -563,7 +563,14 @@ type LoadResult =
     | Loaded of project: string
     | Failed of project: string * reason: string
 
-type private Entry = { Spec: ProjectSpec; Graph: ProjectGraph }
+type private Entry =
+    { Spec: ProjectSpec
+      Graph: ProjectGraph
+      ScriptDiagnostics: Rfs.Lsp.Diagnostic list }
+
+type private ScriptLoad =
+    { Directives: string list
+      mutable Ready: Task }
 
 /// <summary>
 /// The projects the server has loaded, each on its own <see cref="ProjectGraph"/> over one shared host.
@@ -680,7 +687,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
             [ for e in all do if found.Contains e.Spec.ProjectFile then yield e.Graph ]
 
     /// Loads one project (its references have been visited), and settles its cold check
-    let loadGraph (spec: ProjectSpec) : Task<LoadResult> =
+    let loadGraphWith sources scriptDiagnostics (spec: ProjectSpec) : Task<LoadResult> =
         task {
             let created = ref None
 
@@ -729,7 +736,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
                     }
 
                 let referencesFaults () = references |> List.sumBy _.FaultsSeen
-                let! graph = again referencesFaults (fun () -> ProjectGraph.Create(host, spec, references))
+                let! graph = again referencesFaults (fun () -> ProjectGraph.CreateWithSources(host, spec, Rfs.Checker.FileMode.FileLevel, references, sources))
                 created.Value <- Some graph
                 let faultsBeforeSettle = graph.FaultsSeen
                 onGraphCreated graph
@@ -739,7 +746,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
                 // text after these, so older text never overwrites newer.
                 do!
                     host.Read(fun () ->
-                        entries.AddOrUpdate { Spec = spec; Graph = graph }
+                        entries.AddOrUpdate { Spec = spec; Graph = graph; ScriptDiagnostics = scriptDiagnostics }
                         republish ()
 
                         for f in spec.SourceFiles do
@@ -765,7 +772,8 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
                 if graph.FaultsSeen <> faultsBeforeSettle then
                     invalidOp $"Work of %s{spec.ProjectFile} or a referenced project failed during the cold check."
 
-                do! notifyWorkspace (Responses.project spec)
+                if not (ProjectSpec.isScript spec.ProjectFile) then
+                    do! notifyWorkspace (Responses.project spec)
 
                 try
                     do! onLoaded graph
@@ -813,7 +821,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
                                     if ProjectSpec.isFSharpProject r then
                                         do! visitFor visited results r resolved
 
-                                return! loadGraph spec
+                                return! loadGraphWith Map.empty [] spec
                             with ex ->
                                 return Failed(project, ex.Message)
                         }
@@ -998,6 +1006,72 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
         && a.TargetFramework = b.TargetFramework
         && a.GeneratedFiles = b.GeneratedFiles
 
+    // Edited on the graph thread. A request can await the pending closure without blocking that thread.
+    let scripts = Collections.Concurrent.ConcurrentDictionary<string, ScriptLoad>(StringComparer.OrdinalIgnoreCase)
+
+    let directives (text: string) =
+        use reader = new StringReader(text)
+        [ let mutable line = reader.ReadLine()
+          while not (isNull line) do
+              let trimmed = line.TrimStart()
+              if trimmed.StartsWith('#') then yield trimmed
+              line <- reader.ReadLine() ]
+
+    let unloadScript path =
+        task {
+            let! removed = remove [ path ]
+            for entry in removed do
+                (entry.Graph :> IDisposable).Dispose()
+            onLoadEnd ()
+        }
+
+    let scheduleScript path text =
+        let fingerprint = directives text
+        match scripts.TryGetValue path with
+        | true, current when current.Directives = fingerprint -> ()
+        | _ ->
+            let state = { Directives = fingerprint; Ready = Task.CompletedTask }
+            scripts[path] <- state
+            let current () =
+                match scripts.TryGetValue path with
+                | true, latest -> obj.ReferenceEquals(state, latest)
+                | _ -> false
+            state.Ready <-
+                exclusively (fun () ->
+                    task {
+                        try
+                            let! spec, diagnostics = ProjectSpec.fromScript path text
+                            let! sources =
+                                host.Read(fun () ->
+                                    spec.SourceFiles
+                                    |> List.choose (fun file ->
+                                        match openTexts.TryGetValue file with
+                                        | true, struct (source, _) -> Some(file, source)
+                                        | _ -> None)
+                                    |> Map.ofList)
+                            if current () && not lifetime.IsCancellationRequested then
+                                do! unloadScript path
+                                let! result = loadGraphWith sources (diagnostics |> List.map FcsDiagnostics.ofFcs) spec
+                                match result with
+                                | Failed(_, reason) -> do! showMessage $"Could not check %s{path}: %s{reason}"
+                                | Loaded _ -> ()
+                        with
+                        | :? OperationCanceledException | :? ObjectDisposedException -> ()
+                        | ex -> do! showMessage $"Could not resolve %s{path}: %s{ex.Message}"
+                    })
+
+    member internal _.ScriptReady(path: string) : Task =
+        match scripts.TryGetValue path with
+        | true, state -> state.Ready
+        | _ -> Task.CompletedTask
+
+    member internal _.ScriptDiagnostics(path: string) =
+        if ProjectSpec.isScript path then
+            match find path with
+            | Some entry -> entry.ScriptDiagnostics
+            | None -> []
+        else []
+
     /// Counts as loading until disposed (idempotent): a project change known and not yet applied
     member _.HoldLoading() : IDisposable =
         Interlocked.Increment &loading |> ignore
@@ -1030,7 +1104,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
     member _.Reload(projects: string list) : Task<LoadResult list> =
         exclusively (fun () ->
             task {
-                let previous = snapshot () |> Array.map (fun entry -> entry.Spec.ProjectFile) |> Array.toList
+                let previous = snapshot () |> Array.map (fun entry -> entry.Spec.ProjectFile) |> Array.filter (ProjectSpec.isScript >> not) |> Array.toList
                 let! removed = remove previous
                 for entry in removed do
                     (entry.Graph :> IDisposable).Dispose()
@@ -1073,6 +1147,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
 
         // Graph thread, as the registration in loadGraph: the order of the SetText calls is the order of the texts
         openTexts[path] <- struct (text, lspVersion)
+        if ProjectSpec.isScript path then scheduleScript path text
 
         [ for e in snapshot () do
               if isSource e.Spec path then
@@ -1138,6 +1213,8 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
 
         // Graph thread, as loadGraph and Open, so the disk text cannot overtake a newer open text
         openTexts.Remove path |> ignore
+        if ProjectSpec.isScript path && fst (scripts.TryRemove path) then
+            exclusively (fun () -> unloadScript path) |> ignore
 
         [ for e in snapshot () do
               if isSource e.Spec path then
@@ -1191,7 +1268,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
             true
         elif changeType = FileChangeType.Changed then
             (String.Equals(ext, ".fs", StringComparison.OrdinalIgnoreCase)
-             || String.Equals(ext, ".fsi", StringComparison.OrdinalIgnoreCase))
+             || String.Equals(ext, ".fsi", StringComparison.OrdinalIgnoreCase) || ProjectSpec.isScript path)
             && (snapshot () |> Array.exists (fun e -> isSource e.Spec path))
         else
             snapshot () |> Array.exists (fun e -> isInProjectConeOrItems e.Spec path)
@@ -1246,12 +1323,13 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
                                         let dir = Path.GetDirectoryName path
                                         projectDir.StartsWith(dir, StringComparison.OrdinalIgnoreCase)
 
-                                if belongs then
+                                if belongs && not (ProjectSpec.isScript e.Spec.ProjectFile) then
                                     addProjectOnce toReload e.Spec.ProjectFile
                         else
                             let isFsSource =
                                 String.Equals(ext, ".fs", StringComparison.OrdinalIgnoreCase)
                                 || String.Equals(ext, ".fsi", StringComparison.OrdinalIgnoreCase)
+                                || ProjectSpec.isScript path
 
                             if
                                 isFsSource
@@ -1267,7 +1345,7 @@ type Workspace(host: GraphHost, client: RanvierClient, ?loadTimeout: TimeSpan) =
 
                             if changeType = FileChangeType.Created || changeType = FileChangeType.Deleted then
                                 for e in snapshot () do
-                                    if isInProjectConeOrItems e.Spec path then
+                                    if not (ProjectSpec.isScript e.Spec.ProjectFile) && isInProjectConeOrItems e.Spec path then
                                         addProjectOnce toRefreshItems e.Spec.ProjectFile
 
                     // Every closed file's disk text in one graph item, so the graphs settle once for all of them (N6). A graph
