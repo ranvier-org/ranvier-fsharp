@@ -896,6 +896,11 @@ type private Builder(reflect: bool) =
             let text = "fun " + String.Join(" ", parameters |> List.map fst) + " -> " + body
             { Expr = Lambda text; Boxed = false; Typed = reflect && resultTyped }
 
+/// Whether a stylesheet entry is a CSS file: an absolute path ending in <c>.css</c>. Anything else, even a name ending in
+/// <c>.Css</c>, is the full name of an F# value or function.
+let isCssFile (entry: string) =
+    System.IO.Path.IsPathRooted entry && entry.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
+
 /// A stylesheet entry: a CSS file, a string value, a function of unit to string, or skipped with a reason.
 type private Sheet =
     | SheetFile
@@ -904,7 +909,7 @@ type private Sheet =
     | Skipped of reason: string
 
 let private sheetOf (name: string, symbol: FSharpMemberOrFunctionOrValue option) : Sheet =
-    if name.EndsWith(".css", StringComparison.OrdinalIgnoreCase) then
+    if isCssFile name then
         SheetFile
     else
         match symbol with
@@ -923,7 +928,7 @@ let private sheetOf (name: string, symbol: FSharpMemberOrFunctionOrValue option)
                 SheetFunction v
             | _ -> Skipped "not a string or a function of unit to string"
 
-/// The configured stylesheets the file leaves out, and why. A <c>.css</c> entry is a file and is never left out.
+/// The configured stylesheets the file leaves out, and why. A CSS file entry (see isCssFile) is never left out.
 let skipped (stylesheets: (string * FSharpMemberOrFunctionOrValue option) list) : {| name: string; reason: string |}[] =
     [| for name, symbol in stylesheets do
            match sheetOf (name, symbol) with

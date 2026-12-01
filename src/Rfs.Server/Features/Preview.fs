@@ -161,8 +161,7 @@ let private nameOf (v: FSharpMemberOrFunctionOrValue) : string =
     | Some e -> entityName e + "." + v.DisplayName
     | None -> v.DisplayName
 
-let private isCss (entry: string) =
-    entry.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
+let private isCss = PreviewGenerate.isCssFile
 
 /// What a lookup of stylesheet names found: every declaration of each name, in compile order, and the files it could not
 /// read.
@@ -228,7 +227,7 @@ let private resolve (graph: ProjectGraph) (names: string list) (ct: Cancellation
 
 /// The stylesheet setting as the generator takes it, and the reasons that differ from the generator's own: a name with
 /// several declarations is ambiguous and is left out, and one found nowhere because a file was unreadable could not be
-/// checked. A .css entry is a file the extension resolved: it is never looked up, so never left out.
+/// checked. A CSS file entry (an absolute .css path) is one the extension resolved: it is never looked up, so never left out.
 let stylesheetEntries (entries: string list) (resolved: Resolved) : (string * FSharpMemberOrFunctionOrValue option) list * Map<string, string> =
     let mutable reasons = Map.empty
 

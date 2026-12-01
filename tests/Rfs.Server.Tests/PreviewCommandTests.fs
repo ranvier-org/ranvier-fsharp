@@ -226,14 +226,35 @@ let tests =
                   execute
                       s.Lsp
                       "ranvier.preview.generate"
-                      (generateArgsWith shapes "PreviewView.Shapes.counter" [ "PreviewView.Props.sheet"; "PreviewView.Sheets.Twice.Style" ])
+                      (generateArgsWith shapes "PreviewView.Shapes.counter" [ "PreviewView.Props.sheet"; "PreviewView.Sheets.Twice.Css" ])
 
               let text = answer["text"].GetValue<string>()
               Expect.stringContains text "PreviewView.Props.sheet" "the unambiguous one is used"
               Expect.isFalse (text.Contains "Twice") ("the ambiguous one is not in the text: " + text)
 
               let skipped = [ for e in answer["stylesheets"].AsArray() -> e["name"].GetValue<string>(), e["reason"].GetValue<string>() ]
-              Expect.equal skipped [ "PreviewView.Sheets.Twice.Style", "ambiguous: 2 declarations" ] "reported"
+              Expect.equal skipped [ "PreviewView.Sheets.Twice.Css", "ambiguous: 2 declarations" ] "reported"
+          }
+
+          testTask "a name ending in .Css is an F# name, and an absolute .css path is a file" {
+              let! s = startPreview ()
+              use _ = disposing s
+              let file = Path.Combine(Path.GetTempPath(), "x.css")
+
+              let! (answer: JsonNode) =
+                  execute
+                      s.Lsp
+                      "ranvier.preview.generate"
+                      (generateArgsWith shapes "PreviewView.Shapes.counter" [ "PreviewView.Sheets.Themed.Css"; file ])
+
+              let text = answer["text"].GetValue<string>()
+              Expect.stringContains text "fun () -> PreviewView.Sheets.Themed.Css)" "the name resolved as a symbol"
+              Expect.stringContains text "System.IO.File.ReadAllText" "the path is a file"
+              Expect.equal (answer["stylesheets"].AsArray().Count) 0 "none left out"
+              Expect.isFalse (PreviewGenerate.isCssFile "Theme.Css") "a relative name"
+              Expect.isFalse (PreviewGenerate.isCssFile "Styles.css") "a bare name"
+              Expect.isTrue (PreviewGenerate.isCssFile file) "an absolute path"
+              Expect.isFalse (PreviewGenerate.isCssFile (Path.Combine(Path.GetTempPath(), "x.txt"))) "not .css"
           }
 
           testTask "a file that cannot be read makes a missing name unreadable, not not found" {
