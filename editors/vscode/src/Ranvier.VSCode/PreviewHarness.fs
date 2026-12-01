@@ -44,9 +44,10 @@ let private field (row: obj) (name: string) : string =
 
 /// The versions of the host packages, in this order: `setting` (`ranvier.preview.hostVersion`) when it is not empty, as
 /// the Hmr version; else the version of the Hmr the project already references; else the row of `table`
-/// (`media/preview-hosts.json`) for the project's Ranvier.View. The preview package's version is the row's, and the
-/// setting's when no row exists. A traced project (`Ranvier.View.Traced`) uses the row of its version, and the traced
-/// packages. With no way to choose, the error says so.
+/// (`media/preview-hosts.json`) for the project's Ranvier.View. The preview package's version is the row's, and ""
+/// when no row exists: the setting is never a preview version, and the harness then leaves out its own Preview
+/// reference, so Hmr's dependency brings the Preview it was built with. A traced project (`Ranvier.View.Traced`) uses the row of its version, and the traced
+/// packages. With no Hmr version to choose, the error says so.
 let hostVersions
     (project: PP.Project)
     (setting: string)
@@ -86,6 +87,10 @@ let hostVersions
         Result.Ok {| hmr = rowHmr; preview = rowPreview; traced = traced |}
     else
         missing
+
+/// The text as MSBuild reads an item's Include: `%` first, then the characters it would take as syntax
+let private msbuildEscape (text: string) : string =
+    text.Replace("%", "%25").Replace(";", "%3B").Replace("$", "%24").Replace("@", "%40").Replace("*", "%2A").Replace("?", "%3F")
 
 let private escape (text: string) : string =
     text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;")
@@ -133,19 +138,34 @@ let private projectText (project: PP.Project) (versions: {| hmr: string; preview
           "    <Compile Include=\"Program.fs\" />"
           "  </ItemGroup>"
           "  <ItemGroup>"
-          $"    <ProjectReference Include=\"{escape project.path}\" />"
+          $"    <ProjectReference Include=\"{escape (msbuildEscape project.path)}\" />"
           $"    <PackageReference Include=\"Ranvier.View.WebCore.Hmr{suffix}\" Version=\"{escape versions.hmr}\" />"
           previewLine
           "  </ItemGroup>"
           "  <Target Name=\"CopyProjectOutput\" AfterTargets=\"Build\">"
           "    <PropertyGroup>"
           "      <_ProjectOutputDir>@(_ResolvedProjectReferencePaths->'%(RootDir)%(Directory)')</_ProjectOutputDir>"
+          "      <_CopiedList>$(MSBuildProjectDirectory)/obj/preview-copied.txt</_CopiedList>"
+          "    </PropertyGroup>"
+          "    <Error Condition=\"'$(_ProjectOutputDir)' == ''\" Text=\"CopyProjectOutput: the item _ResolvedProjectReferencePaths is empty, so the referenced project's output folder was not found. The preview harness needs it to copy the project's output files; the MSBuild or SDK version may have renamed it.\" />"
+          "    <ReadLinesFromFile File=\"$(_CopiedList)\" Condition=\"Exists('$(_CopiedList)')\">"
+          "      <Output TaskParameter=\"Lines\" ItemName=\"_PreviouslyCopied\" />"
+          "    </ReadLinesFromFile>"
+          "    <PropertyGroup>"
+          "      <_Previous>|@(_PreviouslyCopied, '|')|</_Previous>"
           "    </PropertyGroup>"
           "    <ItemGroup>"
           "      <_ProjectOutputFile Include=\"$(_ProjectOutputDir)**\\*\" />"
           "      <_ProjectOutputNew Include=\"@(_ProjectOutputFile)\" Condition=\"!Exists('$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')\" />"
+          "      <_ProjectOutputOwned Include=\"@(_ProjectOutputFile)\" Condition=\"Exists('$(OutDir)%(RecursiveDir)%(Filename)%(Extension)') And $(_Previous.Contains('|%(RecursiveDir)%(Filename)%(Extension)|'))\" />"
           "    </ItemGroup>"
           "    <Copy SourceFiles=\"@(_ProjectOutputNew)\" DestinationFiles=\"@(_ProjectOutputNew->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')\" />"
+          "    <Copy SourceFiles=\"@(_ProjectOutputOwned)\" DestinationFiles=\"@(_ProjectOutputOwned->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')\" SkipUnchangedFiles=\"true\" />"
+          "    <ItemGroup>"
+          "      <_Copied Include=\"@(_ProjectOutputNew->'%(RecursiveDir)%(Filename)%(Extension)')\" />"
+          "      <_Copied Include=\"@(_ProjectOutputOwned->'%(RecursiveDir)%(Filename)%(Extension)')\" />"
+          "    </ItemGroup>"
+          "    <WriteLinesToFile File=\"$(_CopiedList)\" Lines=\"@(_Copied)\" Overwrite=\"true\" />"
           "  </Target>"
           "</Project>" ]
 

@@ -85,8 +85,14 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     check(oddProj.includes('Include="C:\\src\\R&amp;D &lt;x&gt;\\&quot;Lib&quot;.fsproj"'), "the path is XML-escaped");
     check(oddProj.includes('"Ranvier.View.WebCore.Hmr.Traced"') && oddProj.includes('"Ranvier.View.Preview.Traced"'), "a traced project uses the traced packages");
 
+    // MSBuild's own syntax in a path: ; and % are escaped before the XML is
+    const semi = await H.write(rootUri, { ...project, path: String.raw`C:\src\A;B%20C\App.fsproj` }, versions);
+    const semiProj = text(`${semi.fsPath}/Preview.Host.fsproj`) ?? "";
+    check(semiProj.includes(String.raw`<ProjectReference Include="C:\src\A%3BB%2520C\App.fsproj" />`), "MSBuild-special characters in the path are escaped");
+    check(/_ResolvedProjectReferencePaths is empty/.test(proj) && /preview-copied\.txt/.test(proj), "the copy target guards its input and keeps a list of what it copied");
+
     // With no preview version the project has no explicit Preview reference: Hmr's dependency brings it
-    const lean = await H.write(rootUri, { ...project, path: "C:\src\Lean\Lean.fsproj" }, { hmr: "0.2.0", preview: "", traced: false });
+    const lean = await H.write(rootUri, { ...project, path: String.raw`C:\src\Lean\Lean.fsproj` }, { hmr: "0.2.0", preview: "", traced: false });
     const leanProj = text(`${lean.fsPath}/Preview.Host.fsproj`) ?? "";
     check(leanProj.includes('"Ranvier.View.WebCore.Hmr"') && !leanProj.includes("Ranvier.View.Preview"), "no preview version, no Preview reference");
 
