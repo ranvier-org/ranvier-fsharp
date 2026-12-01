@@ -124,18 +124,20 @@ let private elements (json: string) : string[] =
 
 let private join (parts: string[]) : string = "[" + String.concat "," parts + "]"
 
-/// The value a new element of `kind`, or an option turned on, starts from
-let private zero (kind: string) (choices: string[]) : string =
+/// The value a new element of `kind` starts from; None for a kind with none: a `readonly` value, an unknown kind, or
+/// a choice without choices
+let private zero (kind: string) (choices: string[]) : string option =
     match kind with
     | "int"
     | "float"
-    | "decimal" -> "0"
-    | "string" -> "\"\""
-    | "char" -> "\"a\""
-    | "bool" -> "false"
-    | "choice" when not (isNull choices) && choices.Length > 0 -> quote choices[0]
-    | "list" -> "[]"
-    | _ -> "null"
+    | "decimal" -> Some "0"
+    | "string" -> Some "\"\""
+    | "char" -> Some "\"a\""
+    | "bool" -> Some "false"
+    | "choice" when not (isNull choices) && choices.Length > 0 -> Some(quote choices[0])
+    | "list" -> Some "[]"
+    | "option" -> Some "null"
+    | _ -> None
 
 let private isNumber (kind: string) = kind = "int" || kind = "float" || kind = "decimal"
 let private isText (kind: string) = kind = "string" || kind = "char"
@@ -426,6 +428,25 @@ let create (_: Setup) () : App =
         | "unresolved" -> s.Unresolved.Value <- (if isNull message.unresolved then [||] else message.unresolved)
         | "fault" -> s.Fault.Value <- Some message
         | "log" when not s.Paused.Value -> s.Log.Value <- appendLog s message
+        | "logs" ->
+            let entries = if isNull message.entries then [||] else message.entries
+            let limit = max 1 s.Limit.Value
+            let kept = if entries.Length > limit then Array.sub entries (entries.Length - limit) limit else entries
+
+            let rows =
+                kept
+                |> Array.map (fun e ->
+                    s.NextLog <- s.NextLog + 1
+
+                    { Key = s.NextLog
+                      Path = e.path
+                      Args = (if isNull e.args then [||] else e.args)
+                      At = e.at
+                      Count = max 1 e.count })
+
+            batch (fun () ->
+                s.Paused.Value <- message.paused
+                s.Log.Value <- rows)
         | _ -> ())
 
     app
@@ -546,22 +567,31 @@ let private fieldView: TemplateView<unit -> Field> =
              })
     }
 
+/// The value an option knob turned on takes: the one it had, else its item's zero. An option of an option has none,
+/// since `Some None` and `None` are both `null`.
+let private someValue (r: KnobRow) : string option =
+    match r.S.LastSome.TryGetValue r.Info.path with
+    | true, last -> Some last
+    | _ when itemOf r.Info = "option" -> None
+    | _ -> zero (itemOf r.Info) r.Info.choices
+
 let private someToggle: TemplateView<unit -> KnobRow> =
     label (label.className "some") {
         input (
             input.``type`` "checkbox",
             input.className "some",
             input.props.``checked`` (fun (row: unit -> KnobRow) -> trimmed (row ()).Info.value <> "null"),
+            input.disabled (fun (row: unit -> KnobRow) ->
+                let r = row ()
+                trimmed r.Info.value = "null" && (someValue r).IsNone),
             input.onChange (fun (row: unit -> KnobRow) e ->
                 let r = row ()
+                let element = inputOf e
 
-                if (inputOf e).``checked`` then
-                    let value =
-                        match r.S.LastSome.TryGetValue r.Info.path with
-                        | true, last -> last
-                        | _ -> zero (itemOf r.Info) r.Info.choices
-
-                    setKnob r.S r.Info.path value
+                if element.``checked`` then
+                    match someValue r with
+                    | Some value -> setKnob r.S r.Info.path value
+                    | None -> element.``checked`` <- false
                 else
                     r.S.LastSome[r.Info.path] <- r.Info.value
                     setKnob r.S r.Info.path "null")
@@ -575,9 +605,13 @@ let private addButton: TemplateView<unit -> KnobRow> =
         button.``type`` "button",
         button.className "add",
         button.title "Add an element",
+        button.disabled (fun (row: unit -> KnobRow) -> let r = row () in (zero (itemOf r.Info) r.Info.choices).IsNone),
         button.onClick (fun (row: unit -> KnobRow) _ ->
             let r = row ()
-            setKnob r.S r.Info.path (join (Array.append (elements r.Info.value) [| zero (itemOf r.Info) r.Info.choices |])))
+
+            match zero (itemOf r.Info) r.Info.choices with
+            | Some element -> setKnob r.S r.Info.path (join (Array.append (elements r.Info.value) [| element |]))
+            | None -> ())
     ) {
         "+ Add"
     }
@@ -818,7 +852,14 @@ let private log: TemplateView<App> =
                 "Clear"
             }
 
-            button (button.``type`` "button", button.className "pause", button.onClick (fun (a: App) _ -> a.S.Paused.Value <- not a.S.Paused.Value)) {
+            button (
+                button.``type`` "button",
+                button.className "pause",
+                button.onClick (fun (a: App) _ ->
+                    let paused = not a.S.Paused.Value
+                    a.S.Paused.Value <- paused
+                    post (fromPanel (if paused then "pause" else "resume")))
+            ) {
                 fun (a: App) -> if a.S.Paused.Value then "▶ Resume" else "⏸ Pause"
             }
         }

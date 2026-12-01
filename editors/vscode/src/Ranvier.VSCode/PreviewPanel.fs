@@ -4,7 +4,9 @@
 /// <remarks>
 /// A webview loads again each time it is shown, and a message posted before its script says `ready` is lost. So nothing
 /// is posted until then, and each `ready` gets what was kept: the component, the host's state, the last status, the
-/// knobs (with the values set since), the unresolved stylesheets, the last fault and the last `limit` log entries.
+/// knobs (with the values set since), the unresolved stylesheets, the last fault, then the log in one message. The log
+/// is kept as the view keeps it: identical calls in a row are one row with a count, the last `limit` rows are kept, and
+/// no call is kept or posted while the view has it paused.
 /// </remarks>
 module Ranvier.VSCode.PreviewPanel
 
@@ -15,7 +17,7 @@ open Ranvier.VSCode.PreviewMessages
 
 let viewType = "ranvier.preview"
 
-/// The log entries kept when the component does not say
+/// The log rows kept when the component does not say
 [<Literal>]
 let private DefaultLimit = 500
 
@@ -33,7 +35,8 @@ type private State =
       mutable Knobs: ToPanel option
       mutable Unresolved: ToPanel option
       mutable Fault: ToPanel option
-      Log: ResizeArray<ToPanel> }
+      Log: ResizeArray<LogEntry>
+      mutable Paused: bool }
 
 let private state =
     { Panel = None
@@ -47,7 +50,8 @@ let private state =
       Knobs = None
       Unresolved = None
       Fault = None
-      Log = ResizeArray() }
+      Log = ResizeArray()
+      Paused = false }
 
 let private nonce () : string =
     emitJsExpr () "Array.from({length: 32}, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 62)]).join('')"
@@ -93,15 +97,41 @@ let private forget () =
     state.Unresolved <- None
     state.Fault <- None
     state.Log.Clear()
+    state.Paused <- false
 
-/// Keeps what a webview that loads needs of `message`. A component starts from nothing but the host's state; a host that
-/// builds or starts makes the last status and fault stale, and an applied status the fault.
+/// Adds a call to the log as the view does: onto the last row when it is the same call, else as a row of its own,
+/// keeping the last `limit` rows
+let private logged (message: ToPanel) : unit =
+    let limit =
+        match state.Component with
+        | Some c when c.limit > 0 -> c.limit
+        | _ -> DefaultLimit
+
+    let args = if isNull message.args then [||] else message.args
+    let last = state.Log.Count - 1
+
+    if last >= 0 && state.Log[last].path = message.path && state.Log[last].args = args then
+        state.Log[last] <- {| state.Log[last] with at = message.at; count = state.Log[last].count + 1 |}
+    else
+        state.Log.Add
+            {| path = message.path
+               args = args
+               at = message.at
+               count = 1 |}
+
+        if state.Log.Count > limit then
+            state.Log.RemoveRange(0, state.Log.Count - limit)
+
+/// Keeps what a webview that loads needs of `message`. A component starts from nothing but the host's state and the
+/// pause; a host that builds or starts makes the last status and fault stale, and an applied status the fault.
 let private remember (message: ToPanel) : unit =
     match message.tag with
     | "component" ->
         let host = state.Host
+        let paused = state.Paused
         forget ()
         state.Host <- host
+        state.Paused <- paused
         state.Component <- Some message
     | "host" ->
         state.Host <- Some message
@@ -121,16 +151,7 @@ let private remember (message: ToPanel) : unit =
     | "knob" -> state.Knobs <- state.Knobs |> Option.map (withValue message.path message.value)
     | "unresolved" -> state.Unresolved <- Some message
     | "fault" -> state.Fault <- Some message
-    | "log" ->
-        let limit =
-            match state.Component with
-            | Some c when c.limit > 0 -> c.limit
-            | _ -> DefaultLimit
-
-        state.Log.Add message
-
-        if state.Log.Count > limit then
-            state.Log.RemoveRange(0, state.Log.Count - limit)
+    | "log" -> logged message
     | _ -> ()
 
 /// Posts what was kept, in the order the webview builds on: the component first, the log last
@@ -140,8 +161,7 @@ let private replay () : unit =
         | Some message -> send message
         | None -> ()
 
-    for message in state.Log do
-        send message
+    send {| toPanel "logs" with entries = state.Log.ToArray(); paused = state.Paused |}
 
 let private received (message: FromPanel) : unit =
     match message.tag with
@@ -149,6 +169,8 @@ let private received (message: FromPanel) : unit =
         state.Ready <- true
         replay ()
     | "clearLog" -> state.Log.Clear()
+    | "pause" -> state.Paused <- true
+    | "resume" -> state.Paused <- false
     | "set" when not (isNull message.path) && not (isNull message.value) ->
         state.Knobs <- state.Knobs |> Option.map (withValue message.path message.value)
         state.OnMessage message
@@ -198,13 +220,14 @@ let private create (title: string) : WebviewPanel =
 
     panel
 
-/// Keeps `message` for the webview, and posts it once the webview is ready
+/// Keeps `message` for the webview, and posts it once the webview is ready; a call while the log is paused is dropped
 let post (message: ToPanel) : unit =
-    remember message
-    send message
+    if not (message.tag = "log" && state.Paused) then
+        remember message
+        send message
 
 /// Opens the panel on `label`, or shows it renamed. `onMessage` runs what the webview asks of the preview (all but
-/// `ready` and `clearLog`), and `onClosed` runs when the user closes the panel.
+/// `ready`, `clearLog`, `pause` and `resume`), and `onClosed` runs when the user closes the panel.
 let show (label: string) (onMessage: FromPanel -> unit) (onClosed: unit -> unit) : unit =
     let title = $"Preview · {label}"
     state.OnMessage <- onMessage

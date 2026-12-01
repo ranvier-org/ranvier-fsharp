@@ -204,7 +204,7 @@ let activate (context: ExtensionContext) : unit =
 
     command context "ranvier.preview.show" Preview.showCommand
     command context "ranvier.preview.pick" (fun _ -> Preview.pick ())
-    command context "ranvier.preview.restart" (fun _ -> Preview.restart ())
+    command context "ranvier.preview.restart" (fun _ -> PreviewSession.restart ())
     command context "ranvier.preview.resetState" (fun _ -> Preview.resetState ())
 
     command context "ranvier.preview.needsCapture" (fun args ->

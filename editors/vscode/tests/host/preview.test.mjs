@@ -235,6 +235,22 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     await wait(20);
     const shownAt = calls.shown.at(-1);
     check(shownAt?.document?.fileName === "/src/Widgets.fs" && shownAt.options?.selection?.start?.line === 6 && shownAt.options.selection.start.character === 2, "a reveal opens the file at the diagnostic's 1-based line and 0-based column");
+    panel.webview.onDidReceiveMessage.fire({ tag: "reveal", file: "/src/Widgets.fs", line: 0, column: 0 });
+    await wait(20);
+    check(calls.shown.at(-1)?.options?.selection?.start?.line === 0, "a reveal at line 0 opens the first line");
+    const unhandled = [];
+    const onUnhandled = (e) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    const openDocument = vscode.workspace.openTextDocument;
+    vscode.workspace.openTextDocument = () => Promise.reject(new Error("the file is gone"));
+    try {
+      panel.webview.onDidReceiveMessage.fire({ tag: "reveal", file: "/src/Gone.fs", line: 3, column: 0 });
+      await wait(50);
+    } finally {
+      vscode.workspace.openTextDocument = openDocument;
+      process.off("unhandledRejection", onUnhandled);
+    }
+    check(unhandled.length === 0 && (calls.warnings.at(-1) ?? "").includes("/src/Gone.fs"), `a reveal that fails is a warning, not an unhandled rejection (${unhandled.length}, ${calls.warnings.at(-1)})`);
 
     // A hidden webview is gone: nothing is posted until it loads again, and then all it needs is
     panel.visible = false;
@@ -251,14 +267,46 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(replay[0]?.tag === "component" && replay[0].key === "App.Widgets.counter" && replay[0].limit === 50, `a webview that loads again is told the component first, with the log limit (${JSON.stringify(replay[0])})`);
     check(replay.some((m) => m.tag === "host" && m.state === "running"), "then the host's state");
     check(replay.find((m) => m.tag === "knobs")?.items?.[0]?.value === "5", "the knobs, with the values set since");
-    const replayed = replay.filter((m) => m.tag === "log");
-    check(replayed.length === 50 && replayed[0].args[0] === "6" && replayed.at(-1).path === "onHidden", `the last ranvier.preview.logLimit log entries (${replayed.length})`);
-    check(replay.findIndex((m) => m.tag === "log") > replay.findIndex((m) => m.tag === "knobs"), "the log last");
+    const logs = replay.find((m) => m.tag === "logs");
+    const entries = logs?.entries ?? [];
+    check(!replay.some((m) => m.tag === "log") && entries.length === 50 && entries[0].args[0] === "6" && entries.at(-1).path === "onHidden", `the last ranvier.preview.logLimit log rows, in one message (${entries.length})`);
+    check(!!logs && replay.indexOf(logs) === replay.length - 1 && logs.paused === false, "the log last, not paused");
     panel.webview.onDidReceiveMessage.fire({ tag: "clearLog" });
     const clearedAt = panel.posted.length;
     panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
     await wait(20);
-    check(panel.posted.length > clearedAt && !panel.posted.slice(clearedAt).some((m) => m.tag === "log"), "a cleared log is not posted again");
+    const afterClear = panel.posted.slice(clearedAt);
+    check(afterClear.some((m) => m.tag === "logs" && m.entries.length === 0) && !afterClear.some((m) => m.tag === "log"), "a cleared log is not posted again");
+
+    // Identical calls in a row are one row with a count, kept as the view keeps them, so a reload shows the same count
+    const sentAt = panel.posted.length;
+    host.sendMany([{ t: "log", path: "onFirst", args: [], at: 3000 }, ...Array.from({ length: 60 }, (_, i) => ({ t: "log", path: "onTick", args: ["()"], at: 3001 + i }))]);
+    await until(() => panel.posted.slice(sentAt).filter((m) => m.tag === "log").length === 61, 3000);
+    const foldedAt = panel.posted.length;
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    const folded = panel.posted.slice(foldedAt).find((m) => m.tag === "logs")?.entries ?? [];
+    check(
+      folded.length === 2 && folded[0].path === "onFirst" && folded[0].count === 1 && folded[1].path === "onTick" && folded[1].count === 60 && folded[1].at === 3060,
+      `more identical calls than ranvier.preview.logLimit replay as one row with their count, after the distinct call before them (${JSON.stringify(folded)})`
+    );
+
+    // Pause: the extension keeps no call while the drawer is paused, and a reload is still paused
+    panel.webview.onDidReceiveMessage.fire({ tag: "pause" });
+    const pausedAt = panel.posted.length;
+    host.sendMany([{ t: "log", path: "onPaused", args: [], at: 4000 }, { t: "knob", path: "count", value: "6" }]);
+    await until(() => panel.posted.slice(pausedAt).some((m) => m.tag === "knob" && m.value === "6"), 2000);
+    check(!panel.posted.slice(pausedAt).some((m) => m.tag === "log"), "a call while paused is not posted");
+    const reloadAt = panel.posted.length;
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    const pausedLogs = panel.posted.slice(reloadAt).find((m) => m.tag === "logs");
+    check(pausedLogs?.paused === true && !pausedLogs.entries.some((e) => e.path === "onPaused"), `a reload is still paused, without the calls made meanwhile (${JSON.stringify(pausedLogs?.paused)})`);
+    panel.webview.onDidReceiveMessage.fire({ tag: "resume" });
+    const resumedAt = panel.posted.length;
+    host.send({ t: "log", path: "onResumed", args: [], at: 4001 });
+    await until(() => panel.posted.slice(resumedAt).some((m) => m.tag === "log"), 2000);
+    check(panel.posted.slice(resumedAt).some((m) => m.tag === "log" && m.path === "onResumed"), "resume posts the calls again");
 
     // Three saves 50 ms apart, each answer after 100 ms with another text
     let n = 0;
@@ -478,6 +526,9 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     dotnet.host = { protocol: "1.0" };
     const restarted = dotnet.hosts.at(-1);
     check(host.received.some((m) => m.t === "close") && argOf(restarted, "-open") === "App.Other.panel", `restart closes the host and starts another on the open component (${argOf(restarted, "-open")})`);
+    restarted.send({ t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" });
+    await until(() => restarted.received.some((m) => m.t === "resize"), 2000);
+    check(restarted.received.some((m) => m.t === "resize" && m.width === 768 && m.height === 1024), "once ready, the restarted host is sized as the panel's preset");
     const progress = panel.posted.slice(postedAtRestart).filter((m) => m.tag === "host").map((m) => `${m.state}: ${(m.output ?? []).join(" | ")}`);
     check(progress.some((p) => p.startsWith("building: ") && p.includes("Build succeeded.")), `the build's output shows in the panel as it comes (${progress.join("; ")})`);
 
@@ -495,6 +546,31 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const last = dotnet.hosts.at(-1);
     check(!isAlive(restarted.pid) && !restarted.received.some((m) => m.t === "open"), "show soon after a close waits for the closing host, and sends it nothing");
     check(previewPanels().length === 2 && last !== restarted && isAlive(last.pid) && argOf(last, "-open") === "App.Widgets.counter", "then opens a panel and a new host on the component");
+
+    // A restart still reading the host table when the panel closes starts no host
+    const second = previewPanels()[1];
+    second.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const readFile = vscode.workspace.fs.readFile;
+    let held = 0;
+    vscode.workspace.fs.readFile = async (u) => {
+      if (u.fsPath.endsWith("preview-hosts.json")) {
+        held++;
+        await gate;
+      }
+      return readFile(u);
+    };
+    const spawnsAtRace = dotnet.spawns.length;
+    const hostsAtRace = dotnet.hosts.length;
+    const restarting = vscode.commands.executeCommand("ranvier.preview.restart");
+    await until(() => held > 0, 2000);
+    second.dispose();
+    vscode.workspace.fs.readFile = readFile;
+    release();
+    await restarting;
+    await wait(500);
+    check(held === 1 && dotnet.spawns.length === spawnsAtRace && dotnet.hosts.length === hostsAtRace, `a restart whose awaits are pending when the panel closes starts no host (${dotnet.spawns.length - spawnsAtRace} spawns)`);
 
     // deactivate ends once every host has stopped
     const stopping = extension.deactivate();

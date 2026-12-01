@@ -5,13 +5,21 @@ module Ranvier.VSCode.PreviewMessages
 module W = Ranvier.View.Preview.Protocol
 module P = Rfs.PreviewProtocol
 
+/// A row of the callback log: a call, and how many identical calls came in a row, the last `at`
+type LogEntry =
+    {| path: string
+       args: string[]
+       at: float
+       count: int |}
+
 /// To the panel: "component" (the previewed component: `key`, `label`, `target`, `missing` for what a props file
-/// cannot build, and `limit`, the log entries kept), "host" (`state` of building, starting, running, stopped or failed,
+/// cannot build, and `limit`, the log rows kept), "host" (`state` of building, starting, running, stopped or failed,
 /// with the host's `output` lines and `detail`, why it stopped or failed), "unresolved" (the stylesheets of the setting
-/// the generator could not resolve, with why), then the host's own messages by their fields: "status" (`state`, `ms`,
-/// `diagnostics`, `detail`), "knobs" (`key`, `items`, `stylesheets`), "knob" (`path`, `value`), "log" (`path`, `args`,
-/// `at`) and "fault" (`message`). The extension sends "fault" too, with the props file's `path` when the generated file
-/// does not compile.
+/// the generator could not resolve, with why), "logs" (the log rows kept, as `entries`, and whether the log is
+/// `paused`: what a webview that loads again starts from), then the host's own messages by their fields: "status"
+/// (`state`, `ms`, `diagnostics`, `detail`), "knobs" (`key`, `items`, `stylesheets`), "knob" (`path`, `value`), "log"
+/// (`path`, `args`, `at`: one call) and "fault" (`message`). The extension sends "fault" too, with the props file's
+/// `path` when the generated file does not compile.
 type ToPanel =
     {| tag: string
        key: string
@@ -31,11 +39,14 @@ type ToPanel =
        at: float
        message: string
        limit: int
-       unresolved: {| name: string; reason: string |}[] |}
+       unresolved: {| name: string; reason: string |}[]
+       entries: LogEntry[]
+       paused: bool |}
 
 /// From the panel: "ready" (once mounted), "set" (knob `path` to the JSON text `value`), "reset", "restart", "resize"
 /// (`width` and `height` in logical pixels at `scale`), "front", "reveal" (open `file` at the 1-based `line` and the
-/// 0-based `column`, as PreviewWire.diagnosticAt gives them) and "clearLog"
+/// 0-based `column`, as PreviewWire.diagnosticAt gives them), "clearLog", "pause" and "resume" (the log takes no call
+/// while paused)
 type FromPanel =
     {| tag: string
        path: string
@@ -66,7 +77,9 @@ let toPanel (tag: string) : ToPanel =
        at = 0.
        message = null
        limit = 0
-       unresolved = Unchecked.defaultof<_> |}
+       unresolved = Unchecked.defaultof<_>
+       entries = Unchecked.defaultof<_>
+       paused = false |}
 
 let fromPanel (tag: string) : FromPanel =
     {| tag = tag

@@ -53,9 +53,12 @@ type internal Session =
       mutable Shown: bool
       /// Output came since, and is due in the panel when the 200 ms end
       mutable Due: bool
+      /// The panel's last resize, sent again whenever the host is ready
+      mutable Size: W.Frame option
       mutable Closed: bool }
 
 let mutable private read: unit -> Settings.Settings = Settings.read
+let mutable private extension: Uri option = None
 let mutable private session: Session option = None
 /// The project file of each file saved during a preview, as the server answered; null for none
 let private projects = Dictionary<string, JS.Promise<string>>()
@@ -69,6 +72,38 @@ let private parse (text: string) : obj =
 let json (message: obj) : W.Frame = W.Json(emitJsExpr message "JSON.stringify($0)")
 
 let internal current () : Session option = session
+
+/// The props file of the component `key` in the harness `folder`
+let propsFileOf (folder: Uri) (key: string) : string =
+    Node.join [| folder.fsPath; "props"; key + ".fs" |]
+
+/// The host versions table shipped with the extension (media/preview-hosts.json), or an empty one
+let hostTable () : JS.Promise<obj> =
+    match extension with
+    | None -> Promise.lift (createObj [])
+    | Some ext ->
+        emitJsExpr
+            (Exports.workspace.fs, Uri.joinPath (ext, [| "media"; "preview-hosts.json" |]))
+            """Promise.resolve($0.readFile($1)).then(
+                b => { try { return JSON.parse(new TextDecoder().decode(b)); } catch (e) { return {}; } },
+                () => ({}))"""
+
+/// Sends `message` to the open preview's host; false when no preview is open
+let toHost (message: obj) : bool =
+    match session with
+    | Some s ->
+        s.Host.send (json message)
+        true
+    | None -> false
+
+/// Sizes the open preview's window, now and each time its host is ready: a restarted host opens at its default size
+let resize (width: int) (height: int) (scale: float) : unit =
+    match session with
+    | Some s ->
+        let frame = json {| t = "resize"; width = width; height = height; scale = scale |}
+        s.Size <- Some frame
+        s.Host.send frame
+    | None -> ()
 
 let private isCurrent (s: Session) =
     match session with
@@ -177,6 +212,10 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
 let private onStatus (s: Session) (status: W.Status) : unit =
     match status.state with
     | "ready" ->
+        match s.Size with
+        | Some frame -> s.Host.send frame
+        | None -> ()
+
         if s.Again && not s.Busy then
             regenerate s
     | "applied" -> s.Retry <- Clear
@@ -266,7 +305,7 @@ let private subscribe (s: Session) : unit =
     s.Subscriptions.Add(s.Host.onOutput |> Observable.subscribe (fun _ -> if isCurrent s then progress s))
 
 /// Starts the session of the component `key` (`label`) of the file `uri`, on `host`, whose props file in `folder` has
-/// `hash`. The open session ends, and its host stops when it is another one.
+/// `hash`. The open session ends, and its host stops when it is another one; the panel stays, so its size carries over.
 let internal start
     (uri: string)
     (key: string)
@@ -277,6 +316,8 @@ let internal start
     (host: PreviewHost.PreviewHost)
     (hash: string)
     : Session =
+    let size = session |> Option.bind (fun old -> old.Size)
+
     match session with
     | Some old ->
         endSession old
@@ -302,11 +343,34 @@ let internal start
           Acted = null
           Shown = false
           Due = false
+          Size = size
           Closed = false }
 
     session <- Some next
     subscribe next
     next
+
+/// Writes the harness again and starts a new host on the open component, unless the session ends meanwhile. Once that
+/// host is ready, the props file is asked for again and the window sized again.
+let restart () : JS.Promise<unit> =
+    match session with
+    | None ->
+        Vs.info "No preview is open."
+        Promise.lift ()
+    | Some s ->
+        promise {
+            let! table = hostTable ()
+
+            match PreviewHarness.hostVersions s.Project (settings ()).PreviewHostVersion table with
+            | Error message -> Vs.warn message
+            | Ok versions ->
+                let! folder = PreviewHarness.write s.Root s.Project versions
+
+                // A host started for a closed session would run with no panel until VS Code closes
+                if not s.Closed then
+                    s.Again <- true
+                    do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
+        }
 
 /// The user closed the panel: the session ends, and its host stops
 let close () : unit =
@@ -347,4 +411,6 @@ let saved (document: TextDocument) : unit =
                     regenerate s)
     | _ -> ()
 
-let init (current: unit -> Settings.Settings) : unit = read <- current
+let init (extensionUri: Uri) (current: unit -> Settings.Settings) : unit =
+    extension <- Some extensionUri
+    read <- current

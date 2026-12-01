@@ -11,11 +11,6 @@ open Ranvier.VSCode.PreviewMessages
 
 module PP = Rfs.PreviewProtocol
 
-let mutable private extension: Uri option = None
-
-let private propsFileOf (folder: Uri) (key: string) : string =
-    Node.join [| folder.fsPath; "props"; key + ".fs" |]
-
 /// The workspace folder holding the file, else the first one
 let private rootOf (uri: string) : Uri option =
     let holding: obj = emitJsExpr (Exports.workspace, Uri.parse uri) "$0.getWorkspaceFolder($1)"
@@ -27,17 +22,6 @@ let private rootOf (uri: string) : Uri option =
             holding
 
     if isNull folder then None else Some(unbox<Uri> folder?uri)
-
-/// The host versions table shipped with the extension (media/preview-hosts.json), or an empty one
-let private hostTable () : JS.Promise<obj> =
-    match extension with
-    | None -> Promise.lift (createObj [])
-    | Some ext ->
-        emitJsExpr
-            (Exports.workspace.fs, Uri.joinPath (ext, [| "media"; "preview-hosts.json" |]))
-            """Promise.resolve($0.readFile($1)).then(
-                b => { try { return JSON.parse(new TextDecoder().decode(b)); } catch (e) { return {}; } },
-                () => ({}))"""
 
 let private componentsOf (list: PP.ListAnswer) : PP.Component[] =
     if isNull list.components then [||] else list.components
@@ -54,62 +38,37 @@ let private needsText (c: PP.Component) : string =
     else
         $"{c.label} needs captured props, since these cannot be generated: " + String.concat "; " entries
 
-/// ranvier.preview.restart: writes the harness again and starts a new host on the open component. Once that host is
-/// ready, the props file is asked for again.
-let restart () : JS.Promise<unit> =
-    match PreviewSession.current () with
-    | None ->
-        Vs.info "No preview is open."
-        Promise.lift ()
-    | Some s ->
-        promise {
-            let! table = hostTable ()
-
-            match PreviewHarness.hostVersions s.Project (PreviewSession.settings ()).PreviewHostVersion table with
-            | Error message -> Vs.warn message
-            | Ok versions ->
-                let! folder = PreviewHarness.write s.Root s.Project versions
-                s.Again <- true
-                do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
-        }
-
 /// ranvier.preview.resetState: the host sets every knob back to its generated value
 let resetState () : JS.Promise<unit> =
-    match PreviewSession.current () with
-    | Some s -> s.Host.send (PreviewSession.json {| t = "reset" |})
-    | None -> Vs.info "No preview is open."
+    if not (PreviewSession.toHost {| t = "reset" |}) then
+        Vs.info "No preview is open."
 
     Promise.lift ()
 
 /// What the panel asks of the open preview
 let private fromPanel (message: FromPanel) : unit =
-    let toHost (frame: obj) =
-        match PreviewSession.current () with
-        | Some s -> s.Host.send (PreviewSession.json frame)
-        | None -> ()
-
     match message.tag with
     | "set" when not (isNull message.path) && not (isNull message.value) ->
-        toHost {| t = "set"; path = message.path; value = message.value |}
-    | "reset" -> toHost {| t = "reset" |}
+        PreviewSession.toHost {| t = "set"; path = message.path; value = message.value |} |> ignore
+    | "reset" -> PreviewSession.toHost {| t = "reset" |} |> ignore
     | "resize" when message.width > 0 && message.height > 0 ->
-        toHost
-            {| t = "resize"
-               width = message.width
-               height = message.height
-               scale = (if message.scale > 0. then message.scale else 1.) |}
-    | "front" -> toHost {| t = "front" |}
+        PreviewSession.resize message.width message.height (if message.scale > 0. then message.scale else 1.)
+    | "front" -> PreviewSession.toHost {| t = "front" |} |> ignore
     | "restart" ->
-        restart ()
+        PreviewSession.restart ()
         |> Promise.catch (fun error -> Vs.warn $"The preview host did not restart: {Node.errorText (box error)}")
         |> ignore
     | "reveal" when not (isNull message.file) ->
+        let line = max 1 message.line
+        let column = max 0 message.column
+
         Vs.reveal
             {| file = message.file
-               line = message.line
-               column = message.column
-               endLine = message.line
-               endColumn = message.column |}
+               line = line
+               column = column
+               endLine = line
+               endColumn = column |}
+        |> Promise.catch (fun error -> Vs.warn $"{message.file} could not be opened: {Node.errorText (box error)}")
         |> ignore
     | _ -> ()
 
@@ -123,7 +82,7 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
         match rootOf uri with
         | None -> Vs.warn "Open the project's folder first: the preview's files go under it, in .ionide/ranvier/preview."
         | Some root ->
-            let! table = hostTable ()
+            let! table = PreviewSession.hostTable ()
 
             match PreviewHarness.hostVersions project s.PreviewHostVersion table with
             | Error message -> Vs.warn message
@@ -139,7 +98,7 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                     let! folder = PreviewHarness.write root project versions
                     let! _ = PreviewHarness.writeProps folder c.key answer.text
                     let host = PreviewHost.forProject project.path
-                    let propsFile = propsFileOf folder c.key
+                    let propsFile = PreviewSession.propsFileOf folder c.key
 
                     // Only the host of the open preview takes an `open`: one left by a closed panel may be on its way out
                     let reuse =
@@ -282,6 +241,5 @@ let needsCapture (uri: string) (key: string) : JS.Promise<unit> =
         | None -> ())
 
 let init (extensionUri: Uri) (current: unit -> Settings.Settings) : unit =
-    extension <- Some extensionUri
-    PreviewSession.init current
+    PreviewSession.init extensionUri current
     PreviewPanel.init extensionUri

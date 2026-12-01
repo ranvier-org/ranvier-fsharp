@@ -171,9 +171,11 @@ export async function runPreviewTests({ root, check }) {
     rows = v.$$(".log .log-row");
     check(rows.length === 50 && rows[0].querySelector(".call").textContent === "onTick 10", `the log keeps logLimit rows (${rows.length}, ${rows[0]?.querySelector(".call")?.textContent})`);
     await v.click(v.$(".log button.pause"));
+    check(v.posted.at(-1)?.tag === "pause", "pause tells the extension");
     await v.send({ tag: "log", path: "onPaused", args: [], at: 3 });
     check(!v.$$(".log .call").some((c) => c.textContent === "onPaused"), "a paused log takes nothing");
     await v.click(v.$(".log button.pause"));
+    check(v.posted.at(-1)?.tag === "resume", "resume tells it too");
     await v.send({ tag: "log", path: "onResumed", args: [], at: 4 });
     check(v.$$(".log .call").at(-1)?.textContent === "onResumed", "and takes calls again once resumed");
     await v.click(v.$(".log button.clear"));
@@ -186,6 +188,37 @@ export async function runPreviewTests({ root, check }) {
     check(v.$$(".log .log-row").length === 0 && v.$$(".props .knob").length === 0, "a new component clears the log and the knobs");
     await v.send(knobs);
     check(v.$$(".props .knob").length === 0, "and the knobs of another key are not shown");
+  }
+
+  {
+    // A reload: the extension's kept log comes in one message, rows with their counts, and whether it is paused
+    const v = start();
+    await tick();
+    await v.send(component);
+    await v.send({ tag: "logs", entries: [{ path: "onStart", args: [], at: 1, count: 1 }, { path: "onTick", args: ["()"], at: 2, count: 2000 }], paused: true });
+    const rows = () => v.$$(".log .log-row");
+    check(rows().length === 2 && rows()[0]?.querySelector(".call")?.textContent === "onStart" && rows()[1]?.querySelector(".count")?.textContent === "×2000", `the kept rows show with their counts (${rows().length})`);
+    check((v.$(".log button.pause")?.textContent ?? "").includes("Resume"), "the drawer is still paused");
+    await v.send({ tag: "log", path: "onTick", args: ["()"], at: 3 });
+    check(rows()[1]?.querySelector(".count")?.textContent === "×2000", "and takes no call");
+    await v.click(v.$(".log button.pause"));
+    await v.send({ tag: "log", path: "onTick", args: ["()"], at: 4 });
+    check(rows().length === 2 && rows()[1]?.querySelector(".count")?.textContent === "×2001", "a call after resume folds into the kept row");
+  }
+
+  {
+    // An option whose item kind has no zero cannot be turned on; an option of a list starts empty
+    const v = start();
+    await tick();
+    await v.send(component);
+    const options = [knob("nested", "option", "null", { item: "option" }), knob("bare", "option", "null"), knob("shown", "option", "null", { item: "readonly" }), knob("rows", "option", "null", { item: "list" })];
+    await v.send({ tag: "knobs", key: component.key, items: options, stylesheets: [] });
+    const toggle = (path) => v.$(`.knob[data-path="${path}"] input.some`);
+    check(toggle("nested")?.disabled === true && toggle("bare")?.disabled === true && toggle("shown")?.disabled === true, "an option of an option, of nothing or of a readonly value cannot be turned on");
+    check(toggle("rows")?.disabled === false, "an option of a list can");
+    if (toggle("rows")) toggle("rows").checked = true;
+    if (toggle("rows")) await v.fire(toggle("rows"), "change");
+    check(sets(v).at(-1)?.path === "rows" && sets(v).at(-1).value === "[]", `and starts as an empty list (${sets(v).at(-1)?.value})`);
   }
 
   {
