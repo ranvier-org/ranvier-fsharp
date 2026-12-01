@@ -1,0 +1,73 @@
+/// The messages between the extension host and the preview panel's webview. Anonymous records, as in Messages: every
+/// message has a tag, and a field a tag does not use is null (or false, or 0).
+module Ranvier.VSCode.PreviewMessages
+
+module W = Ranvier.View.Preview.Protocol
+module P = Rfs.PreviewProtocol
+
+/// To the panel: "component" (the previewed component: `key`, `label`, `target`, and `missing` for what a props file
+/// cannot build), "host" (`state` of building, starting, running, stopped or failed, with the host's `output` lines),
+/// then the host's own messages by their fields: "status" (`state`, `ms`, `diagnostics`, `detail`), "knobs" (`key`,
+/// `items`, `stylesheets`), "knob" (`path`, `value`), "log" (`path`, `args`, `at`) and "fault" (`message`)
+type ToPanel =
+    {| tag: string
+       key: string
+       label: string
+       target: string
+       missing: P.Missing[]
+       state: string
+       output: string[]
+       ms: float
+       diagnostics: string[]
+       detail: string
+       items: W.KnobInfo[]
+       stylesheets: string[]
+       path: string
+       value: string
+       args: string[]
+       at: float
+       message: string |}
+
+/// From the panel: "ready" (once mounted), "set" (knob `path` to the JSON text `value`), "reset", "restart", "resize"
+/// (`width` and `height` in logical pixels at `scale`), "front", "reveal" (open `file` at `line` and `column`) and
+/// "clearLog"
+type FromPanel =
+    {| tag: string
+       path: string
+       value: string
+       width: int
+       height: int
+       scale: float
+       file: string
+       line: int
+       column: int |}
+
+let toPanel (tag: string) : ToPanel =
+    {| tag = tag
+       key = null
+       label = null
+       target = null
+       missing = Unchecked.defaultof<_>
+       state = null
+       output = Unchecked.defaultof<_>
+       ms = 0.
+       diagnostics = Unchecked.defaultof<_>
+       detail = null
+       items = Unchecked.defaultof<_>
+       stylesheets = Unchecked.defaultof<_>
+       path = null
+       value = null
+       args = Unchecked.defaultof<_>
+       at = 0.
+       message = null |}
+
+let fromPanel (tag: string) : FromPanel =
+    {| tag = tag
+       path = null
+       value = null
+       width = 0
+       height = 0
+       scale = 0.
+       file = null
+       line = 0
+       column = 0 |}

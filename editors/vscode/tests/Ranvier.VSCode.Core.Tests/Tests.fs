@@ -295,4 +295,4 @@ let exportTests =
           } ]
 
 [<Tests>]
-let all = testList "Ranvier.VSCode.Core" [ graphTests; layoutTests; exportTests ]
+let all = testList "Ranvier.VSCode.Core" [ graphTests; layoutTests; exportTests; PreviewTests.previewTests ]
