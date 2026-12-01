@@ -58,15 +58,15 @@ let private memberKey (m: FSharpMemberOrFunctionOrValue) =
         | Some e -> e.FullName + "." + m.CompiledName
         | None -> m.CompiledName)
 
-let rec private strip (t: FSharpType) : FSharpType =
+let rec strip (t: FSharpType) : FSharpType =
     if t.IsAbbreviation then strip t.AbbreviatedType else t
 
-let private fullNameOf (t: FSharpType) : string option =
+let fullNameOf (t: FSharpType) : string option =
     attempt None (fun () ->
         let t = strip t
         if t.HasTypeDefinition then t.TypeDefinition.TryFullName else None)
 
-let private isUnit (t: FSharpType) =
+let isUnit (t: FSharpType) =
     fullNameOf t = Some "Microsoft.FSharp.Core.Unit"
 
 let private isSetup (t: FSharpType) =
@@ -96,7 +96,7 @@ let private buildsComponent (body: FSharpExpr) =
     | Call(_, m, _, _, _) -> builderKeys.Contains(memberKey m)
     | _ -> false
 
-let private accessibleSymbol (symbol: FSharpSymbol) =
+let accessibleSymbol (symbol: FSharpSymbol) =
     let rec chain (e: FSharpEntity option) =
         match e with
         | Some e -> e.Accessibility.IsPublic && chain e.DeclaringEntity

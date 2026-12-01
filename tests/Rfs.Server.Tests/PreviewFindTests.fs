@@ -8,7 +8,7 @@ open Rfs.Checker
 open Rfs.Projects
 open Rfs.Server.Features
 
-let private repoRoot =
+let repoRoot =
     let rec up (dir: DirectoryInfo) =
         if File.Exists(Path.Combine(dir.FullName, "RanvierFSharp.slnx")) then dir.FullName
         elif isNull dir.Parent then failwith "RanvierFSharp.slnx not found above the test binaries"
@@ -16,8 +16,8 @@ let private repoRoot =
 
     up (DirectoryInfo AppContext.BaseDirectory)
 
-let private dir = Path.Combine(repoRoot, "tests", "fixtures", "PreviewView")
-let private fsproj = Path.Combine(dir, "PreviewView.fsproj")
+let dir = Path.Combine(repoRoot, "tests", "fixtures", "PreviewView")
+let fsproj = Path.Combine(dir, "PreviewView.fsproj")
 
 /// A fixture needs a restore (project.assets.json) to load: runs one when the file is missing or older than the project.
 let private ensureRestored () =
@@ -40,7 +40,7 @@ let private ensureRestored () =
         if File.Exists assets && stale () then
             File.SetLastWriteTimeUtc(assets, DateTime.UtcNow)
 
-let private loaded =
+let loaded =
     lazy
         (ensureRestored ()
          let spec = (ProjectSpec.loadFor fsproj "net10.0").GetAwaiter().GetResult() |> ProjectSpec.sequential
@@ -50,7 +50,7 @@ let private loaded =
          let results = graph.AllFileResults().GetAwaiter().GetResult()
          spec, results)
 
-let private componentsIn (file: string) =
+let internal componentsIn (file: string) =
     let _, results = loaded.Force()
     let key = results.Keys |> Seq.find (fun k -> Path.GetFileName k = file)
     PreviewFind.find results[key].CheckResultsNotKept
@@ -138,7 +138,7 @@ let tests =
           test "projectOf reads the view packages from the references" {
               let spec, _ = loaded.Force()
               let project = PreviewFind.projectOf (ProjectSpec.toFcsOptions spec)
-              Expect.equal project.ranvierView "Ranvier.View/0.7.0" "Ranvier.View"
+              Expect.equal project.ranvierView "Ranvier.View/0.9.0" "Ranvier.View"
               Expect.isNull project.hmr "no hot-reload host"
               Expect.isTrue project.cssBindings "Ranvier.Css.Bindings"
               Expect.equal project.name "PreviewView" "name"
