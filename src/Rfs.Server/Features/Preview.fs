@@ -114,7 +114,9 @@ let private sourcesOf (graph: ProjectGraph) : string[] =
     graph.FilesOf
     |> Array.filter (fun f -> isImplementation f && not (generated.Contains f))
 
-/// The previewable components of the file, or of every file of its project for scope "project".
+/// <summary>The previewable components of the file, or of every file of its project for scope "project".</summary>
+/// <remarks>A file several projects own is answered for the first owner <c>workspace.OwnersOf</c> returns. In scope "project" a file the graph
+/// cannot read is logged and left out; the answer does not say so.</remarks>
 let list (graph: ProjectGraph) (path: string) (scope: string) (ct: CancellationToken) : Task<P.ListAnswer option> =
     task {
         let! components =
@@ -123,12 +125,12 @@ let list (graph: ProjectGraph) (path: string) (scope: string) (ct: CancellationT
                     let all = ResizeArray<P.Component>()
 
                     for file in sourcesOf graph do
-                        // A file the graph cannot read (generated or superseded meanwhile) has no components to list.
+                        // ListAnswer has no field for a file left out, so the answer cannot say so: the log does.
                         try
                             let! some = readIn graph file (List.map componentOf) ct
                             all.AddRange some
                         with ex when not (ex :? OperationCanceledException) ->
-                            ()
+                            eprintfn "[ranvierautocomplete] preview list: %s could not be read, its components are left out: %O" file ex
 
                     return all.ToArray()
                 }
@@ -162,49 +164,90 @@ let private nameOf (v: FSharpMemberOrFunctionOrValue) : string =
 let private isCss (entry: string) =
     entry.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
 
-/// The values and functions of the project's files that the names spell: the first declaration of each name.
-let private resolve (graph: ProjectGraph) (names: string list) (ct: CancellationToken) : Task<Map<string, FSharpMemberOrFunctionOrValue>> =
+/// What a lookup of stylesheet names found: every declaration of each name, in compile order, and the files it could not
+/// read.
+type Resolved =
+    { Found: Map<string, FSharpMemberOrFunctionOrValue list>
+      Unread: string list }
+
+/// The declarations of the wanted names in the files, as `read` gives each file's named declarations. A file that cannot
+/// be read is logged and listed in Unread, so a name missing from the rest is not taken for one that does not exist.
+let resolveFrom
+    (files: string[])
+    (read: string -> Task<(string * FSharpMemberOrFunctionOrValue) list>)
+    (wanted: Set<string>)
+    : Task<Resolved> =
     task {
-        let wanted = Set.ofList names
         let mutable found = Map.empty
+        let unread = ResizeArray<string>()
 
         if not wanted.IsEmpty then
-            for file in sourcesOf graph do
-                if found.Count < wanted.Count then
-                    try
-                        let! some =
-                            graph.ReadFile(
-                                file,
-                                (fun view ->
-                                    let results =
-                                        if view.Whole then
-                                            view.Result.CheckResultsNotKept
-                                        else
-                                            view.Result.CheckResults
+            for file in files do
+                try
+                    let! some = read file
 
-                                    let rec walk (d: FSharpImplementationFileDeclaration) =
-                                        match d with
-                                        | FSharpImplementationFileDeclaration.Entity(_, subs) -> List.collect walk subs
-                                        | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, _) ->
-                                            match attempt None (fun () -> Some(nameOf v)) with
-                                            | Some name when wanted.Contains name -> [ name, v ]
-                                            | _ -> []
-                                        | FSharpImplementationFileDeclaration.InitAction _ -> []
+                    for name, v in some do
+                        found <- found.Add(name, (Map.tryFind name found |> Option.defaultValue []) @ [ v ])
+                with ex when not (ex :? OperationCanceledException) ->
+                    eprintfn "[ranvierautocomplete] preview stylesheets: %s could not be read: %O" file ex
+                    unread.Add file
 
-                                    match results.ImplementationFile with
-                                    | Some impl -> impl.Declarations |> List.collect walk
-                                    | None -> []),
-                                ct
-                            )
-
-                        for name, v in some do
-                            if not (found.ContainsKey name) then
-                                found <- found.Add(name, v)
-                    with ex when not (ex :? OperationCanceledException) ->
-                        ()
-
-        return found
+        return { Found = found; Unread = List.ofSeq unread }
     }
+
+/// The values and functions of the project's files that the names spell.
+let private resolve (graph: ProjectGraph) (names: string list) (ct: CancellationToken) : Task<Resolved> =
+    let wanted = Set.ofList names
+
+    let read (file: string) =
+        graph.ReadFile(
+            file,
+            (fun view ->
+                let results =
+                    if view.Whole then
+                        view.Result.CheckResultsNotKept
+                    else
+                        view.Result.CheckResults
+
+                let rec walk (d: FSharpImplementationFileDeclaration) =
+                    match d with
+                    | FSharpImplementationFileDeclaration.Entity(_, subs) -> List.collect walk subs
+                    | FSharpImplementationFileDeclaration.MemberOrFunctionOrValue(v, _, _) ->
+                        match attempt None (fun () -> Some(nameOf v)) with
+                        | Some name when wanted.Contains name -> [ name, v ]
+                        | _ -> []
+                    | FSharpImplementationFileDeclaration.InitAction _ -> []
+
+                match results.ImplementationFile with
+                | Some impl -> impl.Declarations |> List.collect walk
+                | None -> []),
+            ct
+        )
+
+    resolveFrom (sourcesOf graph) read wanted
+
+/// The stylesheet setting as the generator takes it, and the reasons that differ from the generator's own: a name with
+/// several declarations is ambiguous and is left out, and one found nowhere because a file was unreadable could not be
+/// checked. A .css entry is a file the extension resolved: it is never looked up, so never left out.
+let stylesheetEntries (entries: string list) (resolved: Resolved) : (string * FSharpMemberOrFunctionOrValue option) list * Map<string, string> =
+    let mutable reasons = Map.empty
+
+    let entry (name: string) =
+        if isCss name then
+            name, None
+        else
+            match Map.tryFind name resolved.Found with
+            | Some [ v ] -> name, Some v
+            | Some many ->
+                reasons <- reasons.Add(name, $"ambiguous: %d{many.Length} declarations")
+                name, None
+            | None ->
+                if not resolved.Unread.IsEmpty then
+                    reasons <- reasons.Add(name, "could not be read")
+
+                name, None
+
+    List.map entry entries, reasons
 
 /// The reason a component's file was not made: the component's own, else the first thing its props cannot build.
 let private whyNot (found: PreviewFind.Found) (missing: P.Missing[]) : string =
@@ -216,7 +259,9 @@ let private whyNot (found: PreviewFind.Found) (missing: P.Missing[]) : string =
 
         "cannot be generated: " + String.Join("; ", missing |> Array.map describe)
 
-/// The props file of the component the key names in the file, or the reason there is none.
+/// <summary>The props file of the component the key names in the file, or the reason there is none.</summary>
+/// <remarks>A file several projects own is answered for the first owner <c>workspace.OwnersOf</c> returns. A stylesheet
+/// name must be one declaration: several are reported as ambiguous and left out.</remarks>
 let generate (graph: ProjectGraph) (path: string) (request: P.GenerateRequest) (ct: CancellationToken) : Task<P.GenerateAnswer option> =
     task {
         let! founds = readIn graph path id ct
@@ -233,14 +278,16 @@ let generate (graph: ProjectGraph) (path: string) (request: P.GenerateRequest) (
                        reason = "no such component"
                        stylesheets = [||] |}
         | Some found ->
-            // A .css entry is a file the extension resolved: it is never looked up, so never left out.
-            let! symbols = resolve graph [ for entry in request.stylesheets do if not (isCss entry) then entry ] ct
-
-            let stylesheets =
-                [ for entry in request.stylesheets -> entry, (if isCss entry then None else Map.tryFind entry symbols) ]
-
+            let! resolved = resolve graph [ for entry in request.stylesheets do if not (isCss entry) then entry ] ct
+            let stylesheets, reasons = stylesheetEntries (List.ofArray request.stylesheets) resolved
             let generated = PreviewGenerate.generate found stylesheets
-            let left = PreviewGenerate.skipped stylesheets
+
+            let left =
+                PreviewGenerate.skipped stylesheets
+                |> Array.map (fun e ->
+                    match Map.tryFind e.name reasons with
+                    | Some reason -> {| e with reason = reason |}
+                    | None -> e)
 
             return
                 Some(

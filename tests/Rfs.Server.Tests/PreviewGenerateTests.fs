@@ -24,7 +24,7 @@ let private componentOf (key: string) =
     components () |> List.find (fun f -> f.Key = key)
 
 /// The module-level value or function the fixture's file declares under that name.
-let private symbolIn (file: string) (name: string) : FSharpMemberOrFunctionOrValue =
+let internal symbolIn (file: string) (name: string) : FSharpMemberOrFunctionOrValue =
     let _, results = PreviewFindTests.loaded.Force()
     let key = results.Keys |> Seq.find (fun k -> Path.GetFileName k = file)
 

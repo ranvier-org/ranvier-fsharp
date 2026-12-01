@@ -218,6 +218,37 @@ let tests =
               Expect.equal (answer["key"].GetValue<string>()) "PreviewView.Shapes.nothing" "key"
           }
 
+          testTask "a stylesheet name with several declarations is ambiguous and left out" {
+              let! s = startPreview ()
+              use _ = disposing s
+
+              let! (answer: JsonNode) =
+                  execute
+                      s.Lsp
+                      "ranvier.preview.generate"
+                      (generateArgsWith shapes "PreviewView.Shapes.counter" [ "PreviewView.Props.sheet"; "PreviewView.Sheets.Twice.Style" ])
+
+              let text = answer["text"].GetValue<string>()
+              Expect.stringContains text "PreviewView.Props.sheet" "the unambiguous one is used"
+              Expect.isFalse (text.Contains "Twice") ("the ambiguous one is not in the text: " + text)
+
+              let skipped = [ for e in answer["stylesheets"].AsArray() -> e["name"].GetValue<string>(), e["reason"].GetValue<string>() ]
+              Expect.equal skipped [ "PreviewView.Sheets.Twice.Style", "ambiguous: 2 declarations" ] "reported"
+          }
+
+          testTask "a file that cannot be read makes a missing name unreadable, not not found" {
+              let sym = (PreviewGenerateTests.symbolIn "Props.fs" "sheet")
+
+              let read (file: string) : Task<(string * FSharp.Compiler.Symbols.FSharpMemberOrFunctionOrValue) list> =
+                  if file = "bad.fs" then failwith "gone" else Task.FromResult [ "X.sheet", sym ]
+
+              let! (resolved: Preview.Resolved) = Preview.resolveFrom [| "a.fs"; "bad.fs" |] read (Set.ofList [ "X.sheet"; "X.other" ])
+              Expect.equal resolved.Unread [ "bad.fs" ] "the file is listed"
+              let entries, reasons = Preview.stylesheetEntries [ "X.sheet"; "X.other"; "/a.css" ] resolved
+              Expect.isSome (snd (List.head entries)) "found one is used"
+              Expect.equal (Map.toList reasons) [ "X.other", "could not be read" ] "only the missing name"
+          }
+
           testTask "a file no project holds answers null" {
               let! s = startPreview ()
               use _ = disposing s
