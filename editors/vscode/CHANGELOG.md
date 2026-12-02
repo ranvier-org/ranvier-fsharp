@@ -8,7 +8,7 @@ The component preview: a Ranvier.View component renders in its own window, with 
 - the settings `ranvier.preview.codeLens`, `ranvier.preview.target`, `ranvier.preview.hostVersion`, `ranvier.preview.stylesheets` and `ranvier.preview.logLimit`;
 - a harness project under `.ionide/ranvier/preview/`, so nothing is added to the previewed project.
 
-It needs ranvierautocomplete 0.1.10 or later (the first release with the `ranvier.preview.list` and `ranvier.preview.generate` commands), the .NET 10 SDK, and a project on Ranvier.View 0.9.0 that targets .NET 10 or later, for which it uses `Ranvier.View.WebCore.Hmr` 0.3.0 and `Ranvier.View.Preview` 0.1.1, the host with the preview's audit fixes. A project that references Hmr 0.2.0, or `ranvier.preview.hostVersion` set to 0.2.0, still previews, with 0.2.0's limits: opening another component can carry the earlier one's state into it, and a save while the host starts is not shown (the panel says to restart the preview).
+It needs ranvierautocomplete 0.1.11 or later (the first release with the `ranvier.preview.list` and `ranvier.preview.generate` commands), the .NET 10 SDK, and a project on Ranvier.View 0.9.0 that targets .NET 10 or later, for which it uses `Ranvier.View.WebCore.Hmr` 0.3.0 and `Ranvier.View.Preview` 0.1.1, the host with the preview's audit fixes. A project that references Hmr 0.2.0, or `ranvier.preview.hostVersion` set to 0.2.0, still previews, with 0.2.0's limits: opening another component can carry the earlier one's state into it, and a save while the host starts is not shown (the panel says to restart the preview).
 
 ## 0.1.2
 

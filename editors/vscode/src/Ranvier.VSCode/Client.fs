@@ -49,9 +49,9 @@ let registered () : JS.Promise<bool> =
         return ids |> Array.contains P.GraphCommand
     }
 
-/// The first ranvierautocomplete release with the preview commands
+/// The first ranvierautocomplete release with the preview commands: 0.1.10 was released without them
 [<Literal>]
-let PreviewServer = "0.1.10"
+let PreviewServer = "0.1.11"
 
 /// What the preview's commands say when the language server lacks its commands
 let previewMissing =

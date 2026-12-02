@@ -141,5 +141,5 @@ jobs:
           cp dist/ranvier-fsharp.vsix "dist/ranvier-fsharp-$version.vsix"
           gh release create "$TAG" "dist/ranvier-fsharp-$version.vsix" \
             --title "Ranvier for F# (VS Code) v$version" \
-            --notes "The VS Code extension, also on the Marketplace as ranvier.ranvier-fsharp. Changes: editors/vscode/CHANGELOG.md. It needs ranvierautocomplete 0.1.9 or later." \
+            --notes "The VS Code extension, also on the Marketplace as ranvier.ranvier-fsharp. Changes: editors/vscode/CHANGELOG.md. It needs ranvierautocomplete 0.1.9 or later, and 0.1.11 or later for the component preview." \
             --latest=false

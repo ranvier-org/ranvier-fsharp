@@ -86,7 +86,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     rmSync(scratch, { recursive: true, force: true });
   }
 
-  // A language server without the preview commands (ranvierautocomplete 0.1.9): no lens and no request for it, nothing
+  // A language server without the preview commands (ranvierautocomplete 0.1.10 or earlier): no lens and no request for it, nothing
   // in the log, and each command says which server the preview needs (review Important 4)
   {
     const channel = calls.channels.find((c) => c.name === "Ranvier");
@@ -96,7 +96,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const quiet = (await lens?.provideCodeLenses(fake.fsharpDocument("/src/Widgets.fs"), null)) ?? null;
     await lens?.provideCodeLenses(fake.fsharpDocument("/src/Other.fs"), null);
     check(Array.isArray(quiet) && quiet.length === 0 && executed("ranvier.preview.list").length === listsAt, `no preview lens, and no request, without the server's command (${executed("ranvier.preview.list").length - listsAt})`);
-    const needs = "The component preview needs ranvierautocomplete 0.1.10 or later as the F# language server: the server that runs has no ranvier.preview.list command.";
+    const needs = "The component preview needs ranvierautocomplete 0.1.11 or later as the F# language server: the server that runs has no ranvier.preview.list command.";
     const warningsAt = calls.warnings.length;
     await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Widgets.fs", "App.Widgets.counter");
     await vscode.commands.executeCommand("ranvier.preview.show");
