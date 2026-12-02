@@ -116,11 +116,14 @@ let private sourcesOf (graph: ProjectGraph) : string[] =
 
 /// <summary>The previewable components of the file, or of every file of its project for scope "project".</summary>
 /// <remarks>A file several projects own is answered for the first owner <c>workspace.OwnersOf</c> returns. In scope "project" a file the graph
-/// cannot read is logged and left out; the answer does not say so.</remarks>
+/// cannot read is logged and left out; the answer does not say so. A standalone script, a project of its own, has no
+/// components: the preview builds a harness that references a project file.</remarks>
 let list (graph: ProjectGraph) (path: string) (scope: string) (ct: CancellationToken) : Task<P.ListAnswer option> =
     task {
         let! components =
-            if scope = "project" then
+            if ProjectSpec.isScript graph.Spec.ProjectFile then
+                Task.FromResult [||]
+            elif scope = "project" then
                 task {
                     let all = ResizeArray<P.Component>()
 

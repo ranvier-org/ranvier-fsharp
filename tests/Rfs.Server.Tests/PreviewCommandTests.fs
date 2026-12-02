@@ -280,4 +280,55 @@ let tests =
               Expect.isNull generate "generate"
               let! (bare: JsonNode) = execute s.Lsp "ranvier.preview.list" null
               Expect.isNull bare "no argument"
+          }
+
+          testTask "a standalone script lists no components, and a project's file still does" {
+              let! s = startPreview ()
+              use _ = disposing s
+              // The script references the fixture's own Ranvier, Ranvier.Dom and Ranvier.View assemblies
+              let spec, _ = PreviewFindTests.loaded.Force()
+
+              let reference (name: string) =
+                  spec.OtherOptions
+                  |> List.pick (fun o ->
+                      if
+                          o.StartsWith "-r:"
+                          && String.Equals(Path.GetFileName(o.Substring 3), name, StringComparison.OrdinalIgnoreCase)
+                      then
+                          Some(o.Substring 3)
+                      else
+                          None)
+
+              let folder = Directory.CreateTempSubdirectory("rfs-preview-script-")
+
+              try
+                  let script = Path.Combine(folder.FullName, "Hello.fsx")
+
+                  let references =
+                      [ for name in [ "Ranvier.dll"; "Ranvier.Dom.dll"; "Ranvier.View.dll" ] -> $"#r @\"{reference name}\"" ]
+
+                  let source =
+                      String.concat
+                          "\n"
+                          (references
+                           @ [ "open Ranvier.View"
+                               "open Ranvier.View.Dsl"
+                               "type HelloProps = { Label: string }"
+                               "let hello: Component<HelloProps> ="
+                               "    Component.template (fun _ (props: HelloProps) -> props) (span (span.id \"label\") { fun (p: HelloProps) -> p.Label })"
+                               "" ])
+
+                  File.WriteAllText(script, source)
+                  // ranvierautocomplete makes an open standalone script a project of its own
+                  do! s.Lsp.DidOpen(script, source)
+                  let! (answer: JsonNode) = execute s.Lsp "ranvier.preview.list" (listArgs script "file")
+                  Expect.isNotNull answer "the script is its own project"
+                  Expect.equal (Path.GetFileName(str [ "project"; "path" ] answer)) "Hello.fsx" "the script's project"
+                  Expect.equal (componentsOf answer |> Map.keys |> List.ofSeq) [] "a script's components are not listed"
+                  let! (whole: JsonNode) = execute s.Lsp "ranvier.preview.list" (listArgs script "project")
+                  Expect.equal (componentsOf whole |> Map.keys |> List.ofSeq) [] "nor in scope project"
+                  let! (project: JsonNode) = execute s.Lsp "ranvier.preview.list" (listArgs shapes "file")
+                  Expect.contains (componentsOf project |> Map.keys) "PreviewView.Shapes.counter" "a project file's component still lists"
+              finally
+                  folder.Delete(true)
           } ]
