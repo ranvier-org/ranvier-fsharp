@@ -1,7 +1,8 @@
 <Project Sdk="Fickl.Sdk">
   <!--
-    The graph view, a Ranvier.View.Dom component compiled to JavaScript by Fickl into fickl-out/; scripts/bundle.mjs
-    bundles fickl-out/Main.js into dist/webview.js. No .NET assembly is built.
+    The graph view and the preview panel, Ranvier.View.Dom components compiled to JavaScript by Fickl into fickl-out/;
+    scripts/bundle.mjs bundles fickl-out/Main.js into dist/webview.js and fickl-out/PreviewMain.js into dist/preview.js.
+    No .NET assembly is built.
   -->
   <PropertyGroup>
     <FicklSkipDotNetCompile>true</FicklSkipDotNetCompile>
@@ -12,6 +13,8 @@
     <Compile Include="Host.fs" />
     <Compile Include="App.fs" />
     <Compile Include="Main.fs" />
+    <Compile Include="PreviewApp.fs" />
+    <Compile Include="PreviewMain.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Ranvier.View.Dom" />

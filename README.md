@@ -92,6 +92,7 @@ Traditional F# language servers re-typecheck entire files (and downstream files)
 - **[`ranvierautocomplete`](docs/ranvierautocomplete.md)**: installing it, setting it up in each editor, and every setting.
   - [Ranvier analysis](docs/ranvier-analysis.md): the opt-in hints, lenses and hazard warnings for code that uses Ranvier, and the graph commands.
   - [Colour swatches](docs/colors.md): which colour literals the server finds, and how the picker writes them back.
+  - The preview commands, `ranvier.preview.list` and `ranvier.preview.generate`: a file's or a project's Ranvier.View components, and the generated props file that previews one, with the Ranvier analysis on or off. [Ranvier for F#](editors/vscode/README.md#the-component-preview) runs them.
 - **[Ranvier for F#](editors/vscode/README.md)**: the VS Code extension.
 - **[`rfs`](docs/rfs.md)**: the agent tool's guide, from installing it to the process monitor.
   - [Agent reference](docs/rfs-agent.md): the short operational reference written for agents.

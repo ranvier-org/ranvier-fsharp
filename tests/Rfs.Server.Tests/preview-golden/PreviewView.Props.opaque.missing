@@ -1,0 +1,4 @@
+	PreviewView.Props.opaque	generic
+engine	PreviewView.Props.IEngine	an interface
+clock	PreviewView.Props.Clock	a class
+item	'T	a generic parameter

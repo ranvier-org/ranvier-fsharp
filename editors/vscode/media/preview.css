@@ -1,0 +1,148 @@
+/* The preview panel. Colours come from the VS Code theme. */
+:root {
+  --line: var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35));
+  --muted: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.9));
+  --failed: var(--vscode-editorError-foreground, #e5484d);
+  --warned: var(--vscode-editorWarning-foreground, #c9a227);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+.preview { display: flex; flex-direction: column; height: 100%; }
+
+button, input, select {
+  font: inherit;
+  color: var(--vscode-input-foreground, var(--vscode-foreground));
+}
+button {
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground)); }
+input, select {
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+input[type="checkbox"] { accent-color: var(--vscode-checkbox-background, auto); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.link:hover { background: none; text-decoration: underline; }
+.muted { color: var(--muted); }
+
+/* The toolbar */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.toolbar .label { font-weight: 600; margin-right: 4px; }
+.toolbar .actions { display: inline-flex; gap: 4px; margin-left: auto; }
+
+/* The stage and the props sidebar */
+.main { display: flex; flex: 1 1 auto; min-height: 0; }
+.stage { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.placeholder p { margin: 0; }
+
+.status-line { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.status-text { font-weight: 600; }
+.status-detail { color: var(--muted); overflow-wrap: anywhere; }
+.status-note { margin: 2px 0 0; color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
+.status.applied .status-text, .status.ready .status-text { color: var(--vscode-testing-iconPassed, inherit); }
+.status.failed .status-text { color: var(--failed); }
+.status.waiting .status-text, .status.stopped .status-text { color: var(--warned); }
+.status.busy .status-text { color: var(--muted); }
+.diagnostics { margin: 6px 0 0; padding-left: 18px; }
+.diagnostics:empty { display: none; }
+.diagnostics li { margin: 2px 0; overflow-wrap: anywhere; }
+.diagnostics .link { display: inline; }
+.output, .fault-message {
+  margin: 8px 0;
+  padding: 6px 8px;
+  max-height: 16em;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1));
+}
+.fault { border-left: 3px solid var(--failed); padding-left: 8px; }
+.missing, .unresolved { margin: 4px 0; padding-left: 18px; color: var(--warned); }
+.missing:empty, .unresolved:empty { display: none; }
+
+.props {
+  flex: 0 0 300px;
+  min-width: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-left: 1px solid var(--line);
+}
+.props h2 { font-size: 1em; margin: 0 0 8px; }
+.knob { display: grid; grid-template-columns: minmax(70px, 40%) 1fr; gap: 4px 8px; align-items: start; padding: 3px 0; }
+.knob .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-top: 2px; }
+.knob .signal-mark { margin-left: 6px; font-size: 0.85em; color: var(--muted); }
+.knob .control { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.knob .field { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.knob .field.item { flex-basis: 100%; }
+.knob input.number, .knob input.text, .knob input.json, .knob select { min-width: 0; width: 100%; max-width: 14em; }
+.knob .readonly { font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; color: var(--muted); }
+.knob .some { display: inline-flex; align-items: center; gap: 3px; }
+.knob .remove { padding: 0 6px; }
+.sheets { color: var(--muted); margin: 8px 0 0; }
+.sheets:empty { display: none; }
+
+/* The log drawer */
+.log { flex: 0 0 auto; height: 30%; min-height: 80px; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.log-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.log-title { font-weight: 600; }
+.log-head .clear { margin-left: auto; }
+.log-rows { flex: 1 1 auto; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; }
+.log-row { display: flex; gap: 12px; padding: 1px 8px; }
+.log-row:nth-child(even) { background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.06)); }
+.log-row .time { color: var(--muted); }
+.log-row .call { flex: 1 1 auto; overflow-wrap: anywhere; }
+.log-row .count { color: var(--vscode-badge-foreground, inherit); }
+
+/* A narrow panel: the props under the stage */
+@media (max-width: 600px) {
+  .main { flex-direction: column; overflow: auto; }
+  .stage { flex: 0 0 auto; overflow: visible; }
+  .props { flex: 0 0 auto; border-left: none; border-top: 1px solid var(--line); overflow: visible; }
+}

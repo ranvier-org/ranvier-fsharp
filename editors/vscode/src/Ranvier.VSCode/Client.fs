@@ -11,6 +11,7 @@ open Fable.Core.JsInterop
 open Vscode
 
 module P = Rfs.GraphProtocol
+module PP = Rfs.PreviewProtocol
 
 [<RequireQualifiedAccess>]
 type Availability =
@@ -48,6 +49,35 @@ let registered () : JS.Promise<bool> =
         return ids |> Array.contains P.GraphCommand
     }
 
+/// The first ranvierautocomplete release with the preview commands: 0.1.10 was released without them
+[<Literal>]
+let PreviewServer = "0.1.11"
+
+/// What the preview's commands say when the language server lacks its commands
+let previewMissing =
+    $"The component preview needs ranvierautocomplete {PreviewServer} or later as the F# language server: the server that runs has no {PP.ListCommand} command."
+
+let mutable private previewCommands: bool option = None
+
+/// Asks whether the language server has registered the preview commands, and keeps the answer for `previewKnown`
+let checkPreview () : JS.Promise<bool> =
+    promise {
+        let! ids = Vs.commandIds ()
+        let known = ids |> Array.contains PP.ListCommand
+        previewCommands <- Some known
+        return known
+    }
+
+/// Whether the language server has the preview commands, as last asked; asked now the first time, and after
+/// `forgetPreview`
+let previewKnown () : JS.Promise<bool> =
+    match previewCommands with
+    | Some known -> Promise.lift known
+    | None -> checkPreview ()
+
+/// Forgets the answer of `checkPreview`: the language server's commands may have changed
+let forgetPreview () : unit = previewCommands <- None
+
 /// Runs a server command; Ok None for a null answer (the analysis is off), Error for a failure
 let private run<'T> (command: string) (args: obj[]) : JS.Promise<Result<'T option, string>> =
     let started = now ()
@@ -77,6 +107,22 @@ let graph (scope: string) (uri: string) (maxNodes: int) : JS.Promise<Result<P.Gr
 let details (kind: string) (at: P.Range) : JS.Promise<Result<P.Details option, string>> =
     let request: P.DetailsRequest = {| kind = kind; at = at |}
     run<P.Details> P.DetailsCommand [| box request |]
+
+/// The previewable components of the file, or with scope "project" of its project's files, and the project. The server
+/// answers whether the analysis is on or off: None means no loaded project holds the file, or it is a signature file.
+let previewList (uri: string) (scope: string) : JS.Promise<Result<PP.ListAnswer option, string>> =
+    let request: PP.ListRequest = {| uri = uri; scope = scope |}
+    run<PP.ListAnswer> PP.ListCommand [| box request |]
+
+/// The props file of the component `key` of the file, with the stylesheets as the server takes them: CSS files as
+/// absolute paths, F# names as written
+let previewGenerate (uri: string) (key: string) (stylesheets: string[]) : JS.Promise<Result<PP.GenerateAnswer option, string>> =
+    let request: PP.GenerateRequest =
+        {| uri = uri
+           key = key
+           stylesheets = stylesheets |}
+
+    run<PP.GenerateAnswer> PP.GenerateCommand [| box request |]
 
 /// ranvier.hold or ranvier.toggle, with the switches named, or every switch
 let press (command: string) (switches: obj) : JS.Promise<unit> =

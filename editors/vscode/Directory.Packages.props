@@ -11,6 +11,7 @@
     <PackageVersion Include="Xantham.Fable.Core" Version="0.2.0" />
     <PackageVersion Include="Xantham.Fable.Core.TS" Version="0.3.0" />
     <PackageVersion Include="Fable.Promise" Version="3.3.0" />
+    <PackageVersion Include="Ranvier.View.Preview" Version="0.1.1" />
     <PackageVersion Include="Expecto" Version="11.1.1" />
   </ItemGroup>
 </Project>

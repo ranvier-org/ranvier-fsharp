@@ -638,6 +638,35 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                 return handleReadExn what none ex
         }
 
+    /// The answer to ranvier.preview.list or ranvier.preview.generate: from the checked files alone, so with the analysis
+    /// off too. Null when the request names no file, or no loaded project holds it.
+    let previewAnswer (command: string) (arguments: JToken[] option) : Async<LspResult<JToken option>> =
+        let answered (answer: Async<LspResult<'T option>>) =
+            async {
+                let! result = answer
+                return result |> Result.map (Option.map (fun a -> JToken.FromObject a))
+            }
+
+        match command with
+        | Rfs.PreviewProtocol.ListCommand ->
+            let request = Features.Preview.listRequest arguments
+
+            if isNull request.uri then
+                async.Return(Ok None)
+            else
+                reading command None (fun () -> Paths.ofUri request.uri) (fun graph path ct ->
+                    Features.Preview.list graph path request.scope ct)
+                |> answered
+        | _ ->
+            let request = Features.Preview.generateRequest arguments
+
+            if isNull request.uri || isNull request.key then
+                async.Return(Ok None)
+            else
+                reading command None (fun () -> Paths.ofUri request.uri) (fun graph path ct ->
+                    Features.Preview.generate graph path request ct)
+                |> answered
+
     /// FSAC's `AutomaticWorkspaceInit`: peek the root, load the single solution if there is one, else every project
     let automaticLoad (root: string) =
         task {
@@ -1056,7 +1085,9 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
                                        "ranvier.toggle"
                                        Rfs.GraphProtocol.StatusCommand
                                        Rfs.GraphProtocol.GraphCommand
-                                       Rfs.GraphProtocol.DetailsCommand |]
+                                       Rfs.GraphProtocol.DetailsCommand
+                                       Rfs.PreviewProtocol.ListCommand
+                                       Rfs.PreviewProtocol.GenerateCommand |]
                                   WorkDoneProgress = None }
                         InlineValueProvider = inlineValueCap
                         ColorProvider = Some(U3.C1 true)
@@ -1599,11 +1630,14 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
         member _.WorkspaceDidRenameFiles(_) = ignoreNotification
         /// ranvier.hold and ranvier.toggle, answered at once with null: the redraw a press calls for runs on its own.
         /// ranvier.status, ranvier.graph and ranvier.details, answered off the request thread from the analysis's last
-        /// graphs (GraphProtocol). With the analysis off every command is answered with null and changes nothing.
+        /// graphs (GraphProtocol). With the analysis off each of them is answered with null and changes nothing.
+        /// ranvier.preview.list and ranvier.preview.generate (PreviewProtocol) are answered from the checked files, with
+        /// the analysis on or off.
         member _.WorkspaceExecuteCommand(p: ExecuteCommandParams) =
-            match Volatile.Read &reactive with
-            | None -> async.Return(Ok None)
-            | Some service ->
+            match p.Command, Volatile.Read &reactive with
+            | (Rfs.PreviewProtocol.ListCommand | Rfs.PreviewProtocol.GenerateCommand), _ -> previewAnswer p.Command p.Arguments
+            | _, None -> async.Return(Ok None)
+            | _, Some service ->
                 match p.Command with
                 | Rfs.GraphProtocol.StatusCommand
                 | Rfs.GraphProtocol.GraphCommand

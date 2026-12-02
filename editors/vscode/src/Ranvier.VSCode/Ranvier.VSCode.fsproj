@@ -16,6 +16,9 @@
     <Compile Include="Client.fs" />
     <Compile Include="Store.fs" />
     <Compile Include="Saved.fs" />
+    <Compile Include="PreviewHarness.fs" />
+    <Compile Include="Node.fs" />
+    <Compile Include="PreviewHost.fs" />
     <Compile Include="GraphPanel.fs" />
     <Compile Include="Tree.fs" />
     <Compile Include="StatusBar.fs" />
@@ -23,6 +26,9 @@
     <Compile Include="Providers.fs" />
     <Compile Include="Pickers.fs" />
     <Compile Include="Exporter.fs" />
+    <Compile Include="PreviewPanel.fs" />
+    <Compile Include="PreviewSession.fs" />
+    <Compile Include="Preview.fs" />
     <Compile Include="Extension.fs" />
   </ItemGroup>
   <ItemGroup>

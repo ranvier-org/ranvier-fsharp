@@ -156,11 +156,13 @@ let activate (context: ExtensionContext) : unit =
     Vs.setContext "ranvier.analysisOn" false
 
     GraphPanel.init context.extensionUri (fun format graph -> Exporter.export settings format graph |> ignore)
+    Preview.init context.extensionUri current
 
     let statusBar = new StatusBar.StatusBar(fun () -> settings.StatusBar)
     Vs.keep context statusBar
 
     let lensesChanged = Exports.EventEmitter<obj>()
+    let previewLensesChanged = Exports.EventEmitter<obj>()
 
     // Always registered: ranvier.treeView.enabled shows or hides the view (its when clause), and the tree asks for
     // nothing while it is hidden
@@ -168,6 +170,7 @@ let activate (context: ExtensionContext) : unit =
 
     Vs.keep context (Providers.codeActions (fun () -> settings.CodeActions))
     Vs.keep context (Providers.codeLenses current lensesChanged)
+    Vs.keep context (Providers.previewLenses current previewLensesChanged)
     Vs.keep context (Providers.hovers current)
 
     command context "ranvier.graph.show" (fun args -> showGraph settings.DefaultScope args)
@@ -199,17 +202,33 @@ let activate (context: ExtensionContext) : unit =
         | Some v -> GraphPanel.show (Store.keyOf "file" (string (Vs.uriOfFile v.At.file)) settings) v.Id
         | None -> Promise.lift ())
 
-    // What the server's answers feed
+    command context "ranvier.preview.show" Preview.showCommand
+    command context "ranvier.preview.pick" (fun _ -> Preview.pick ())
+    command context "ranvier.preview.restart" (fun _ -> PreviewSession.restart ())
+    command context "ranvier.preview.resetState" (fun _ -> Preview.resetState ())
+
+    command context "ranvier.preview.needsCapture" (fun args ->
+        if args.Length >= 2 && jsTypeof args[0] = "string" && jsTypeof args[1] = "string" then
+            Preview.needsCapture (string args[0]) (string args[1])
+        else
+            Promise.lift ())
+
+    // What the server's answers feed. The preview lens asks again too: a server that has just started answers it, and
+    // may have the preview commands a server seen before lacked.
     Store.onChanged (fun () ->
         GraphPanel.refresh ()
         Tree.refresh ()
         statusBar.Update()
-        lensesChanged.fire null)
+        lensesChanged.fire null
+        Client.forgetPreview ()
+        previewLensesChanged.fire null)
     |> Vs.keep context
 
     let pokeOnType, _ = Vs.debounce (fun () -> settings.RefreshDelay) Store.poke
 
     Vs.on Exports.workspace.onDidSaveTextDocument (fun document ->
+        PreviewSession.saved document
+
         if Vs.isFSharp document && settings.AutoRefresh = "onSave" then
             Store.poke ())
     |> Vs.keep context
@@ -254,6 +273,7 @@ let activate (context: ExtensionContext) : unit =
             statusBar.Update()
             Tree.refresh ()
             lensesChanged.fire null
+            previewLensesChanged.fire null
 
         if e.affectsConfiguration "FSharp.ranvierAnalysis" then
             Store.poke ())
@@ -261,4 +281,5 @@ let activate (context: ExtensionContext) : unit =
 
     discover 0
 
-let deactivate () : unit = ()
+/// VS Code waits for the promise: closing it leaves no preview host running
+let deactivate () : JS.Promise<unit> = PreviewHost.stopAll ()

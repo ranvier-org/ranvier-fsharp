@@ -1,7 +1,7 @@
 // A stand-in for the vscode module: enough of the API for dist/extension.js to activate and run its commands, each call
 // recorded. `server` answers the commands the language server would register through Ionide's client.
 export function createVscode() {
-  const calls = { registered: new Map(), executed: [], contexts: {}, infos: [], warnings: [], panels: [], opened: [], shown: [], updates: [], quickPicks: [], clipboard: null };
+  const calls = { registered: new Map(), executed: [], contexts: {}, infos: [], warnings: [], panels: [], opened: [], shown: [], updates: [], quickPicks: [], channels: [], clipboard: null };
   const server = { commands: {} };
   const config = {};
   const quickPickAnswers = [];
@@ -50,7 +50,11 @@ export function createVscode() {
 
   const window = {
     activeTextEditor: editor,
-    createOutputChannel: (name) => ({ name, lines: [], appendLine(l) { this.lines.push(l); }, show() {}, dispose() {} }),
+    createOutputChannel: (name) => {
+      const channel = { name, lines: [], appendLine(l) { this.lines.push(l); }, show() {}, dispose() {} };
+      calls.channels.push(channel);
+      return channel;
+    },
     createStatusBarItem: (id) => (calls.statusBar = { id, text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} }),
     createTreeView: (id, options) => (calls.tree = { id, options, visible: true, message: undefined, onDidChangeVisibility: event(), dispose() {} }),
     createWebviewPanel: (viewType, title, showOptions, options) => {
@@ -91,6 +95,11 @@ export function createVscode() {
         return files.get(uri.fsPath);
       },
       writeFile: async (uri, content) => { files.set(uri.fsPath, content); },
+      // A file of the map is a file (FileType.File); anything else is not found
+      stat: async (uri) => {
+        if (!files.has(uri.fsPath)) throw Object.assign(new Error(`${uri.fsPath} not found`), { code: "FileNotFound" });
+        return { type: 1, ctime: 0, mtime: 0, size: files.get(uri.fsPath).length };
+      },
       createDirectory: async () => {},
     },
     getConfiguration: (section) => ({
@@ -108,7 +117,12 @@ export function createVscode() {
   const languages = {
     providers: {},
     registerCodeActionsProvider: (selector, provider) => { languages.providers.codeActions = provider; return new Disposable(() => {}); },
-    registerCodeLensProvider: (selector, provider) => { languages.providers.codeLens = provider; return new Disposable(() => {}); },
+    // `codeLens` is the first provider registered (the graph's), `codeLenses` every one in order
+    registerCodeLensProvider: (selector, provider) => {
+      (languages.providers.codeLenses ??= []).push(provider);
+      languages.providers.codeLens ??= provider;
+      return new Disposable(() => {});
+    },
     registerHoverProvider: (selector, provider) => { languages.providers.hover = provider; return new Disposable(() => {}); },
     getDiagnostics: () => diagnostics,
     onDidChangeDiagnostics: event(),

@@ -3,9 +3,14 @@
   <ItemGroup>
     <!-- The server's wire format: one file, compiled on both sides -->
     <Compile Include="..\..\..\..\src\Rfs.Server\GraphProtocol.fs" Link="GraphProtocol.fs" />
+    <Compile Include="..\..\..\..\src\Rfs.Server\PreviewProtocol.fs" Link="PreviewProtocol.fs" />
     <Compile Include="Graph.fs" />
     <Compile Include="Layout.fs" />
     <Compile Include="Export.fs" />
     <Compile Include="Messages.fs" />
+    <!-- The preview host pipe protocol, a copy of the released file that PreviewTests checks -->
+    <Compile Include="PreviewWire.fs" />
+    <Compile Include="PreviewDiagnostics.fs" />
+    <Compile Include="PreviewMessages.fs" />
   </ItemGroup>
 </Project>

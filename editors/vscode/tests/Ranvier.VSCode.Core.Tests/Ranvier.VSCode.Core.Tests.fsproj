@@ -4,13 +4,19 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Wire.fs" />
+    <Compile Include="PreviewTests.fs" />
     <Compile Include="Tests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Expecto" />
+    <!-- Only its fable/Protocol.fs is read, to check PreviewWire.fs against it -->
+    <PackageReference Include="Ranvier.View.Preview" ExcludeAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ranvier.VSCode.Core\Ranvier.VSCode.Core.fsproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="PreviewPackageDir" Value="$(PkgRanvier_View_Preview)" />
   </ItemGroup>
 </Project>
