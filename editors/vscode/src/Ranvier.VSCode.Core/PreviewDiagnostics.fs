@@ -65,3 +65,11 @@ let detailBeside (detail: string) (diagnostics: string[]) : string =
         |> Array.map (fun part -> part.Trim().TrimStart([| ';'; ' ' |]).TrimEnd([| ';'; ' ' |]))
         |> Array.filter (fun part -> part <> "")
         |> String.concat " | "
+
+/// Whether a props file's failure is its preview's build throwing, not a compile error: the host's detail then says
+/// `failed to build: <message>` with the message of the props file's diagnostic (the fixed host's
+/// `the preview of <key> failed to build: ...`, or an open's `<key>: its preview failed to build: ...`)
+let isBuildThrow (detail: string) (diagnostic: string) : bool =
+    not (isNull detail)
+    && not (isNull diagnostic)
+    && detail.Contains("failed to build: " + messageOf diagnostic)

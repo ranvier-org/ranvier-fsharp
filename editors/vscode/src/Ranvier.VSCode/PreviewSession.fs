@@ -12,9 +12,11 @@ open Ranvier.VSCode.PreviewMessages
 module PP = Rfs.PreviewProtocol
 module W = Ranvier.View.Preview.Protocol
 
-/// What the panel says when the generated props file still fails after it was made again
+/// What the panel says when the generated props file still fails after it was made again. The server generates from
+/// its view of the files, unsaved changes included, so the file can be ahead of what is on disk.
 [<Literal>]
-let GeneratorBug = "the generated props file does not compile; this is a bug in Ranvier for F#"
+let GeneratorBug =
+    "the generated props file does not compile, either because a file of the project has unsaved changes or because of a bug in Ranvier for F#"
 
 /// What a failure of the generated file has led to
 type internal Retry =
@@ -55,6 +57,8 @@ type internal Session =
       mutable Due: bool
       /// The panel's last resize, sent again whenever the host is ready
       mutable Size: W.Frame option
+      /// The host sent a `fault` since its last status: the exception of a failure that follows it
+      mutable HostFault: bool
       mutable Closed: bool }
 
 let mutable private read: unit -> Settings.Settings = Settings.read
@@ -209,6 +213,10 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
 /// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure. While a
 /// request for the props file is in flight or due, a failure is of the file that request replaces: it is recorded, so a
 /// note that repeats it once the answer is written is known as a repeat, and the rule does not move.
+/// <remarks>
+/// A props file whose preview throws as it builds is no compile error, and a new file cannot fix it: the rule leaves it,
+/// and the exception is the panel's fault, the host's own `fault` when one came with the failure.
+/// </remarks>
 let private onStatus (s: Session) (status: W.Status) : unit =
     match status.state with
     | "ready" ->
@@ -228,7 +236,14 @@ let private onStatus (s: Session) (status: W.Status) : unit =
             if failure <> s.Acted then
                 s.Acted <- failure
 
-                if not (s.Busy || s.Again) then
+                match status.diagnostics |> Array.tryFind (PreviewWire.isBuildThrow status.detail) with
+                | Some thrown ->
+                    let text = $"the preview of {s.Key} failed to build: {PreviewWire.messageOf thrown}"
+                    Client.log $"[preview] {text}"
+
+                    if not s.HostFault then
+                        PreviewPanel.post {| toPanel "fault" with message = text; path = file |}
+                | None when not (s.Busy || s.Again) ->
                     match s.Retry with
                     | Clear ->
                         s.Retry <- Asked
@@ -240,6 +255,7 @@ let private onStatus (s: Session) (status: W.Status) : unit =
                         Client.log $"[preview] {GeneratorBug}: {file}"
                         PreviewPanel.post {| toPanel "fault" with message = $"{GeneratorBug}: {file}"; path = file |}
                     | Reported -> ()
+                | None -> ()
     | _ -> ()
 
 /// Passes the host's messages to the panel, and acts on its statuses
@@ -261,6 +277,7 @@ let private received (s: Session) (frame: W.Frame) : unit =
                         detail = status.detail |}
 
                 onStatus s status
+                s.HostFault <- false
             | "knobs" ->
                 PreviewPanel.post
                     {| toPanel "knobs" with
@@ -269,7 +286,9 @@ let private received (s: Session) (frame: W.Frame) : unit =
                         stylesheets = m?stylesheets |}
             | "knob" -> PreviewPanel.post {| toPanel "knob" with path = m?path; value = m?value |}
             | "log" -> PreviewPanel.post {| toPanel "log" with path = m?path; args = m?args; at = m?at |}
-            | "fault" -> PreviewPanel.post {| toPanel "fault" with message = m?message |}
+            | "fault" ->
+                s.HostFault <- true
+                PreviewPanel.post {| toPanel "fault" with message = m?message |}
             | _ -> ()
     | W.Binary _ -> ()
 
@@ -344,6 +363,7 @@ let internal start
           Shown = false
           Due = false
           Size = size
+          HostFault = false
           Closed = false }
 
     session <- Some next

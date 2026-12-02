@@ -432,7 +432,9 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const failingFile = propsDir + sep + "App.Widgets.counter.fs";
     const diagnostics = [`${failingFile}(3,4): error FS0001: This expression was expected to have type 'int'`];
     const failed = (ms, detail = "") => ({ t: "status", state: "failed", ms, diagnostics, detail });
-    const bugText = "the generated props file does not compile; this is a bug in Ranvier for F#";
+    // The text names unsaved changes too: the server generates from its view of the files, unsaved buffers included
+    // (review Minor 7)
+    const bugText = "the generated props file does not compile, either because a file of the project has unsaved changes or because of a bug in Ranvier for F#";
     const bugs = () => panel.posted.filter((m) => typeof m.message === "string" && m.message.includes(bugText));
     generate = (request) => answer(request, "regenerated");
     const g2 = generated;
@@ -521,6 +523,45 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     await until(() => bugs().length > bugsAtNote, 2000);
     check(bugs().length === bugsAtNote + 1, "a new failure after the regenerated file is evaluated is the generator's bug");
     host.send({ t: "status", state: "applied", ms: 79, diagnostics: [], detail: "patch: Widgets.fs" });
+
+    // A props build that throws (a component's factory throwing on a generated value) is no compile error, and asking
+    // for the file again cannot fix it: nothing is asked and no generator bug is shown, and the exception is the fault
+    // (the coordinator's item, from the host's erg-N1). Both hosts' shapes.
+    const faults = () => panel.posted.filter((m) => m.tag === "fault");
+    generate = (request) => answer(request, "after a throw");
+    await wait(350);
+    const throwAt = generated;
+    const bugsAtThrow = bugs().length;
+    const hostFault = (message) => ({ t: "fault", message: `System.Exception: ${message}\n   at RanvierPreview.App_Widgets_counter.preview@4` });
+    // The fixed host: its fault, then `failed` with a diagnostic of the props file at the trace's line
+    const thrown = (ms, line, message, detail) => ({ t: "status", state: "failed", ms, diagnostics: [`${failingFile}(${line},0): ${message}`], detail });
+    host.sendMany([hostFault("boom from the props file"), thrown(90.5, 4, "boom from the props file", "the preview of App.Widgets.counter failed to build: boom from the props file")]);
+    await wait(300);
+    check(generated === throwAt && bugs().length === bugsAtThrow, `the fixed host's build that throws asks nothing and shows no generator bug (${generated - throwAt})`);
+    check(faults().at(-1)?.message?.startsWith("System.Exception: boom from the props file"), `the host's fault is the fault (${faults().at(-1)?.message})`);
+    // A save that evaluates nothing builds it again: another fault and failure, still nothing asked
+    host.sendMany([hostFault("boom from the props file"), thrown(91.5, 4, "boom from the props file", "the preview of App.Widgets.counter failed to build: boom from the props file")]);
+    await wait(300);
+    check(generated === throwAt && bugs().length === bugsAtThrow, "nor does the same throw again");
+    // An open whose preview throws, with no fault of the host's to show: the extension shows the exception
+    host.send(thrown(92.5, 1, "boom at open", "App.Widgets.counter: its preview failed to build: boom at open; App.Widgets.counter stays mounted as it was"));
+    await until(() => faults().at(-1)?.message?.includes("boom at open"), 2000);
+    const ownFault = faults().at(-1);
+    check(
+      ownFault?.message === "the preview of App.Widgets.counter failed to build: boom at open" && ownFault.path === failingFile && generated === throwAt && bugs().length === bugsAtThrow,
+      `an open's throw with no fault of the host's is shown as the fault, nothing asked (${JSON.stringify(ownFault)})`
+    );
+    // Hmr 0.2.0: a build that throws fails with no diagnostic of the props file
+    host.sendMany([hostFault("boom in 0.2.0"), { t: "status", state: "failed", ms: 93.5, diagnostics: [], detail: "eval 1 props files; boom in 0.2.0" }]);
+    await wait(300);
+    check(generated === throwAt && bugs().length === bugsAtThrow && faults().at(-1)?.message?.includes("boom in 0.2.0"), "0.2.0's build that throws asks nothing either, and its fault shows");
+    // A compile error of the props file after them is still asked for once more
+    host.send({ t: "status", state: "applied", ms: 94.5, diagnostics: [], detail: "patch: Widgets.fs" });
+    host.send(failed(95));
+    await until(() => generated === throwAt + 1, 2000);
+    await wait(100);
+    check(generated === throwAt + 1 && bugs().length === bugsAtThrow, `a compile error after them is asked for once more (${generated - throwAt})`);
+    host.send({ t: "status", state: "applied", ms: 96, diagnostics: [], detail: "patch: Widgets.fs" });
 
     // A regeneration the server cannot answer is logged
     const channel = calls.channels.find((c) => c.name === "Ranvier");
