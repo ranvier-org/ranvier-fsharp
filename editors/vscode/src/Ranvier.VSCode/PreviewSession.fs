@@ -22,6 +22,11 @@ let GeneratorBug =
 [<Literal>]
 let SavedEarly = "saved while the preview started: restart the preview to see it"
 
+/// What the panel says when a source was saved during the harness's last build, which did not run again: the compiler
+/// may have read the source before the save, and then no host shows it
+[<Literal>]
+let SavedInBuild = "saved while the preview built: restart the preview if the window does not show it"
+
 /// What a failure of the generated file has led to
 type internal Retry =
     /// Nothing asked yet
@@ -222,8 +227,8 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
         | Some(file, _, _) when (pathKey file).StartsWith folder -> Some file
         | _ -> None)
 
-/// How long after a `ready` with no knobs of the open key the open counts as failed, when no status came meanwhile: the
-/// fixed host sends the status of its `-open` right after its `ready`
+/// How long after a `ready` with no knobs of the open key the open counts as failed, when no status came meanwhile: Hmr
+/// 0.3.0 sends the status of its `-open` right after its `ready`, and its knobs after that
 [<Literal>]
 let private OpenGraceMs = 2000
 
@@ -264,10 +269,18 @@ let private onStatus (s: Session) (status: W.Status) : unit =
         checkOpened s
 
         // Hmr 0.2.0 takes the sources as the build compiled them: a save during the last build or the warm-up is
-        // missed until its declaration changes again
-        if s.Host.SavedBeforeReady && not (PreviewHarness.catchesEarlySaves s.Hmr) then
-            Client.log $"[preview] {SavedEarly}"
-            PreviewPanel.post {| toPanel "fault" with message = SavedEarly |}
+        // missed until its declaration changes again. Hmr 0.3.0 reloads a save made after the project compiled, but
+        // not one the compile of the last build may have missed.
+        let saved =
+            if s.Host.SavedBeforeReady && not (PreviewHarness.catchesEarlySaves s.Hmr) then Some SavedEarly
+            elif s.Host.SavedInLastBuild then Some SavedInBuild
+            else None
+
+        match saved with
+        | Some text ->
+            Client.log $"[preview] {text}"
+            PreviewPanel.post {| toPanel "fault" with message = text |}
+        | None -> ()
 
         if s.Again && not s.Busy then
             regenerate s

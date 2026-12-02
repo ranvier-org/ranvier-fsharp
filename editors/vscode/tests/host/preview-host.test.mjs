@@ -454,9 +454,9 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     dotnet.host = { protocol: "1.0" };
 
     // A source saved while the harness builds: the compiler may have read it before the save, and the host takes what the
-    // build compiled as applied, so the build runs once more before the host starts. A save during that second build is
-    // left to the first reload after `ready`, and is recorded as saved before ready, as is a save while the host starts
-    // (the coordinator's item on saves during the build)
+    // build compiled as applied, so the build runs once more before the host starts. A save during that second build
+    // builds no third time: it is recorded as saved before ready, as a save while the host starts is, and as saved in the
+    // last build, which the compiler may have read before the save (the coordinator's item on saves during the build)
     const saving = H.forProject(join(scratch, "Saving", "Saving.fsproj"));
     const savingFolder = vscode.Uri.file(join(scratch, "Saving-17171717"));
     const savingProject = { ...project, path: join(scratch, "Saving", "Saving.fsproj") };
@@ -470,7 +470,7 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     saving.Saved();
     await started;
     check(builds(savingFolder) - savingBuilds === 2 && dotnet.hosts.length === savingAt + 1 && saving.State === "running", `a save during the build builds once more, then starts the host (${builds(savingFolder) - savingBuilds} builds)`);
-    check(saving.SavedBeforeReady === false, "the second build took the save");
+    check(saving.SavedBeforeReady === false && saving.SavedInLastBuild === false, "the second build took the save");
     dotnet.hosts[savingAt].sendMany([{ t: "knobs", key: "Saving.view", items: [], stylesheets: [] }, ready]);
     await until(() => saving.Ready);
     saving.Saved();
@@ -485,14 +485,16 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     saving.Saved();
     await started;
     check(builds(savingFolder) - savingBuilds === 2 && saving.SavedBeforeReady === true, `a save during the second build builds no third time, and is saved before ready (${builds(savingFolder) - savingBuilds} builds)`);
+    check(saving.SavedInLastBuild === true, "and saved in the last build, which the compiler may have read before the save");
     dotnet.hosts[savingAt].send(ready);
     await until(() => saving.Ready);
-    check(saving.SavedBeforeReady === false, "which its ready's listeners read, once");
+    check(saving.SavedBeforeReady === false && saving.SavedInLastBuild === false, "which its ready's listeners read, once");
     dotnet.build = { lines: ["Build succeeded."], code: 0 };
     savingBuilds = builds(savingFolder);
     await savingStart();
     saving.Saved();
     check(saving.SavedBeforeReady === true && builds(savingFolder) - savingBuilds === 1, "a save while the host starts is saved before ready, with no other build");
+    check(saving.SavedInLastBuild === false, "but not in the build: the build ended before it");
     await saving.stop();
 
     // A frame this extension cannot read drops the connection and fails the host, killed at once (this one would

@@ -291,7 +291,7 @@ let private callText (row: LogRow) =
 
 /// What an applied status says: the reload path its detail starts with, and the time. An open's headline is the part
 /// that says `opened <key> ...`, up to the next `;`, wherever it is in the detail (0.2.0 can put `eval N props files;`
-/// first, and the fixed host puts notes after it); the rest of the detail stays the detail.
+/// first, and 0.3.0 puts notes after it); the rest of the detail stays the detail.
 let private appliedText (ms: string) (detail: string) : string * string =
     let detail = if isNull detail then "" else detail
     let colon = detail.IndexOf ": "

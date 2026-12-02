@@ -50,7 +50,7 @@ let messageOf (entry: string) : string =
 
 /// A status's detail without the text of its diagnostics, which the panel lists: Hmr 0.2.0 joins up to three
 /// diagnostics, each with its file's name, by " | ", and appends notes with "; ". What else the detail says stays; a
-/// detail that holds none of them, as the fixed host's one-line detail, is returned as it is.
+/// detail that holds none of them, as Hmr 0.3.0's one-line detail, is returned as it is.
 let detailBeside (detail: string) (diagnostics: string[]) : string =
     let detail = if isNull detail then "" else detail
     let entries = if isNull diagnostics then [||] else diagnostics |> Array.filter (fun d -> not (System.String.IsNullOrEmpty d))
@@ -67,7 +67,7 @@ let detailBeside (detail: string) (diagnostics: string[]) : string =
         |> String.concat " | "
 
 /// Whether a props file's failure is its preview's build throwing, not a compile error: the host's detail then says
-/// `failed to build: <message>` with the message of the props file's diagnostic (the fixed host's
+/// `failed to build: <message>` with the message of the props file's diagnostic (Hmr 0.3.0's
 /// `the preview of <key> failed to build: ...`, or an open's `<key>: its preview failed to build: ...`)
 let isBuildThrow (detail: string) (diagnostic: string) : bool =
     not (isNull detail)

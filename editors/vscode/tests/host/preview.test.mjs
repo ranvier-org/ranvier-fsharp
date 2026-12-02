@@ -715,18 +715,24 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     // A save while the preview starts. Hmr 0.2.0 (here through hostVersion) takes the sources as the build compiled
     // them, so a save after the build started and before `ready` is missed: the panel says so. The table's host, 0.3.0,
     // reloads it itself. A save during the build builds once more, with either (the coordinator's item on saves during
-    // the build)
+    // the build). A save during that second build may be missed by any host, since the compiler can have read the text
+    // before it: the panel says to restart if the window does not show it
     {
       const shown = previewPanels()[1];
       const knobsReady = [{ t: "knobs", key: "App.Widgets.counter", items: [], stylesheets: [] }, { t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" }];
       const savedEarly = () => shown.posted.filter((m) => m.tag === "fault" && m.message === "saved while the preview started: restart the preview to see it");
+      const savedInBuild = () => shown.posted.filter((m) => m.tag === "fault" && m.message === "saved while the preview built: restart the preview if the window does not show it");
       const buildSpawns = () => dotnet.spawns.filter((s) => s.args[0] === "build").length;
-      const restartSaving = async (saveDuringBuild) => {
+      const restartSaving = async (saveDuringBuild, saveDuringSecondBuild = false) => {
         const at = dotnet.hosts.length;
         const buildsAt = buildSpawns();
         const restarting = vscode.commands.executeCommand("ranvier.preview.restart");
         if (saveDuringBuild) {
           await until(() => buildSpawns() > buildsAt, 5000);
+          vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+        }
+        if (saveDuringSecondBuild) {
+          await until(() => buildSpawns() > buildsAt + 1, 5000);
           vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
         }
         await restarting;
@@ -758,7 +764,12 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       check(built === 2, `a save during the build builds once more before the host starts (${built} builds)`);
       dotnet.hosts.at(-1).sendMany(knobsReady);
       await wait(300);
-      check(savedEarly().length === 1, "and the build took it: nothing to note");
+      check(savedEarly().length === 1 && savedInBuild().length === 0, "and the build took it: nothing to note");
+      const builtTwice = await restartSaving(true, true);
+      check(builtTwice === 2, `a save during the second build builds no third time (${builtTwice} builds)`);
+      dotnet.hosts.at(-1).sendMany(knobsReady);
+      await until(() => savedInBuild().length > 0, 2000);
+      check(savedInBuild().length === 1 && savedEarly().length === 1, "a save during the second build is noted at the 0.3.0 host's ready");
       dotnet.build = { lines: ["Build succeeded."], code: 0 };
       delete fake.config["ranvier.preview.hostVersion"];
       vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });

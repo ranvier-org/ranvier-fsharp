@@ -125,9 +125,8 @@ let private runProcess (command: string) (args: string[]) (onLine: bool -> strin
 /// The host's exit code decides what follows: 3 rebuilds and starts it again, 2 (the host cannot start or go on, as for
 /// refused arguments or a failed warm-up) is `failed`, with the last lines of its standard error as the reason, and any
 /// other code is `stopped`, 0 as the window closed. The sixth 3 in a row from hosts that never sent `status ready` is
-/// `failed`. A frame sent before the host's `hello` waits for it, and an `open` waits for its `status ready`: edits
-/// saved during the warm-up are part of the host's starting snapshot. Frames a host did not get when it ended are
-/// dropped; the knob values reach the next host through `restore`.
+/// `failed`. A frame sent before the host's `hello` waits for it, and an `open` waits for its `status ready`. Frames a
+/// host did not get when it ended are dropped; the knob values reach the next host through `restore`.
 /// </remarks>
 [<AttachMembers>]
 type PreviewHost(projectPath: string) =
@@ -174,6 +173,8 @@ type PreviewHost(projectPath: string) =
     let mutable builtAgain = false
     // A source was saved after the build of the running host started and before its `status ready`, and not built since
     let mutable savedBeforeReady = false
+    // A source was saved during the build of the running host, which did not run again for it
+    let mutable savedInLastBuild = false
     // One more for each `start` and `stop`: a start that waited for the old process goes on only if none came after it
     let mutable calls = 0
     let mutable starting: (unit -> unit) list = []
@@ -347,6 +348,7 @@ type PreviewHost(projectPath: string) =
             output.Clear()
             savedInBuild <- false
             savedBeforeReady <- false
+            savedInLastBuild <- false
             setState "building" null
             let mutable locked = false
 
@@ -369,12 +371,13 @@ type PreviewHost(projectPath: string) =
             finishStop ()
         elif code = 0 && savedInBuild && not builtAgain then
             // The compiler may have read the source before the save, and the host takes what the build compiled as
-            // applied: build once more. A save during that build waits for the first reload after `ready`.
+            // applied: build once more. A save during that build is noted at `ready`.
             builtAgain <- true
             Client.log "[preview] a source was saved while the harness built, so it builds again"
             build ()
         elif code = 0 then
             savedBeforeReady <- savedInBuild
+            savedInLastBuild <- savedInBuild
             startHost ()
         else
             pending.Clear()
@@ -520,9 +523,10 @@ type PreviewHost(projectPath: string) =
 
             safely (fun () -> messages.Trigger frame)
 
-            // Its listeners have read it at this `ready`
+            // Its listeners have read them at this `ready`
             if string message?state = "ready" then
                 savedBeforeReady <- false
+                savedInLastBuild <- false
 
             // The `applied` of an open whose key has values remembered: they go to the host now, and the knobs that
             // answer them are remembered again
@@ -560,7 +564,8 @@ type PreviewHost(projectPath: string) =
             else
                 build ()
         elif code = 2 then
-            // The host could not start or go on, and its standard error ends with the reason (0.2.0 adds the usage line)
+            // The host could not start or go on, and its standard error ends with the reason, or with the usage line
+            // after it: 0.2.0 prints that line after every reason, 0.3.0 after a refused argument alone
             let why = if errors.Count = 0 then "; its output says why" else ": " + String.concat " | " errors
             setState "failed" $"the preview host could not start or go on (exit code 2){why}"
         elif code = 0 then
@@ -600,7 +605,8 @@ type PreviewHost(projectPath: string) =
     member _.SentKnobs(key: string) : bool = knobsSent.Contains key
 
     /// A source of the project, or of a project it references, was saved. During the harness build, the build runs
-    /// once more when it ends; from then to the host's `status ready`, `SavedBeforeReady` records it.
+    /// once more when it ends; a save during that second build, and from then to the host's `status ready`, is
+    /// recorded in `SavedBeforeReady`, and the save during the second build in `SavedInLastBuild` too.
     member _.Saved() : unit =
         match state with
         | "building" -> savedInBuild <- true
@@ -611,6 +617,12 @@ type PreviewHost(projectPath: string) =
     /// A source was saved after the build of the running host started, and before its first `status ready`: a host
     /// whose warm-up takes what the build compiled as applied (Hmr 0.2.0) misses that save
     member _.SavedBeforeReady: bool = savedBeforeReady
+
+    /// A source was saved during the build of the running host, which did not run again for it, until the host's first
+    /// `status ready`. The compiler may have read the source before the save, and then no host reloads it by itself:
+    /// Hmr 0.3.0 compares each source with the checksum the build's PDB took as the compile ended, so the save looks
+    /// applied.
+    member _.SavedInLastBuild: bool = savedInLastBuild
 
     /// Builds the harness in `folder` and runs its host for `project`, opening `key` (whose props file, `propsFile`,
     /// is written already), with the project's CSS extracted when `css`. A running host is stopped first; a `start` or

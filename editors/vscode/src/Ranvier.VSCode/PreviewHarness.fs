@@ -175,11 +175,13 @@ let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<V
         Result.Error $"no preview host is known for {what}; set ranvier.preview.hostVersion"
 
 /// The last Hmr whose preview host takes the sources as the build compiled them, so it misses a save made after the
-/// build read a source and before the host is ready; later hosts compare each source with the build's
+/// build read a source and before the host is ready. Later hosts (0.3.0 on) compare each source with the checksum the
+/// build's PDB holds for it, and reload one saved after the project compiled; a save while it compiles is missed.
 [<Literal>]
 let LastWithoutDriftCheck = "0.2.0"
 
-/// Whether the preview host of Hmr `hmr` reloads a source saved during its build or warm-up once it is ready
+/// Whether the preview host of Hmr `hmr` reloads, once it is ready, a source saved after the project compiled: during
+/// the rest of the harness's build, the host's start or its warm-up
 let catchesEarlySaves (hmr: string) : bool =
     compareVersions hmr LastWithoutDriftCheck > 0
 
