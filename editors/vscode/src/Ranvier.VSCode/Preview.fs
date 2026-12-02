@@ -112,7 +112,8 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                             && (host.State = "running" || host.State = "starting" || host.State = "building")
                         | None -> false
 
-                    PreviewSession.start uri c.key c.label project root folder host answer.hash |> ignore
+                    PreviewSession.start uri c.key c.label project root folder host answer.hash versions.hmr
+                    |> ignore
                     PreviewPanel.show c.label fromPanel PreviewSession.close
 
                     PreviewPanel.post

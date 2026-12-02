@@ -165,6 +165,12 @@ type PreviewHost(projectPath: string) =
     let mutable restoring: string = null
     // The key of an `open` sent with values remembered, whose `restore` goes after the open's `applied`
     let mutable reopening: string = null
+    // A source was saved while the harness built: the build may have compiled the text before the save
+    let mutable savedInBuild = false
+    // The harness was built again for a save during its build, since the host last became ready or `start` was called
+    let mutable builtAgain = false
+    // A source was saved after the build of the running host started and before its `status ready`, and not built since
+    let mutable savedBeforeReady = false
     // One more for each `start` and `stop`: a start that waited for the old process goes on only if none came after it
     let mutable calls = 0
     let mutable starting: (unit -> unit) list = []
@@ -336,6 +342,8 @@ type PreviewHost(projectPath: string) =
             run <- run + 1
             let gen = run
             output.Clear()
+            savedInBuild <- false
+            savedBeforeReady <- false
             setState "building" null
             let mutable locked = false
 
@@ -356,7 +364,14 @@ type PreviewHost(projectPath: string) =
         if stopping then
             pending.Clear()
             finishStop ()
+        elif code = 0 && savedInBuild && not builtAgain then
+            // The compiler may have read the source before the save, and the host takes what the build compiled as
+            // applied: build once more. A save during that build waits for the first reload after `ready`.
+            builtAgain <- true
+            Client.log "[preview] a source was saved while the harness built, so it builds again"
+            build ()
         elif code = 0 then
+            savedBeforeReady <- savedInBuild
             startHost ()
         else
             pending.Clear()
@@ -498,8 +513,13 @@ type PreviewHost(projectPath: string) =
                 wasReady <- true
                 earlyRestarts <- 0
                 restoring <- null
+                builtAgain <- false
 
             safely (fun () -> messages.Trigger frame)
+
+            // Its listeners have read it at this `ready`
+            if string message?state = "ready" then
+                savedBeforeReady <- false
 
             // The `applied` of an open whose key has values remembered: they go to the host now, and the knobs that
             // answer them are remembered again
@@ -576,6 +596,19 @@ type PreviewHost(projectPath: string) =
     /// The running process has sent `knobs` of the component `key`
     member _.SentKnobs(key: string) : bool = knobsSent.Contains key
 
+    /// A source of the project, or of a project it references, was saved. During the harness build, the build runs
+    /// once more when it ends; from then to the host's `status ready`, `SavedBeforeReady` records it.
+    member _.Saved() : unit =
+        match state with
+        | "building" -> savedInBuild <- true
+        | "starting"
+        | "running" when not ready && not wasReady -> savedBeforeReady <- true
+        | _ -> ()
+
+    /// A source was saved after the build of the running host started, and before its first `status ready`: a host
+    /// whose warm-up takes what the build compiled as applied (Hmr 0.2.0) misses that save
+    member _.SavedBeforeReady: bool = savedBeforeReady
+
     /// Builds the harness in `folder` and runs its host for `project`, opening `key` (whose props file, `propsFile`,
     /// is written already), with the project's CSS extracted when `css`. A running host is stopped first; a `start` or
     /// `stop` called while it ends wins, and this one then starts nothing. The promise ends once the host has said
@@ -593,6 +626,7 @@ type PreviewHost(projectPath: string) =
                 openFile <- propsFile
                 shownKey <- null
                 earlyRestarts <- 0
+                builtAgain <- false
                 pending.Clear()
 
                 do!

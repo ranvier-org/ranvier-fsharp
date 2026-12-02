@@ -1,6 +1,6 @@
 // A stand-in for `dotnet`, started by the spawn that run.mjs puts behind `require("child_process")`.
 //
-// `build ...`: prints RANVIER_FAKE_CONFIG's `lines` and exits with its `code`.
+// `build ...`: prints RANVIER_FAKE_CONFIG's `lines` and exits with its `code`, `delayMs` later.
 //
 // `<Preview.Host.dll> -pipe <name> ...`: a preview host. It listens on the pipe the real host would create (\\.\pipe\<name>
 // on Windows, elsewhere <Path.GetTempPath()>CoreFxPipe_<name>, that is $TMPDIR or /tmp/), sends `hello` to each client,
@@ -21,7 +21,8 @@ const config = JSON.parse(process.env.RANVIER_FAKE_CONFIG || "{}");
 
 if (args[0] === "build") {
   for (const line of config.lines ?? []) console.log(line);
-  process.exitCode = config.code ?? 0;
+  // A build that takes `delayMs` before it exits, so a test can save a file meanwhile
+  setTimeout(() => (process.exitCode = config.code ?? 0), config.delayMs ?? 0);
 } else {
   runHost();
 }

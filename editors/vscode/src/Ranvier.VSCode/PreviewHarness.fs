@@ -174,6 +174,15 @@ let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<V
         let what = if System.String.IsNullOrEmpty view then "a project without Ranvier.View" else view
         Result.Error $"no preview host is known for {what}; set ranvier.preview.hostVersion"
 
+/// The last Hmr whose preview host takes the sources as the build compiled them, so it misses a save made after the
+/// build read a source and before the host is ready; later hosts compare each source with the build's
+[<Literal>]
+let LastWithoutDriftCheck = "0.2.0"
+
+/// Whether the preview host of Hmr `hmr` reloads a source saved during its build or warm-up once it is ready
+let catchesEarlySaves (hmr: string) : bool =
+    compareVersions hmr LastWithoutDriftCheck > 0
+
 /// The oldest .NET the host packages target: Ranvier.View.WebCore.Hmr 0.2.0 targets net10.0 alone
 [<Literal>]
 let MinimumNet = 10

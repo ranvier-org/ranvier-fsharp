@@ -18,6 +18,10 @@ module W = Ranvier.View.Preview.Protocol
 let GeneratorBug =
     "the generated props file does not compile, either because a file of the project has unsaved changes or because of a bug in Ranvier for F#"
 
+/// What the panel says when a source was saved while a host that misses such a save started
+[<Literal>]
+let SavedEarly = "saved while the preview started: restart the preview to see it"
+
 /// What a failure of the generated file has led to
 type internal Retry =
     /// Nothing asked yet
@@ -35,6 +39,8 @@ type internal Session =
       Project: PP.Project
       /// The workspace folder: the harness lives under it, and CSS stylesheet entries are relative to it
       Root: Uri
+      /// The version of the host's Hmr
+      mutable Hmr: string
       /// The harness folder
       Folder: Uri
       Host: PreviewHost.PreviewHost
@@ -257,6 +263,12 @@ let private onStatus (s: Session) (status: W.Status) : unit =
 
         checkOpened s
 
+        // Hmr 0.2.0 takes the sources as the build compiled them: a save during the last build or the warm-up is
+        // missed until its declaration changes again
+        if s.Host.SavedBeforeReady && not (PreviewHarness.catchesEarlySaves s.Hmr) then
+            Client.log $"[preview] {SavedEarly}"
+            PreviewPanel.post {| toPanel "fault" with message = SavedEarly |}
+
         if s.Again && not s.Busy then
             regenerate s
     | "applied" -> s.Retry <- Clear
@@ -356,8 +368,9 @@ let private subscribe (s: Session) : unit =
     s.Subscriptions.Add(s.Host.onState |> Observable.subscribe (fun state -> if isCurrent s then hostChanged s state))
     s.Subscriptions.Add(s.Host.onOutput |> Observable.subscribe (fun _ -> if isCurrent s then progress s))
 
-/// Starts the session of the component `key` (`label`) of the file `uri`, on `host`, whose props file in `folder` has
-/// `hash`. The open session ends, and its host stops when it is another one; the panel stays, so its size carries over.
+/// Starts the session of the component `key` (`label`) of the file `uri`, on `host` of Hmr `hmr`, whose props file in
+/// `folder` has `hash`. The open session ends, and its host stops when it is another one; the panel stays, so its size
+/// carries over.
 let internal start
     (uri: string)
     (key: string)
@@ -367,6 +380,7 @@ let internal start
     (folder: Uri)
     (host: PreviewHost.PreviewHost)
     (hash: string)
+    (hmr: string)
     : Session =
     let size = session |> Option.bind (fun old -> old.Size)
 
@@ -384,6 +398,7 @@ let internal start
           Label = label
           Project = project
           Root = root
+          Hmr = hmr
           Folder = folder
           Host = host
           Subscriptions = ResizeArray()
@@ -423,6 +438,7 @@ let restart () : JS.Promise<unit> =
                 if versions.note <> "" then
                     Client.log $"[preview] {versions.note}"
 
+                s.Hmr <- versions.hmr
                 let! folder = PreviewHarness.write s.Root s.Project versions
                 let! present = PreviewHarness.isFile (PreviewHarness.propsUri folder s.Key)
 
@@ -453,6 +469,8 @@ let saved (document: TextDocument) : unit =
     match session with
     | Some s when Vs.isFSharp document ->
         let uri = string document.uri
+        // A save while the host builds or starts may be missed by it; any F# file, since a project it references counts
+        s.Host.Saved()
 
         if uri = s.Uri then
             regenerate s

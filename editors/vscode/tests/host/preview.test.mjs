@@ -711,6 +711,50 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       check(didNotOpen().length === 1 && (silent?.message ?? "").startsWith("counter did not open"), `a ready with nothing of the open key says the component did not open (${silent?.message})`);
     }
 
+    // A save while the preview starts. Hmr 0.2.0 takes the sources as the build compiled them, so a save after the build
+    // started and before `ready` is missed: the panel says so. A later host (here a hostVersion past 0.2.0) reloads it
+    // itself. A save during the build builds once more, with either (the coordinator's item on saves during the build)
+    {
+      const shown = previewPanels()[1];
+      const knobsReady = [{ t: "knobs", key: "App.Widgets.counter", items: [], stylesheets: [] }, { t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" }];
+      const savedEarly = () => shown.posted.filter((m) => m.tag === "fault" && m.message === "saved while the preview started: restart the preview to see it");
+      const buildSpawns = () => dotnet.spawns.filter((s) => s.args[0] === "build").length;
+      const restartSaving = async (saveDuringBuild) => {
+        const at = dotnet.hosts.length;
+        const buildsAt = buildSpawns();
+        const restarting = vscode.commands.executeCommand("ranvier.preview.restart");
+        if (saveDuringBuild) {
+          await until(() => buildSpawns() > buildsAt, 5000);
+          vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+        }
+        await restarting;
+        await until(() => dotnet.hosts.length > at, 5000);
+        return buildSpawns() - buildsAt;
+      };
+      await restartSaving(false);
+      // A file of a project the previewed one references
+      vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/Lib/Lib.fs"));
+      dotnet.hosts.at(-1).sendMany(knobsReady);
+      await until(() => savedEarly().length > 0, 2000);
+      check(savedEarly().length === 1, "a save while a 0.2.0 host starts is noted in the panel");
+      fake.config["ranvier.preview.hostVersion"] = "0.2.1";
+      vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
+      await restartSaving(false);
+      vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
+      dotnet.hosts.at(-1).sendMany(knobsReady);
+      await wait(300);
+      check(savedEarly().length === 1, "and not for a host that reloads it itself");
+      dotnet.build = { lines: ["Build succeeded."], code: 0, delayMs: 400 };
+      const built = await restartSaving(true);
+      check(built === 2, `a save during the build builds once more before the host starts (${built} builds)`);
+      dotnet.hosts.at(-1).sendMany(knobsReady);
+      await wait(300);
+      check(savedEarly().length === 1, "and the build took it: nothing to note");
+      dotnet.build = { lines: ["Build succeeded."], code: 0 };
+      delete fake.config["ranvier.preview.hostVersion"];
+      vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
+    }
+
     // A restart still reading the host table when the panel closes starts no host
     const second = previewPanels()[1];
     second.webview.onDidReceiveMessage.fire({ tag: "ready" });
