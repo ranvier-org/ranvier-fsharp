@@ -490,6 +490,36 @@ export async function runPreviewTests({ root, check }) {
     check(canvas?.style.display !== "none" && canvas?.style.width === "8px" && canvas?.style.height === "6px", `a whole frame of that size shows it (${canvas?.style.display}, ${canvas?.style.width}×${canvas?.style.height})`);
   }
 
+  {
+    // A preset survives a target switch: each new host run is sent its size, a window's too; Fit is not sent to a window
+    const v = start();
+    await tick();
+    v.window.devicePixelRatio = 2;
+    await v.send({ ...component, target: "panel" });
+    await v.send(hostIn("running", "panel"));
+    const viewport = v.$(".toolbar select.viewport");
+    viewport.value = "375×812";
+    await v.fire(viewport, "change");
+    const resizes = () => v.posted.filter((m) => m.tag === "resize");
+    check(resizes().length === 1, `a preset posts its size (${resizes().length})`);
+    await v.send(hostIn("running", "panel"));
+    check(resizes().length === 1, "once a run");
+    for (const surface of ["window", "panel", "window"]) {
+      const before = resizes().length;
+      await v.send(hostIn("building"));
+      await v.send(hostIn("running", surface));
+      const r = resizes().at(-1);
+      check(resizes().length === before + 1 && r.width === 375 && r.height === 812 && r.scale === 2, `a new ${surface} host run is sent the preset (${JSON.stringify(resizes().slice(before))})`);
+    }
+
+    const w = start();
+    await tick();
+    await w.send({ ...component, target: "native" });
+    await w.send(hostIn("running", "window"));
+    await wait(150);
+    check(w.posted.filter((m) => m.tag === "resize").length === 0, "a window host with no preset is sent no size");
+  }
+
   input: {
     // Input: the canvas's pointer and wheel, the textarea's keys, composition, paste and focus; the host's cursor
     const v = start();

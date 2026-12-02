@@ -444,6 +444,12 @@ let private sizingOf (s: Shared) : string =
     elif chosen = "fit" then ""
     else chosen
 
+/// A preset's size, "375×812" as 375 and 812
+let private sizeOf (preset: string) : (int * int) option =
+    match preset.Split '×' with
+    | [| w; h |] -> Some(int w, int h)
+    | _ -> None
+
 /// Posts `resize`: `width` by `height` CSS pixels at `scale` device pixels each
 let private resize (s: Shared) (width: int) (height: int) (scale: float) : unit =
     s.Sized <- $"{width}×{height}@{scale}"
@@ -466,6 +472,17 @@ let private fitSoon (s: Shared) : unit =
             100
         |> ignore
 
+/// A host that runs gets the size in force, since a new run starts at its default size: a preset's, with the device
+/// pixel ratio, or Fit's once the area is known. Not again once posted: `Sized` is reset as a run starts.
+let private sizeRun (s: Shared) : unit =
+    match sizeOf (sizingOf s) with
+    | Some(width, height) ->
+        let scale = devicePixelRatio ()
+
+        if $"{width}×{height}@{scale}" <> s.Sized then
+            resize s width height scale
+    | None -> if sizingOf s = "fit" then fitSoon s
+
 /// Watches the preview area's size for Fit, and the device pixel ratio: VS Code moved to a monitor of another scale
 /// resizes nothing, and Fit posts again with the new ratio. A resolution query is true for one ratio only, so each
 /// change arms the query of the new one. Returns what stops watching.
@@ -482,7 +499,7 @@ let private watchArea (s: Shared) (area: Ranvier.Dom.HTMLDivElement) : unit -> u
     let scale: obj =
         emitJsExpr
             (fun () -> fitSoon s)
-            "(() => { if (typeof window.matchMedia !== 'function') return null; const w = { query: null, handler: null, stopped: false }; const arm = () => { if (w.stopped) return; w.query = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)'); w.handler = () => { w.query.removeEventListener('change', w.handler); arm(); $0(); }; w.query.addEventListener('change', w.handler); }; arm(); return w; })()"
+            "(() => { if (typeof window.matchMedia !== 'function') return null; const w = { query: null, handler: null, stopped: false }; const arm = () => { if (w.stopped) return; w.query = window.matchMedia('(resolution: ' + Number((window.devicePixelRatio || 1).toFixed(4)) + 'dppx)'); w.handler = () => { w.query.removeEventListener('change', w.handler); arm(); $0(); }; w.query.addEventListener('change', w.handler); }; arm(); return w; })()"
 
     fun () ->
         if not (isNull observer) then
@@ -660,10 +677,11 @@ let create (_: Setup) () : App =
                     s.Repainted <- false
                     s.Sized <- "")
 
-            if message.state = "running" && message.surface = "panel" then
-                // The first Fit of a run posts, though the area kept its size: a host starts at its default size
-                fitSoon s
+            if message.state = "running" then
+                // The first size of a run posts, though the area kept its size: a host starts at its default size
+                sizeRun s
 
+            if message.state = "running" && message.surface = "panel" then
                 // A canvas with no frame of this run asks for a full one, once: a webview that loads again gets one this way
                 if s.Frame.Value.IsNone && not s.Repainted then
                     s.Repainted <- true
@@ -914,11 +932,6 @@ let private knobView: TemplateView<unit -> KnobRow> =
 
 let private presetOption (preset: string) : TemplateView<App> =
     option' (option'.props.value preset, option'.props.selected (fun (a: App) -> sizingOf a.S = preset)) { preset }
-
-let private sizeOf (preset: string) : (int * int) option =
-    match preset.Split '×' with
-    | [| w; h |] -> Some(int w, int h)
-    | _ -> None
 
 let private toolbar: TemplateView<App> =
     div (div.className "toolbar") {
