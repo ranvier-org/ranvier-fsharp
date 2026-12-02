@@ -437,7 +437,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Stylesheets for every preview, applied in order: CSS files (ending `.css`, relative to the workspace folder), or the full names of F# values of type `string` or functions of type `unit -> string` that give CSS text, such as `MyApp.Styles.sheet`."
+          "markdownDescription": "Stylesheets for every preview, applied in order: CSS files (an entry ending `.css` that names a file, relative to the workspace folder), or the full names of F# values of type `string` or functions of type `unit -> string` that give CSS text, such as `MyApp.Styles.sheet` (any other entry, `MyApp.Theme.css` with no such file included)."
         },
         "ranvier.preview.logLimit": {
           "type": "number",

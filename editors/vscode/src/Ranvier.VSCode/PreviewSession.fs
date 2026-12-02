@@ -121,22 +121,27 @@ let private pathKey (path: string) : string =
     let full = (Node.fullPath path).Replace('\\', '/')
     if Node.isWindows then full.ToLowerInvariant() else full
 
-/// The setting's stylesheets as the server takes them: a CSS file (ending `.css`) as a full path against the workspace
-/// folder, an F# name as written, without the double backticks of a quoted identifier
-let private stylesheetsFor (root: string) (entries: string[]) : string[] =
+/// The setting's stylesheets as the server takes them: a CSS file (an entry ending `.css` that names a file, resolved
+/// against the workspace folder) as its full path, and anything else as an F# name, as written without the double
+/// backticks of a quoted identifier. `MyApp.Theme.css` with no such file is the value `css` of a module `MyApp.Theme`.
+let private stylesheetsFor (root: string) (entries: string[]) : JS.Promise<string[]> =
     entries
     |> Array.map (fun entry ->
         let e = (string entry).Trim()
+        let name = e.Replace("``", "")
 
         if e.ToLowerInvariant().EndsWith ".css" then
-            Node.resolveFrom root e
+            let path = Node.resolveFrom root e
+            PreviewHarness.isFile (Vs.uriOfFile path) |> Promise.map (fun found -> if found then path else name)
         else
-            e.Replace("``", ""))
+            Promise.lift name)
+    |> Promise.all
 
 /// Asks the server for the props file of the component `key` of the file `uri`, with the setting's stylesheets, CSS
 /// files resolved against the workspace folder `root`
 let generate (uri: string) (key: string) (root: string) : JS.Promise<Result<PP.GenerateAnswer option, string>> =
-    Client.previewGenerate uri key (stylesheetsFor root (settings ()).PreviewStylesheets)
+    stylesheetsFor root (settings ()).PreviewStylesheets
+    |> Promise.bind (fun sheets -> Client.previewGenerate uri key sheets)
 
 /// Forgets the project of each file saved so far: a new preview asks again
 let forgetProjects () : unit = projects.Clear()

@@ -140,7 +140,11 @@ let private previewOf (uri: string) (list: PP.ListAnswer) (c: PP.Component) : JS
         Vs.info (needsText c)
         Promise.lift ()
     else
-        start uri c list.project
+        match PreviewHarness.keyProblem c.key with
+        | Some why ->
+            Vs.warn $"{c.label} cannot be previewed: its key {c.key} cannot name its props file, since {why}."
+            Promise.lift ()
+        | None -> start uri c list.project
 
 /// The file's components from the server, or None after saying why there are none: a server without the preview
 /// commands is asked nothing, and the warning names the release that has them

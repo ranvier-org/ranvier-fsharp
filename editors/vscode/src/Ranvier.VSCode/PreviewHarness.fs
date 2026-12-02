@@ -309,6 +309,21 @@ let write
         return folder
     }
 
+/// Why the component key cannot name its props file, `props/<key>.fs`, or None when it can: a backticked identifier can
+/// hold a path separator, `..`, or a character a file name cannot hold on Windows (`<>:"|?*` and the control
+/// characters), and the file must stay in `props/`
+let keyProblem (key: string) : string option =
+    if System.String.IsNullOrEmpty key then
+        Some "it is empty"
+    elif key |> Seq.exists (fun c -> c = '/' || c = '\\') then
+        Some "it holds a path separator"
+    elif key.Contains ".." then
+        Some "it holds '..'"
+    elif key |> Seq.exists (fun c -> c < ' ' || "<>:\"|?*".IndexOf c >= 0) then
+        Some "it holds a character a file name cannot hold"
+    else
+        None
+
 /// The props file of the component `key` in the harness `folder`: `props/<key>.fs`
 let propsUri (folder: Uri) (key: string) : Uri =
     Uri.joinPath (folder, [| "props"; key + ".fs" |])

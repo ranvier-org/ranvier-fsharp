@@ -121,11 +121,14 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
   ];
   const others = [component("App.Other.panel", "panel", "/src/Other.fs", 3)];
   const old = [component("Old.view", "view", "/src/Old/Old.fs", 2)];
+  // Keys a backticked identifier can give, which cannot name props/<key>.fs (review Minor 4)
+  const oddKeys = ["App.Odd.a/b", "App.Odd.a\\b", "App.Odd...up", "App.Odd.a:b", "App.Odd.a*b", "App.Odd.a\tb"];
   server.commands["ranvier.preview.list"] = (request) => {
     const file = vscode.Uri.parse(request.uri).fsPath;
     if (file.startsWith("/src/Lib/")) return { protocol: 1, project: { ...project, path: "/src/Lib/Lib.fsproj", name: "Lib" }, components: [] };
     if (file.startsWith("/src/Old/")) return { protocol: 1, project: { ...project, path: "/src/Old/Old.fsproj", name: "Old", ranvierView: "Ranvier.View/0.1.0" }, components: old };
     if (file.startsWith("/src/Hmr13/")) return { protocol: 1, project: { ...project, path: "/src/Hmr13/Hmr13.fsproj", name: "Hmr13", hmr: "Ranvier.View.WebCore.Hmr/0.1.3" }, components: [component("Hmr13.view", "view", file, 2)] };
+    if (file.startsWith("/src/Odd/")) return { protocol: 1, project, components: oddKeys.map((key, i) => component(key, `odd${i}`, file, 2 + i)) };
     if (file.startsWith("/src/Std/")) return { protocol: 1, project: { ...project, path: "/src/Std/Std.fsproj", name: "Std", targetFramework: "" }, components: [component("Std.view", "view", file, 2)] };
     if (request.scope === "project") return { protocol: 1, project, components: [...widgets, ...others] };
     return { protocol: 1, project, components: file === "/src/Widgets.fs" ? widgets : file === "/src/Other.fs" ? others : [] };
@@ -211,7 +214,20 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       `${key} is refused before anything is written (${calls.warnings.at(-1)})`
     );
   }
-  fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "App.Styles.sheet", "App.``odd sheet``", "/abs/theme.CSS"];
+  for (const key of oddKeys) {
+    const filesBefore = harnessFiles();
+    const generatedBefore = generated;
+    const hostsBefore = dotnet.hosts.length;
+    await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Odd/Odd.fs", key);
+    check(
+      (calls.warnings.at(-1) ?? "").includes(`its key ${key} cannot name its props file`) && harnessFiles() === filesBefore && generated === generatedBefore && dotnet.hosts.length === hostsBefore && previewPanels().length === 0,
+      `the key ${JSON.stringify(key)} is refused before anything is written (${calls.warnings.at(-1)})`
+    );
+  }
+  // An entry ending .css is a file only when the file exists: MyApp.Theme.css, with no such file, is an F# name (a
+  // `let css = ...` of a module MyApp.Theme), as the server takes it (review Minor 3)
+  fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "App.Styles.sheet", "App.``odd sheet``", "/abs/theme.CSS", "MyApp.Theme.css"];
+  for (const file of [resolve("/src", "styles/app.css"), resolve("/src", "/abs/theme.CSS")]) fake.files.set(file, new TextEncoder().encode("body {}\n"));
   fake.config["ranvier.preview.logLimit"] = 50;
   vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
   dotnet.build = { lines: ["Build succeeded."], code: 0 };
@@ -231,7 +247,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const dir = `/src/.ionide/ranvier/preview/App-${sha8("/src/App.fsproj")}`;
     const propsPath = `${dir}/props/App.Widgets.counter.fs`;
     const asked = executed("ranvier.preview.generate").at(-1)?.args;
-    const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS")];
+    const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS"), "MyApp.Theme.css"];
     check(same(asked, [{ uri, key: "App.Widgets.counter", stylesheets: sheets }]),`show asks generate with the stylesheets, CSS files absolute (${JSON.stringify(asked)})`);
     check((decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "").includes('Include="Ranvier.View.WebCore.Hmr" Version="0.2.0"'), "it writes the harness, with the table's host");
     check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "show"), "and the props file");
