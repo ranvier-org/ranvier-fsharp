@@ -213,12 +213,14 @@ let activate (context: ExtensionContext) : unit =
         else
             Promise.lift ())
 
-    // What the server's answers feed. The preview lens asks again too: a server that has just started answers it.
+    // What the server's answers feed. The preview lens asks again too: a server that has just started answers it, and
+    // may have the preview commands a server seen before lacked.
     Store.onChanged (fun () ->
         GraphPanel.refresh ()
         Tree.refresh ()
         statusBar.Update()
         lensesChanged.fire null
+        Client.forgetPreview ()
         previewLensesChanged.fire null)
     |> Vs.keep context
 

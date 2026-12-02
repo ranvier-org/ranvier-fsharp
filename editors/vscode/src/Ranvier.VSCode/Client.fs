@@ -49,6 +49,35 @@ let registered () : JS.Promise<bool> =
         return ids |> Array.contains P.GraphCommand
     }
 
+/// The first ranvierautocomplete release with the preview commands
+[<Literal>]
+let PreviewServer = "0.1.10"
+
+/// What the preview's commands say when the language server lacks its commands
+let previewMissing =
+    $"The component preview needs ranvierautocomplete {PreviewServer} or later as the F# language server: the server that runs has no {PP.ListCommand} command."
+
+let mutable private previewCommands: bool option = None
+
+/// Asks whether the language server has registered the preview commands, and keeps the answer for `previewKnown`
+let checkPreview () : JS.Promise<bool> =
+    promise {
+        let! ids = Vs.commandIds ()
+        let known = ids |> Array.contains PP.ListCommand
+        previewCommands <- Some known
+        return known
+    }
+
+/// Whether the language server has the preview commands, as last asked; asked now the first time, and after
+/// `forgetPreview`
+let previewKnown () : JS.Promise<bool> =
+    match previewCommands with
+    | Some known -> Promise.lift known
+    | None -> checkPreview ()
+
+/// Forgets the answer of `checkPreview`: the language server's commands may have changed
+let forgetPreview () : unit = previewCommands <- None
+
 /// Runs a server command; Ok None for a null answer (the analysis is off), Error for a failure
 let private run<'T> (command: string) (args: obj[]) : JS.Promise<Result<'T option, string>> =
     let started = now ()

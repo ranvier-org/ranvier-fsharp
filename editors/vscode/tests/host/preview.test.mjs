@@ -86,6 +86,29 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     rmSync(scratch, { recursive: true, force: true });
   }
 
+  // A language server without the preview commands (ranvierautocomplete 0.1.9): no lens and no request for it, nothing
+  // in the log, and each command says which server the preview needs (review Important 4)
+  {
+    const channel = calls.channels.find((c) => c.name === "Ranvier");
+    const linesAt = channel?.lines?.length ?? 0;
+    const listsAt = executed("ranvier.preview.list").length;
+    const lens = (vscode.languages.providers.codeLenses ?? [])[1];
+    const quiet = (await lens?.provideCodeLenses(fake.fsharpDocument("/src/Widgets.fs"), null)) ?? null;
+    await lens?.provideCodeLenses(fake.fsharpDocument("/src/Other.fs"), null);
+    check(Array.isArray(quiet) && quiet.length === 0 && executed("ranvier.preview.list").length === listsAt, `no preview lens, and no request, without the server's command (${executed("ranvier.preview.list").length - listsAt})`);
+    const needs = "The component preview needs ranvierautocomplete 0.1.10 or later as the F# language server: the server that runs has no ranvier.preview.list command.";
+    const warningsAt = calls.warnings.length;
+    await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Widgets.fs", "App.Widgets.counter");
+    await vscode.commands.executeCommand("ranvier.preview.show");
+    await vscode.commands.executeCommand("ranvier.preview.pick");
+    await vscode.commands.executeCommand("ranvier.preview.needsCapture", "file:///src/Widgets.fs", "App.Widgets.Gauge");
+    const said = calls.warnings.slice(warningsAt);
+    check(said.length === 4 && said.every((w) => w === needs), `each command names the server it needs (${JSON.stringify(said)})`);
+    check(executed("ranvier.preview.list").length === listsAt && previewPanels().length === 0, "and asks nothing");
+    const logged = (channel?.lines ?? []).slice(linesAt).filter((l) => l.includes("ranvier.preview"));
+    check(logged.length === 0, `nothing is logged per request (${JSON.stringify(logged)})`);
+  }
+
   // The server: three components in Widgets.fs (one generatable, one needing captured props, one generic), one in
   // Other.fs, and a file of another project
   const project = { path: "/src/App.fsproj", name: "App", targetFramework: "net10.0", ranvierView: "Ranvier.View/0.9.0", hmr: null, cssBindings: false };
@@ -115,6 +138,13 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     generated++;
     return generate(request);
   };
+  // The server has them now, and answers ranvier.status (with the analysis off): the preview lens is asked for again
+  let appeared = 0;
+  const appearing = (vscode.languages.providers.codeLenses ?? [])[1]?.onDidChangeCodeLenses?.(() => appeared++);
+  server.commands["ranvier.status"] = () => null;
+  await vscode.commands.executeCommand("ranvier.graph.refresh");
+  appearing?.dispose();
+  check(appeared > 0, "once the server answers, the preview lens is asked for again");
 
   // The lens: one per component, from the list of the file, with the analysis off
   const uri = "file:///src/Widgets.fs";

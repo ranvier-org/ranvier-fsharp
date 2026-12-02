@@ -142,18 +142,25 @@ let private previewOf (uri: string) (list: PP.ListAnswer) (c: PP.Component) : JS
     else
         start uri c list.project
 
-/// The file's components from the server, or None after saying why there are none
+/// The file's components from the server, or None after saying why there are none: a server without the preview
+/// commands is asked nothing, and the warning names the release that has them
 let private listOf (uri: string) (scope: string) : JS.Promise<PP.ListAnswer option> =
-    Client.previewList uri scope
-    |> Promise.map (fun answer ->
-        match answer with
-        | Ok(Some list) -> Some list
-        | Ok None ->
-            Vs.info "The F# language server has no project holding this file, so it has no component to preview."
-            None
-        | Error reason ->
-            Vs.warn $"ranvier.preview.list failed: {reason}"
-            None)
+    Client.checkPreview ()
+    |> Promise.bind (fun known ->
+        if not known then
+            Vs.warn Client.previewMissing
+            Promise.lift None
+        else
+            Client.previewList uri scope
+            |> Promise.map (fun answer ->
+                match answer with
+                | Ok(Some list) -> Some list
+                | Ok None ->
+                    Vs.info "The F# language server has no project holding this file, so it has no component to preview."
+                    None
+                | Error reason ->
+                    Vs.warn $"ranvier.preview.list failed: {reason}"
+                    None))
 
 /// Previews the component `key` of the file `uri`
 let show (uri: string) (key: string) : JS.Promise<unit> =

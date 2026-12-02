@@ -83,6 +83,7 @@ let codeLenses (settings: unit -> Settings.Settings) (changed: EventEmitter<obj>
 /// A lens on each Ranvier.View component of the file, behind ranvier.preview.codeLens: "▶ Preview" when its props file
 /// can be generated, "needs captured props" when a type in its props cannot be, and a note that runs nothing on a generic
 /// one. The server's ranvier.preview.list answers with the Ranvier analysis on or off, so the lens does not wait for it.
+/// A server without that command (one older than the preview) gets no request, so there is no lens and no error.
 let previewLenses (settings: unit -> Settings.Settings) (changed: EventEmitter<obj>) : Disposable =
     let lensOf (uri: string) (c: Rfs.PreviewProtocol.Component) =
         let args = [| box uri; box c.key |]
@@ -106,11 +107,16 @@ let previewLenses (settings: unit -> Settings.Settings) (changed: EventEmitter<o
                   else
                       let uri = string document.uri
 
-                      Client.previewList uri "file"
-                      |> Promise.map (fun answer ->
-                          match answer with
-                          | Ok(Some list) when not (isNull list.components) -> list.components |> Array.map (lensOf uri)
-                          | _ -> [||]) |}
+                      Client.previewKnown ()
+                      |> Promise.bind (fun known ->
+                          if not known then
+                              Promise.lift [||]
+                          else
+                              Client.previewList uri "file"
+                              |> Promise.map (fun answer ->
+                                  match answer with
+                                  | Ok(Some list) when not (isNull list.components) -> list.components |> Array.map (lensOf uri)
+                                  | _ -> [||])) |}
 
     Exports.languages.registerCodeLensProvider.Invoke(fsharpFiles, provider)
 
