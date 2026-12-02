@@ -112,6 +112,13 @@ let private rowKeyOf (table: obj) (view: string) : (string * bool) option =
 [<Literal>]
 let FirstPreviewHmr = "0.2.0"
 
+/// The first Ranvier.View.WebCore.Hmr whose preview host takes `-panel`, and paints frames for the panel instead of a window
+[<Literal>]
+let FirstPanelHmr = "0.5.0"
+
+/// Whether the preview host of Hmr `hmr` takes `-panel`
+let panelHost (hmr: string) : bool = compareVersions hmr FirstPanelHmr >= 0
+
 /// The oldest .NET the host packages target: Ranvier.View.WebCore.Hmr 0.2.0 and 0.3.0 target net10.0 alone
 [<Literal>]
 let MinimumNet = 10

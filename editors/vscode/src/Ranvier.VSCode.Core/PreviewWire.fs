@@ -1,4 +1,4 @@
-// Copied from Ranvier.View.Preview 0.1.1, Protocol.fs. Do not edit; copy again on a protocol change.
+// Copied from Ranvier.View.Preview 0.2.0, Protocol.fs. Do not edit; copy again on a protocol change.
 /// <summary>
 /// The pipe protocol between the preview host and the editor extension: the message shapes and the framing.
 /// </summary>
@@ -9,8 +9,10 @@
 /// </para>
 /// <para>
 /// Every JSON message carries its tag in <c>t</c>. The host sends <c>hello</c>, <c>status</c>, <c>knobs</c>,
-/// <c>knob</c>, <c>log</c> and <c>fault</c>; the extension sends <c>open</c>, <c>set</c>, <c>restore</c>, <c>reset</c>,
-/// <c>resize</c>, <c>front</c> and <c>close</c>. The host answers a message with another tag, or without the fields
+/// <c>knob</c>, <c>log</c>, <c>fault</c>, <c>cursor</c> and <c>clipboard</c>; the extension sends <c>open</c>, <c>set</c>,
+/// <c>restore</c>, <c>reset</c>, <c>resize</c>, <c>front</c>, <c>close</c>, <c>mouse</c>, <c>wheel</c>, <c>key</c>,
+/// <c>focus</c>, <c>compose</c>, <c>paste</c>, <c>drawn</c> and <c>repaint</c>. The host also sends binary frames of
+/// pixels, which <c>Pixels</c> encodes. The host answers a message with another tag, or without the fields
 /// it needs, with a <c>status</c> whose detail says that it was ignored.
 /// </para>
 /// </remarks>
@@ -22,17 +24,18 @@ let Major = 1
 
 /// <summary>The minor protocol version. A higher minor only adds optional fields.</summary>
 [<Literal>]
-let Minor = 0
+let Minor = 1
 
 /// <summary>The protocol version as <c>major.minor</c>.</summary>
-let version: string = "1.0"
+let version: string = "1.1"
 
 /// <summary>The first message of the host on each connection, with <c>t</c> = <c>hello</c>.</summary>
 /// <remarks>
 /// <c>protocol</c> is <c>major.minor</c>, as <c>version</c> gives it: an extension compares the number before the
 /// <c>.</c> with <c>Major</c>. <c>pid</c> is the host's process, the one to end when the host does not answer.
 /// <c>project</c> is the full path of the project file the host reloads. <c>ranvierView</c> is the version of
-/// Ranvier.View the host runs on, without build metadata.
+/// Ranvier.View the host runs on, without build metadata. <c>surface</c> is <c>panel</c> when the host paints frames
+/// for the editor's panel, and <c>window</c> when it shows a native window.
 /// </remarks>
 type Hello =
     {|
@@ -41,6 +44,7 @@ type Hello =
         pid: int
         project: string
         ranvierView: string
+        surface: string
     |}
 
 /// <summary>
@@ -264,6 +268,85 @@ type Front = {| t: string |}
 
 /// <summary>The extension closes the host, with <c>t</c> = <c>close</c>. The host exits with code 0.</summary>
 type Close = {| t: string |}
+
+/// <summary>
+/// The page's cursor changed, with <c>t</c> = <c>cursor</c>. <c>cursor</c> is a CSS cursor name, <c>default</c> for any
+/// the host has no name for.
+/// </summary>
+type Cursor = {| t: string; cursor: string |}
+
+/// <summary>The page wrote <c>text</c> to the clipboard, with <c>t</c> = <c>clipboard</c>.</summary>
+type Clipboard = {| t: string; text: string |}
+
+/// <summary>
+/// The extension sends a mouse event at <c>x</c>, <c>y</c> CSS pixels, with <c>t</c> = <c>mouse</c>. <c>action</c> is
+/// <c>move</c>, <c>down</c>, <c>up</c> or <c>leave</c>; <c>button</c> is -1 for none, 0 left, 1 middle or 2 right;
+/// <c>clicks</c> is the click count; <c>modifiers</c> holds the bits 1 Shift, 2 Control, 4 Alt and 8 Meta.
+/// </summary>
+type Mouse =
+    {|
+        t: string
+        action: string
+        x: float
+        y: float
+        button: int
+        clicks: int
+        modifiers: int
+    |}
+
+/// <summary>
+/// The extension scrolls the wheel at <c>x</c>, <c>y</c> CSS pixels by <c>dx</c>, <c>dy</c> CSS pixels, positive right
+/// and down, with <c>t</c> = <c>wheel</c>.
+/// </summary>
+type Wheel =
+    {|
+        t: string
+        x: float
+        y: float
+        dx: float
+        dy: float
+        modifiers: int
+    |}
+
+/// <summary>
+/// The extension sends a key event, with <c>t</c> = <c>key</c>. <c>action</c> is <c>down</c>, <c>up</c> or <c>char</c>;
+/// <c>key</c> and <c>code</c> are the DOM key and code names, and <c>text</c> is the character a <c>char</c> types.
+/// </summary>
+type Key =
+    {|
+        t: string
+        action: string
+        key: string
+        code: string
+        text: string
+        modifiers: int
+        repeat: bool
+    |}
+
+/// <summary>The extension's surface gained or lost the focus, with <c>t</c> = <c>focus</c>.</summary>
+type Focus = {| t: string; focused: bool |}
+
+/// <summary>
+/// The extension sends an input method composition, with <c>t</c> = <c>compose</c>. <c>action</c> is <c>update</c>,
+/// <c>commit</c> or <c>cancel</c>; <c>start</c> and <c>end</c> are the selection inside <c>text</c>.
+/// </summary>
+type Compose =
+    {|
+        t: string
+        action: string
+        text: string
+        start: int
+        ``end``: int
+    |}
+
+/// <summary>The extension pastes <c>text</c>, with <c>t</c> = <c>paste</c>.</summary>
+type Paste = {| t: string; text: string |}
+
+/// <summary>The extension drew the frame numbered <c>seq</c>, with <c>t</c> = <c>drawn</c>.</summary>
+type Drawn = {| t: string; seq: int |}
+
+/// <summary>The extension asks for a full frame, with <c>t</c> = <c>repaint</c>.</summary>
+type Repaint = {| t: string |}
 
 /// <summary>The largest payload of a frame, 64 MiB.</summary>
 [<Literal>]
@@ -513,3 +596,136 @@ type FrameReader() =
             filled <- 0
 
         List.rev frames
+
+/// <summary>
+/// The header of a pixels message: the frame's <c>Seq</c>, from 1; the size of the full image, <c>FullWidth</c> by
+/// <c>FullHeight</c> device pixels; the rectangle that follows, at <c>X</c>, <c>Y</c> and <c>Width</c> by <c>Height</c>;
+/// and the device pixels per CSS pixel in thousandths, <c>ScaleMilli</c> (1500 is 1.5).
+/// </summary>
+type PixelsHeader =
+    {
+        Seq: int
+        FullWidth: int
+        FullHeight: int
+        X: int
+        Y: int
+        Width: int
+        Height: int
+        ScaleMilli: int
+    }
+
+/// <summary>
+/// The binary payload of a frame of pixels: a 36-byte header of little-endian numbers, then the rectangle's rows,
+/// tightly packed, 4 bytes a pixel in R, G, B, A order.
+/// </summary>
+/// <remarks>
+/// The payload starts with the byte 1 and 3 zero bytes. The numbers follow at the offsets 4 (sequence), 8 and 12 (full
+/// width and height), 16, 20, 24 and 28 (the rectangle's x, y, width and height) and 32 (scale in thousandths).
+/// </remarks>
+[<RequireQualifiedAccess>]
+module Pixels =
+    /// <summary>The bytes before the pixels.</summary>
+    [<Literal>]
+    let HeaderSize = 36
+
+    let private put (bytes: byte[]) (offset: int) (value: int) =
+        bytes.[offset] <- byte (value &&& 0xFF)
+        bytes.[offset + 1] <- byte ((value >>> 8) &&& 0xFF)
+        bytes.[offset + 2] <- byte ((value >>> 16) &&& 0xFF)
+        bytes.[offset + 3] <- byte ((value >>> 24) &&& 0xFF)
+
+    // A number with its top bit set reads as -1, which every check below refuses.
+    let private take (bytes: byte[]) (offset: int) : int =
+        if bytes.[offset + 3] >= 0x80uy then
+            -1
+        else
+            int bytes.[offset]
+            ||| (int bytes.[offset + 1] <<< 8)
+            ||| (int bytes.[offset + 2] <<< 16)
+            ||| (int bytes.[offset + 3] <<< 24)
+
+    // An image of at most MaxPayload bytes, so that no product below overflows.
+    let private fits (width: int) (height: int) : bool =
+        width >= 0
+        && height >= 0
+        && (height = 0 || width <= MaxPayload / 4 / height)
+
+    let private valid (h: PixelsHeader) : bool =
+        h.Seq >= 0
+        && h.ScaleMilli >= 0
+        && h.X >= 0
+        && h.Y >= 0
+        && h.Width >= 0
+        && h.Height >= 0
+        && fits h.FullWidth h.FullHeight
+        && h.Width <= h.FullWidth
+        && h.Height <= h.FullHeight
+        && h.X <= h.FullWidth - h.Width
+        && h.Y <= h.FullHeight - h.Height
+
+    /// <summary>
+    /// The payload of <c>header</c> and the rows of its rectangle, copied out of <c>image</c>, a whole image with
+    /// <c>FullWidth</c> * 4 bytes a row.
+    /// </summary>
+    /// <exception cref="T:System.IO.InvalidDataException">
+    /// The header holds a negative number or a rectangle outside the image, or <c>image</c> is shorter than the image
+    /// (Fable: a failure).
+    /// </exception>
+    let encode (header: PixelsHeader) (image: byte[]) : byte[] =
+        if
+            not (valid header)
+            || image.Length < header.FullWidth * header.FullHeight * 4
+        then
+            invalid "A pixels header does not fit its image."
+
+        let rowBytes = header.Width * 4
+        let bytes: byte[] = Array.zeroCreate (HeaderSize + rowBytes * header.Height)
+        bytes.[0] <- 1uy
+        put bytes 4 header.Seq
+        put bytes 8 header.FullWidth
+        put bytes 12 header.FullHeight
+        put bytes 16 header.X
+        put bytes 20 header.Y
+        put bytes 24 header.Width
+        put bytes 28 header.Height
+        put bytes 32 header.ScaleMilli
+
+        for row in 0 .. header.Height - 1 do
+            Array.blit
+                image
+                (((header.Y + row) * header.FullWidth + header.X)
+                 * 4)
+                bytes
+                (HeaderSize + row * rowBytes)
+                rowBytes
+
+        bytes
+
+    /// <summary>
+    /// The header of <c>payload</c>; <c>None</c> when the payload is shorter than the header or than the rows its
+    /// rectangle needs, starts with a byte other than 1, or holds a rectangle outside the image.
+    /// </summary>
+    let header (payload: byte[]) : PixelsHeader option =
+        if payload.Length < HeaderSize || payload.[0] <> 1uy then
+            None
+        else
+            let h =
+                {
+                    Seq = take payload 4
+                    FullWidth = take payload 8
+                    FullHeight = take payload 12
+                    X = take payload 16
+                    Y = take payload 20
+                    Width = take payload 24
+                    Height = take payload 28
+                    ScaleMilli = take payload 32
+                }
+
+            if
+                valid h
+                && payload.Length
+                   >= HeaderSize + h.Width * h.Height * 4
+            then
+                Some h
+            else
+                None

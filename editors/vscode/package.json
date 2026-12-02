@@ -418,12 +418,14 @@
         "ranvier.preview.target": {
           "type": "string",
           "enum": [
+            "panel",
             "native"
           ],
           "enumDescriptions": [
+            "The component renders on a canvas in the preview panel.",
             "The component renders in its own native window."
           ],
-          "default": "native",
+          "default": "panel",
           "description": "Where a preview renders."
         },
         "ranvier.preview.hostVersion": {

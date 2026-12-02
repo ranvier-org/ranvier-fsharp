@@ -10,7 +10,8 @@
 // Config: `protocol` (hello's, "1.0" by default), `linger` (ignore `close`), `child` (start a child process that lives
 // until killed), `knobs` (the knobs a `restore` is applied to: a value whose JSON type differs from the knob's kind is
 // rejected, as a host whose props type changed rejects it), `exitAtStart` (exit with that code before listening).
-// Orders: `send` a message, `sendMany` messages in one write, `garbage` (a frame of an unknown kind), `print` lines to
+// A `protocol` of "1.1" adds `surface` to hello: "panel" when the host was started with -panel, else "window".
+// Orders: `send` a message, `sendMany` messages in one write, `sendBinary` the bytes as one binary frame, `garbage` (a frame of an unknown kind), `print` lines to
 // stdout, `printErr` lines to stderr, `drop` the client's connection, `exit` with a code.
 import { spawn } from "node:child_process";
 import { unlinkSync } from "node:fs";
@@ -33,6 +34,13 @@ function encode(message) {
   header.writeUInt32LE(payload.length, 0);
   header[4] = 0;
   return Buffer.concat([header, payload]);
+}
+
+function encodeBinary(bytes) {
+  const header = Buffer.alloc(5);
+  header.writeUInt32LE(bytes.length, 0);
+  header[4] = 1;
+  return Buffer.concat([header, Buffer.from(bytes)]);
 }
 
 function frameReader(onMessage) {
@@ -97,7 +105,7 @@ function runHost() {
     socket.on("data", frameReader(onMessage));
     socket.on("error", () => {});
     socket.on("close", () => { if (client === socket) client = null; });
-    send({ t: "hello", protocol: config.protocol ?? "1.0", pid: process.pid, project: args[args.indexOf("-project") + 1], ranvierView: "0.9.0" });
+    send({ t: "hello", protocol: config.protocol ?? "1.0", pid: process.pid, project: args[args.indexOf("-project") + 1], ranvierView: "0.9.0", ...(config.protocol === "1.1" ? { surface: args.includes("-panel") ? "panel" : "window" } : {}) });
     report({ event: "connected" });
   });
 
@@ -110,6 +118,7 @@ function runHost() {
       buffered = buffered.slice(newline + 1);
       if (order.send) send(order.send);
       if (order.sendMany) client?.write(Buffer.concat(order.sendMany.map(encode)));
+      if (order.sendBinary) client?.write(encodeBinary(order.sendBinary));
       if (order.garbage) client?.write(Buffer.from([1, 0, 0, 0, 9, 0]));
       if (order.print) for (const line of order.print) console.log(line);
       if (order.printErr) for (const line of order.printErr) console.error(line);

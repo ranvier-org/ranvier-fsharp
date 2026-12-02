@@ -4,9 +4,11 @@
 /// <remarks>
 /// A webview loads again each time it is shown, and a message posted before its script says `ready` is lost. So nothing
 /// is posted until then, and each `ready` gets what was kept: the component, the host's state, the last status and the
-/// last note on it, the knobs (with the values set since), the unresolved stylesheets, the last fault, then the log in one message. The log
+/// last note on it, the knobs (with the values set since), the unresolved stylesheets, the last fault, the host's cursor,
+/// then the log in one message. The log
 /// is kept as the view keeps it: identical calls in a row are one row with a count, the last `limit` rows are kept, and
-/// no call is kept or posted while the view has it paused.
+/// no call is kept or posted while the view has it paused. A frame of pixels is posted as it comes, to a webview that is
+/// ready, and kept nowhere: the host paints the next, and a webview that loads asks for a repaint itself.
 /// </remarks>
 module Ranvier.VSCode.PreviewPanel
 
@@ -37,6 +39,8 @@ type private State =
       mutable Knobs: ToPanel option
       mutable Unresolved: ToPanel option
       mutable Fault: ToPanel option
+      /// The CSS cursor of the host's last `cursor`, or null
+      mutable Cursor: string
       Log: ResizeArray<LogEntry>
       mutable Paused: bool }
 
@@ -53,6 +57,7 @@ let private state =
       Knobs = None
       Unresolved = None
       Fault = None
+      Cursor = null
       Log = ResizeArray()
       Paused = false }
 
@@ -85,6 +90,12 @@ let private send (message: ToPanel) : unit =
     | Some panel when state.Ready -> panel.webview.postMessage (box message) |> ignore
     | _ -> ()
 
+/// Posts a message of the wire's own shape (a tag in `t`) to a webview that is ready
+let private sendWire (message: obj) : unit =
+    match state.Panel with
+    | Some panel when state.Ready -> panel.webview.postMessage message |> ignore
+    | _ -> ()
+
 /// The knobs message with `value` for the knob at `path`
 let private withValue (path: string) (value: string) (knobs: ToPanel) : ToPanel =
     if isNull knobs.items then
@@ -100,6 +111,7 @@ let private forget () =
     state.Knobs <- None
     state.Unresolved <- None
     state.Fault <- None
+    state.Cursor <- null
     state.Log.Clear()
     state.Paused <- false
 
@@ -145,6 +157,7 @@ let private remember (message: ToPanel) : unit =
             state.Status <- None
             state.Note <- None
             state.Fault <- None
+            state.Cursor <- null
     | "status" ->
         match state.Status with
         // A note keeps the status it notes, and an applied note does not clear the fault
@@ -171,6 +184,9 @@ let private replay () : unit =
         match kept with
         | Some message -> send message
         | None -> ()
+
+    if not (isNull state.Cursor) then
+        sendWire {| t = "cursor"; cursor = state.Cursor |}
 
     send {| toPanel "logs" with entries = state.Log.ToArray(); paused = state.Paused |}
 
@@ -236,6 +252,14 @@ let post (message: ToPanel) : unit =
     if not (message.tag = "log" && state.Paused) then
         remember message
         send message
+
+/// Posts a frame of the host's pixels, the whole payload with its header, as `{ t: "pixels", data }`; nothing is kept
+let postPixels (bytes: byte[]) : unit = sendWire {| t = "pixels"; data = bytes |}
+
+/// Posts the host's CSS cursor as `{ t: "cursor", cursor }`, and keeps it for a webview that loads again
+let postCursor (cursor: string) : unit =
+    state.Cursor <- cursor
+    sendWire {| t = "cursor"; cursor = cursor |}
 
 /// Opens the panel on `label`, or shows it renamed. `onMessage` runs what the webview asks of the preview (all but
 /// `ready`, `clearLog`, `pause` and `resume`), and `onClosed` runs when the user closes the panel.

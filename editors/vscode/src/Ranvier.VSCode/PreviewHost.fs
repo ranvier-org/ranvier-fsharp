@@ -153,6 +153,8 @@ type PreviewHost(projectPath: string) =
     let mutable restoreDue = false
     let mutable stopping = false
     let mutable launch: (Uri * PP.Project * bool) option = None
+    // The next host starts with `-panel`: it paints frames for the panel, with no window
+    let mutable panel = false
     let mutable openKey: string = null
     let mutable openFile: string = null
     // The key of the host's last `knobs`: the component whose knobs the panel shows
@@ -412,7 +414,9 @@ type PreviewHost(projectPath: string) =
                    "-pipe"
                    name
                    if css then
-                       "-css" |]
+                       "-css"
+                   if panel then
+                       "-panel" |]
 
             setState "starting" null
             let onLine isError (line: string) =
@@ -586,6 +590,11 @@ type PreviewHost(projectPath: string) =
 
     member _.State: string = state
 
+    /// The next host to start gets `-panel`: set before `start`, and read when the host's process starts
+    member _.Panel
+        with get () = panel
+        and set (value: bool) = panel <- value
+
     /// Why the host stopped or failed, or null
     member _.Reason: string = reason
 
@@ -657,6 +666,12 @@ type PreviewHost(projectPath: string) =
         if child.IsSome && not stopping then
             pending.Add frame
             flush ()
+
+    /// Writes a frame to the connected host at once, and drops it when none is: the input of a surface that shows what
+    /// the host sees is of no use later
+    member _.sendLive(frame: Frame) : unit =
+        if greeted && child.IsSome && not stopping then
+            write frame
 
     /// Sends `close`, and kills the host's process tree if it still runs 2 s later. The promise ends with the process.
     /// A `start` still waiting for the old process starts nothing.
