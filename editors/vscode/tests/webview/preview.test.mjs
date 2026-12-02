@@ -1,10 +1,13 @@
 // Loads dist/preview.js into jsdom, with acquireVsCodeApi recording what the panel posts, then drives it with the
 // messages the extension sends (PreviewMessages.ToPanel) and checks what it shows and posts back (FromPanel).
+// jsdom has no canvas, ImageData or ResizeObserver: start() stubs them with recorders, and runs animation frames only
+// when a test calls animate().
 import { JSDOM } from "jsdom";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function runPreviewTests({ root, check }) {
   const file = join(root, "dist", "preview.js");
@@ -20,6 +23,43 @@ export async function runPreviewTests({ root, check }) {
     const posted = [];
     let saved;
     window.acquireVsCodeApi = () => ({ postMessage: (m) => posted.push(JSON.parse(JSON.stringify(m))), getState: () => saved, setState: (s) => (saved = s) });
+    // A 2D context that records each putImageData with the canvas's backing size at the time
+    const contexts = [];
+    const draws = [];
+    window.HTMLCanvasElement.prototype.getContext = function (type, options) {
+      if (!this.recorder) {
+        const canvas = this;
+        this.recorder = { putImageData: (image, x, y) => draws.push({ image, x, y, canvasWidth: canvas.width, canvasHeight: canvas.height }) };
+        contexts.push({ type, options });
+      }
+      return this.recorder;
+    };
+    window.ImageData = class {
+      constructor(data, width, height) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    };
+    const observers = [];
+    window.ResizeObserver = class {
+      constructor(callback) {
+        this.callback = callback;
+        this.targets = [];
+        observers.push(this);
+      }
+      observe(target) {
+        this.targets.push(target);
+      }
+      disconnect() {
+        this.targets = [];
+      }
+    };
+    const frames = [];
+    window.requestAnimationFrame = (callback) => frames.push(callback);
+    const captured = [];
+    window.Element.prototype.setPointerCapture = (id) => captured.push(id);
+    window.Element.prototype.releasePointerCapture = () => {};
     window.eval(bundle);
     const send = async (data) => {
       window.dispatchEvent(new window.MessageEvent("message", { data }));
@@ -35,7 +75,31 @@ export async function runPreviewTests({ root, check }) {
       element.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
       await tick();
     };
-    return { window, posted, send, $, $$, fire, click };
+    // Dispatches `event` on `element` and returns it, to read defaultPrevented
+    const dispatch = async (element, event) => {
+      element.dispatchEvent(event);
+      await tick();
+      return event;
+    };
+    // Runs the animation frames requested so far
+    const animate = async () => {
+      for (const callback of frames.splice(0)) callback(0);
+      await tick();
+    };
+    return { window, posted, send, $, $$, fire, click, dispatch, animate, contexts, draws, observers, captured };
+  };
+
+  // A frame's payload: the 36-byte header (PreviewWire.Pixels), then the rectangle's rows; `offset` bytes before it in
+  // its buffer, as a Uint8Array over part of a larger buffer arrives
+  const pixels = (v, { seq, fullWidth, fullHeight, x = 0, y = 0, width = fullWidth, height = fullHeight, scaleMilli = 1000, kind = 1, offset = 0 }) => {
+    const size = 36 + width * height * 4;
+    const buffer = new v.window.ArrayBuffer(offset + size);
+    const bytes = new v.window.Uint8Array(buffer, offset, size);
+    const view = new v.window.DataView(buffer, offset, size);
+    bytes[0] = kind;
+    [seq, fullWidth, fullHeight, x, y, width, height, scaleMilli].forEach((n, i) => view.setUint32(4 + i * 4, n, true));
+    for (let i = 36; i < size; i++) bytes[i] = i & 0xff;
+    return bytes;
   };
 
   const component = { tag: "component", key: "App.Widgets.counter", label: "counter", target: "native", missing: [], limit: 50 };
@@ -54,6 +118,10 @@ export async function runPreviewTests({ root, check }) {
   ];
   const knobs = { tag: "knobs", key: "App.Widgets.counter", items, stylesheets: ["App.Styles.sheet"] };
   const sets = (v) => v.posted.filter((m) => m.tag === "set");
+  const viewportOf = (v) => v.$(".toolbar select.viewport")?.value;
+  // The requests the panel sends in the wire's own shape, its tag in `t`
+  const wire = (v, t) => v.posted.filter((m) => m.t === t);
+  const hostIn = (state, surface) => ({ tag: "host", state, output: [], detail: null, surface: state === "running" ? surface : null });
 
   {
     const v = start();
@@ -66,7 +134,8 @@ export async function runPreviewTests({ root, check }) {
     const toolbar = v.$(".toolbar")?.textContent ?? "";
     check(toolbar.includes("Generated") && toolbar.includes("Native (window)"), "it shows the props source and the target");
     const sizes = v.$$(".toolbar select.viewport option").map((o) => o.value).filter((x) => x !== "");
-    check(JSON.stringify(sizes) === JSON.stringify(["375×812", "768×1024", "1280×800"]), `the viewport presets (${sizes.join(", ")})`);
+    check(JSON.stringify(sizes) === JSON.stringify(["fit", "375×812", "768×1024", "1280×800"]), `Fit and the viewport presets (${sizes.join(", ")})`);
+    check(viewportOf(v) === "", `a window's size is its own until a preset is chosen (${viewportOf(v)})`);
     const viewport = v.$(".toolbar select.viewport");
     viewport.value = "768×1024";
     await v.fire(viewport, "change");
@@ -325,5 +394,227 @@ export async function runPreviewTests({ root, check }) {
     check(!!v.$(".fault") && note() === "set count: the knob refused \"x\"", `a note keeps the fault (${note()})`);
     await status("applied", 130.5, "patch: Counter.fs");
     check(!v.$(".fault"), "a new applied status clears it");
+  }
+
+  {
+    // Frames: drawn on the canvas at their rectangle, answered with `drawn`; a repaint for a canvas with no frame
+    const v = start();
+    await tick();
+    await v.send({ ...component, target: "panel" });
+    const canvas = v.$(".screen canvas");
+    check(!v.$(".placeholder") && !!canvas && !!v.$(".screen textarea"), "a panel target shows a canvas, and no window placeholder");
+    await v.send(hostIn("building"));
+    check(canvas?.style.display === "none" && (v.$(".status")?.textContent ?? "").includes("Building"), "until a frame comes, the canvas is hidden and the host's state shows");
+    check(wire(v, "repaint").length === 0, "a building host is not asked to repaint");
+    await v.send(hostIn("running", "panel"));
+    check(wire(v, "repaint").length === 1, "a running panel host is asked for a full frame while the canvas holds none");
+    await v.send(hostIn("running", "panel"));
+    check(wire(v, "repaint").length === 1, "once");
+
+    const first = pixels(v, { seq: 1, fullWidth: 4, fullHeight: 2, scaleMilli: 2000, offset: 8 });
+    await v.send({ t: "pixels", data: first });
+    check(v.contexts.length === 1 && v.contexts[0].type === "2d" && v.contexts[0].options?.alpha === false, `the canvas draws through an opaque 2D context (${JSON.stringify(v.contexts)})`);
+    const drawn = v.draws[0];
+    check(drawn?.x === 0 && drawn.y === 0 && drawn.image.width === 4 && drawn.image.height === 2, `a frame is put at its rectangle (${drawn?.x}, ${drawn?.y}, ${drawn?.image.width}×${drawn?.image.height})`);
+    check(drawn?.image.data.buffer === first.buffer && drawn.image.data.byteOffset === 8 + 36 && drawn.image.data.length === 32, "straight from the payload's bytes, after its header");
+    check(canvas?.width === 4 && canvas?.height === 2, `the canvas's backing size is the full image (${canvas?.width}×${canvas?.height})`);
+    check(canvas?.style.width === "2px" && canvas?.style.height === "1px" && canvas?.style.display !== "none", `its CSS size is that over the scale (${canvas?.style.width}×${canvas?.style.height})`);
+    check(wire(v, "drawn").length === 1 && wire(v, "drawn")[0].seq === 1 && Object.keys(wire(v, "drawn")[0]).length === 2, `and the frame is answered with drawn (${JSON.stringify(wire(v, "drawn"))})`);
+
+    await v.send({ t: "pixels", data: pixels(v, { seq: 2, fullWidth: 4, fullHeight: 2, x: 1, y: 1, width: 2, height: 1, scaleMilli: 2000 }) });
+    const dirty = v.draws[1];
+    check(dirty?.x === 1 && dirty.y === 1 && dirty.image.width === 2 && dirty.image.height === 1 && dirty.canvasWidth === 4, `a dirty rectangle is put where it is (${dirty?.x}, ${dirty?.y})`);
+    check(wire(v, "drawn").at(-1)?.seq === 2, "and answered");
+
+    await v.send({ t: "pixels", data: pixels(v, { seq: 3, fullWidth: 6, fullHeight: 4, scaleMilli: 1000 }) });
+    const resized = v.draws[2];
+    check(resized?.canvasWidth === 6 && resized.canvasHeight === 4, `a full frame of a new size resizes the canvas before it draws (${resized?.canvasWidth}×${resized?.canvasHeight})`);
+    check(canvas?.style.width === "6px" && canvas?.style.height === "4px", `and its CSS size follows (${canvas?.style.width}×${canvas?.style.height})`);
+
+    const draws = v.draws.length;
+    const answers = wire(v, "drawn").length;
+    await v.send({ t: "pixels", data: pixels(v, { seq: 4, fullWidth: 6, fullHeight: 4, x: 5, width: 2, height: 1 }) });
+    await v.send({ t: "pixels", data: pixels(v, { seq: 5, fullWidth: 6, fullHeight: 4, kind: 2 }) });
+    await v.send({ t: "pixels", data: first.subarray(0, 20) });
+    check(v.draws.length === draws && wire(v, "drawn").length === answers, "a payload the header rejects draws nothing and is not answered");
+
+    await v.send(hostIn("running", "panel"));
+    check(wire(v, "repaint").length === 1, "a canvas that holds a frame asks for none");
+    await v.send(hostIn("building"));
+    check(canvas?.style.display === "none", "a host that builds again leaves the canvas with no frame of its run");
+    await v.send(hostIn("running", "panel"));
+    check(wire(v, "repaint").length === 2, "so the new run is asked for one");
+  }
+
+  input: {
+    // Input: the canvas's pointer and wheel, the textarea's keys, composition, paste and focus; the host's cursor
+    const v = start();
+    await tick();
+    await v.send({ ...component, target: "panel" });
+    await v.send(hostIn("running", "panel"));
+    await v.send({ t: "pixels", data: pixels(v, { seq: 1, fullWidth: 400, fullHeight: 300, scaleMilli: 2000 }) });
+    const canvas = v.$(".screen canvas");
+    const keys = v.$(".screen textarea");
+    if (!canvas || !keys) {
+      check(false, "the panel has a canvas and a textarea to take input");
+      break input;
+    }
+    canvas.getBoundingClientRect = () => ({ left: 10, top: 5, right: 210, bottom: 155, width: 200, height: 150, x: 10, y: 5 });
+    const mice = () => wire(v, "mouse");
+    const pointer = (type, init) => v.dispatch(canvas, new v.window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, ...init }));
+
+    await pointer("pointerdown", { clientX: 30, clientY: 25, button: 0, buttons: 1, detail: 1, shiftKey: true });
+    let m = mice().at(-1);
+    check(m?.action === "down" && m.x === 20 && m.y === 20 && m.button === 0 && m.clicks === 1 && m.modifiers === 1, `a pointer down is a mouse down at its CSS offset in the canvas (${JSON.stringify(m)})`);
+    check(v.captured.includes(7), "it captures the pointer");
+    check(v.window.document.activeElement === keys && wire(v, "focus").at(-1)?.focused === true, "and focuses the textarea, which posts focus");
+
+    const downs = mice().length;
+    await pointer("pointermove", { clientX: 40, clientY: 25, button: -1, buttons: 1 });
+    await pointer("pointermove", { clientX: 50, clientY: 30, button: -1, buttons: 1, ctrlKey: true });
+    check(mice().length === downs, "a move waits for the animation frame");
+    await pointer("pointerleave", { clientX: 300, clientY: 300, button: -1, buttons: 1 });
+    check(mice().length === downs, "and a captured pointer does not leave");
+    await v.animate();
+    const moves = mice().slice(downs);
+    check(
+      moves.length === 1 && moves[0].action === "move" && moves[0].x === 40 && moves[0].y === 25 && moves[0].button === 0 && moves[0].clicks === 0 && moves[0].modifiers === 2,
+      `the moves of a frame are one, the last, with the button held (${JSON.stringify(moves)})`
+    );
+    await pointer("pointerup", { clientX: 50, clientY: 30, button: 0, buttons: 0, detail: 1 });
+    m = mice().at(-1);
+    check(m?.action === "up" && m.x === 40 && m.y === 25 && m.button === 0 && m.clicks === 1, `a pointer up is a mouse up (${JSON.stringify(m)})`);
+    await pointer("pointermove", { clientX: 60, clientY: 30, button: -1, buttons: 0 });
+    await v.animate();
+    check(mice().at(-1)?.action === "move" && mice().at(-1).button === -1, "a move with no button held has button -1");
+    await pointer("pointerleave", { clientX: 300, clientY: 30, button: -1, buttons: 0 });
+    check(mice().at(-1)?.action === "leave", "a pointer that leaves the canvas is a mouse leave");
+
+    await pointer("pointerdown", { clientX: 30, clientY: 25, button: 2, buttons: 2, detail: 0 });
+    await pointer("pointerup", { clientX: 30, clientY: 25, button: 2, buttons: 0, detail: 0 });
+    await pointer("pointerdown", { clientX: 31, clientY: 25, button: 2, buttons: 2, detail: 0 });
+    m = mice().at(-1);
+    check(m?.action === "down" && m.button === 2 && m.clicks === 2, `a second press soon after the first is a double click, also when detail is 0 (${JSON.stringify(m)})`);
+    await pointer("pointerup", { clientX: 31, clientY: 25, button: 2, buttons: 0, detail: 0 });
+
+    const lines = await v.dispatch(canvas, new v.window.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 20, clientY: 15, deltaX: 1, deltaY: 3, deltaMode: 1, altKey: true }));
+    let w = wire(v, "wheel").at(-1);
+    check(w?.x === 10 && w.y === 10 && w.dx === 16 && w.dy === 48 && w.modifiers === 4 && lines.defaultPrevented, `a wheel in lines scrolls 16 px a line (${JSON.stringify(w)})`);
+    await v.dispatch(canvas, new v.window.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 20, clientY: 15, deltaY: 1, deltaMode: 2 }));
+    w = wire(v, "wheel").at(-1);
+    check(w?.dy === 150, `and in pages, the canvas's CSS height a page (${w?.dy})`);
+    await v.dispatch(canvas, new v.window.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 20, clientY: 15, deltaY: 7.5, deltaMode: 0 }));
+    check(wire(v, "wheel").at(-1)?.dy === 7.5, "and in pixels as it is");
+
+    const key = (type, init) => v.dispatch(keys, new v.window.KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+    const keysFrom = (n) => wire(v, "key").slice(n);
+    let n = wire(v, "key").length;
+    const a = await key("keydown", { key: "a", code: "KeyA" });
+    await key("keyup", { key: "a", code: "KeyA" });
+    let k = keysFrom(n);
+    check(k.map((x) => x.action).join() === "down,char,up" && k.every((x) => x.key === "a" && x.code === "KeyA") && k[1].text === "a", `a printed key is down, char and up (${JSON.stringify(k)})`);
+    check(a.defaultPrevented, "with its default prevented, so the textarea stays empty");
+
+    n = wire(v, "key").length;
+    await key("keydown", { key: "c", code: "KeyC", ctrlKey: true });
+    await key("keyup", { key: "c", code: "KeyC", ctrlKey: true });
+    k = keysFrom(n);
+    check(k.map((x) => x.action).join() === "down,up" && k[0].modifiers === 2, `Control+C is down and up, with no char (${JSON.stringify(k)})`);
+
+    n = wire(v, "key").length;
+    await key("keydown", { key: "@", code: "KeyQ", ctrlKey: true, altKey: true });
+    k = keysFrom(n);
+    check(k.map((x) => x.action).join() === "down,char" && k[1].text === "@" && k[1].modifiers === 6, `AltGr (Control+Alt) prints (${JSON.stringify(k)})`);
+
+    n = wire(v, "key").length;
+    await key("keydown", { key: "a", code: "KeyA", metaKey: true });
+    check(keysFrom(n).map((x) => x.action).join() === "down", "Meta+A does not print");
+
+    n = wire(v, "key").length;
+    const tab = await key("keydown", { key: "Tab", code: "Tab", shiftKey: true });
+    k = keysFrom(n);
+    check(k.map((x) => x.action).join() === "down" && k[0].modifiers === 1 && tab.defaultPrevented, `Shift+Tab is forwarded and prevented, so focus stays (${JSON.stringify(k)})`);
+
+    n = wire(v, "key").length;
+    await key("keydown", { key: "b", code: "KeyB", repeat: true });
+    check(keysFrom(n)[0]?.repeat === true, "a held key repeats");
+
+    n = wire(v, "key").length;
+    const composing = await key("keydown", { key: "Process", code: "KeyN", isComposing: true, keyCode: 229 });
+    const legacy = await key("keydown", { key: "Process", code: "KeyI", keyCode: 229 });
+    await v.dispatch(keys, new v.window.CompositionEvent("compositionupdate", { bubbles: true, data: "ni" }));
+    keys.value = "ni";
+    await v.dispatch(keys, new v.window.CompositionEvent("compositionend", { bubbles: true, data: "你" }));
+    check(wire(v, "key").length === n && !composing.defaultPrevented && !legacy.defaultPrevented, "keys of a composition are not forwarded or prevented");
+    const composed = wire(v, "compose");
+    check(
+      composed.length === 2 && composed[0].action === "update" && composed[0].text === "ni" && composed[0].start === 2 && composed[0].end === 2 && composed[1].action === "commit" && composed[1].text === "你",
+      `a composition's update and commit (${JSON.stringify(composed)})`
+    );
+    check(keys.value === "", "and the textarea is cleared after a commit");
+
+    n = wire(v, "key").length;
+    const shortcut = await key("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+    const paste = new v.window.Event("paste", { bubbles: true, cancelable: true });
+    paste.clipboardData = { getData: (type) => (type === "text/plain" ? "pasted text" : "") };
+    keys.value = "x";
+    await v.dispatch(keys, paste);
+    await key("keyup", { key: "v", code: "KeyV", ctrlKey: true });
+    check(wire(v, "paste").at(-1)?.text === "pasted text" && paste.defaultPrevented && keys.value === "", `a paste posts its plain text (${JSON.stringify(wire(v, "paste"))})`);
+    check(wire(v, "key").length === n && !shortcut.defaultPrevented, `and Control+V is not forwarded: the host sends the paste shortcut itself (${JSON.stringify(keysFrom(n))})`);
+
+    keys.blur();
+    await tick();
+    check(wire(v, "focus").at(-1)?.focused === false, "a blur posts focus false");
+
+    await v.send({ t: "cursor", cursor: "pointer" });
+    check(canvas.style.cursor === "pointer" && keys.style.cursor === "pointer", `a cursor message sets the canvas's cursor (${canvas.style.cursor}, ${keys.style.cursor})`);
+  }
+
+  {
+    // Sizes: Fit is a panel's default and posts the area's size; a preset posts its own. The target picker.
+    const v = start();
+    await tick();
+    v.window.devicePixelRatio = 2;
+    await v.send({ ...component, target: "panel" });
+    const viewport = v.$(".toolbar select.viewport");
+    check(viewport?.value === "fit", `Fit is the size of a panel by default (${viewport?.value})`);
+    const area = v.$(".screen");
+    const observer = v.observers.find((o) => o.targets.includes(area));
+    check(!!observer, "Fit watches the preview area");
+    const resizes = () => v.posted.filter((m) => m.tag === "resize");
+    observer?.callback([{ target: area, contentRect: { width: 500.2, height: 300.9 } }]);
+    observer?.callback([{ target: area, contentRect: { width: 640.7, height: 480.2 } }]);
+    check(resizes().length === 0, "a resize waits for the area to settle");
+    await wait(150);
+    let r = resizes().at(-1);
+    check(resizes().length === 1 && r.width === 640 && r.height === 480 && r.scale === 2, `then posts its last size, floored, with the device pixel ratio (${JSON.stringify(resizes())})`);
+    observer?.callback([{ target: area, contentRect: { width: 700, height: 500 } }]);
+    await wait(150);
+    r = resizes().at(-1);
+    check(resizes().length === 2 && r.width === 700 && r.height === 500, `and again when the area changes (${JSON.stringify(r)})`);
+
+    viewport.value = "375×812";
+    await v.fire(viewport, "change");
+    r = resizes().at(-1);
+    check(r?.width === 375 && r.height === 812 && r.scale === 2, `a preset posts its size with the device pixel ratio (${JSON.stringify(r)})`);
+    observer?.callback([{ target: area, contentRect: { width: 800, height: 600 } }]);
+    await wait(150);
+    check(resizes().at(-1)?.width === 375, "and holds while the area changes");
+    viewport.value = "fit";
+    await v.fire(viewport, "change");
+    await wait(150);
+    r = resizes().at(-1);
+    check(r?.width === 800 && r.height === 600 && r.scale === 2, `choosing Fit again posts the area's size (${JSON.stringify(r)})`);
+
+    const target = v.$(".toolbar select.target");
+    const offered = [...(target?.options ?? [])].map((o) => `${o.value}:${o.textContent}`);
+    check(JSON.stringify(offered) === '["panel:Native (panel)","native:Native (window)"]', `the target picker offers both targets (${offered.join(", ")})`);
+    check(target?.value === "panel", "and selects the component's");
+    target.value = "native";
+    await v.fire(target, "change");
+    check(wire(v, "target").length === 1 && wire(v, "target")[0].target === "native" && Object.keys(wire(v, "target")[0]).length === 2, `a change posts target (${JSON.stringify(wire(v, "target"))})`);
+    await v.send({ ...component, target: "native" });
+    check(target.value === "native" && !!v.$(".placeholder"), "a native component selects Native (window) and shows the placeholder");
   }
 }

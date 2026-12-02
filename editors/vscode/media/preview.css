@@ -81,6 +81,25 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 }
 .placeholder p { margin: 0; }
 
+/* The screen of a panel host: the free area of the stage. The canvas and the textarea over it are placed absolutely, so
+   the area's size is the layout's alone, which Fit measures; with Fit nothing scrolls, so no scrollbar can resize it. */
+.screen { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.screen.fit { overflow: hidden; }
+.screen canvas, .screen textarea { position: absolute; left: 0; top: 0; display: block; margin: 0; }
+.screen textarea {
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+}
+.screen:focus-within canvas { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+
 .status-line { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .status-text { font-weight: 600; }
 .status-detail { color: var(--muted); overflow-wrap: anywhere; }
@@ -144,5 +163,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 @media (max-width: 600px) {
   .main { flex-direction: column; overflow: auto; }
   .stage { flex: 0 0 auto; overflow: visible; }
+  .screen { flex: 0 0 auto; height: 60vh; }
   .props { flex: 0 0 auto; border-left: none; border-top: 1px solid var(--line); overflow: visible; }
 }
