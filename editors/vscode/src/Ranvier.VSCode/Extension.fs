@@ -266,6 +266,9 @@ let activate (context: ExtensionContext) : unit =
     |> Vs.keep context
 
     Vs.on Exports.workspace.onDidChangeConfiguration (fun e ->
+        if e.affectsConfiguration "ranvier.preview.target" then
+            PreviewSession.targetSettingChanged ()
+
         if e.affectsConfiguration "ranvier" then
             settings <- Settings.read ()
             Client.setTrace settings.Trace

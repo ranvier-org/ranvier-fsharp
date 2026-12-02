@@ -1,6 +1,6 @@
 // Loads dist/preview.js into jsdom, with acquireVsCodeApi recording what the panel posts, then drives it with the
 // messages the extension sends (PreviewMessages.ToPanel) and checks what it shows and posts back (FromPanel).
-// jsdom has no canvas, ImageData or ResizeObserver: start() stubs them with recorders, and runs animation frames only
+// jsdom has no canvas, ImageData, ResizeObserver or matchMedia: start() stubs them with recorders, and runs animation frames only
 // when a test calls animate().
 import { JSDOM } from "jsdom";
 import { existsSync, readFileSync } from "node:fs";
@@ -61,6 +61,19 @@ export async function runPreviewTests({ root, check }) {
         this.targets = [];
       }
     };
+    // Resolution queries that record their listeners, and fire none by themselves
+    const medias = [];
+    window.matchMedia = (query) => {
+      const media = {
+        media: query,
+        matches: false,
+        listeners: [],
+        addEventListener: (type, listener) => media.listeners.push(listener),
+        removeEventListener: (type, listener) => (media.listeners = media.listeners.filter((l) => l !== listener)),
+      };
+      medias.push(media);
+      return media;
+    };
     const frames = [];
     window.requestAnimationFrame = (callback) => frames.push(callback);
     const captured = [];
@@ -92,7 +105,7 @@ export async function runPreviewTests({ root, check }) {
       for (const callback of frames.splice(0)) callback(0);
       await tick();
     };
-    return { window, posted, send, $, $$, fire, click, dispatch, animate, contexts, draws, observers, captured };
+    return { window, posted, send, $, $$, fire, click, dispatch, animate, contexts, draws, observers, medias, captured };
   };
 
   // A frame's payload: the 36-byte header (PreviewWire.Pixels), then the rectangle's rows; `offset` bytes before it in
@@ -458,6 +471,25 @@ export async function runPreviewTests({ root, check }) {
     check(wire(v, "repaint").length === 2, "so the new run is asked for one");
   }
 
+  {
+    // A dirty frame of another size than the canvas: the canvas resizes, which clears it, and stays hidden until a whole
+    // frame of that size comes
+    const v = start();
+    await tick();
+    await v.send({ ...component, target: "panel" });
+    await v.send(hostIn("running", "panel"));
+    const canvas = v.$(".screen canvas");
+    await v.send({ t: "pixels", data: pixels(v, { seq: 1, fullWidth: 4, fullHeight: 2 }) });
+    check(canvas?.style.display !== "none" && canvas?.width === 4, "a whole frame shows the canvas");
+    await v.send({ t: "pixels", data: pixels(v, { seq: 2, fullWidth: 8, fullHeight: 6, x: 1, y: 1, width: 2, height: 1 }) });
+    check(canvas?.width === 8 && canvas?.height === 6 && canvas?.style.display === "none", `a dirty frame of another full size resizes the canvas and hides it (${canvas?.width}×${canvas?.height}, ${canvas?.style.display})`);
+    check(wire(v, "drawn").at(-1)?.seq === 2, "and is answered");
+    await v.send({ t: "pixels", data: pixels(v, { seq: 3, fullWidth: 8, fullHeight: 6, x: 3, y: 2, width: 2, height: 2 }) });
+    check(canvas?.style.display === "none", "a second dirty frame of that size leaves it hidden");
+    await v.send({ t: "pixels", data: pixels(v, { seq: 4, fullWidth: 8, fullHeight: 6 }) });
+    check(canvas?.style.display !== "none" && canvas?.style.width === "8px" && canvas?.style.height === "6px", `a whole frame of that size shows it (${canvas?.style.display}, ${canvas?.style.width}×${canvas?.style.height})`);
+  }
+
   input: {
     // Input: the canvas's pointer and wheel, the textarea's keys, composition, paste and focus; the host's cursor
     const v = start();
@@ -508,6 +540,16 @@ export async function runPreviewTests({ root, check }) {
     m = mice().at(-1);
     check(m?.action === "down" && m.button === 2 && m.clicks === 2, `a second press soon after the first is a double click, also when detail is 0 (${JSON.stringify(m)})`);
     await pointer("pointerup", { clientX: 31, clientY: 25, button: 2, buttons: 0, detail: 0 });
+
+    // A drag released outside the canvas: the pointer left while captured, so the up is followed by the leave
+    let at = mice().length;
+    await pointer("pointerdown", { clientX: 30, clientY: 25, button: 0, buttons: 1, detail: 1 });
+    await pointer("pointerup", { clientX: 300, clientY: 25, button: 0, buttons: 0, detail: 1 });
+    check(mice().slice(at).map((x) => x.action).join() === "down,up,leave", `a captured pointer released outside the canvas ends with a mouse leave (${mice().slice(at).map((x) => x.action).join()})`);
+    at = mice().length;
+    await pointer("pointerdown", { clientX: 30, clientY: 25, button: 0, buttons: 1, detail: 1 });
+    await pointer("pointerup", { clientX: 40, clientY: 25, button: 0, buttons: 0, detail: 1 });
+    check(mice().slice(at).map((x) => x.action).join() === "down,up", `and one released inside it sends no leave (${mice().slice(at).map((x) => x.action).join()})`);
 
     const lines = await v.dispatch(canvas, new v.window.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 20, clientY: 15, deltaX: 1, deltaY: 3, deltaMode: 1, altKey: true }));
     let w = wire(v, "wheel").at(-1);
@@ -564,6 +606,10 @@ export async function runPreviewTests({ root, check }) {
       `a composition's update and commit (${JSON.stringify(composed)})`
     );
     check(keys.value === "", "and the textarea is cleared after a commit");
+    await v.dispatch(keys, new v.window.CompositionEvent("compositionupdate", { bubbles: true, data: "ni" }));
+    await v.dispatch(keys, new v.window.CompositionEvent("compositionend", { bubbles: true, data: "" }));
+    const cancelled = wire(v, "compose").at(-1);
+    check(wire(v, "compose").length === 4 && cancelled?.action === "cancel" && cancelled.text === "", `a composition that ends with no text is a cancel (${JSON.stringify(cancelled)})`);
 
     n = wire(v, "key").length;
     const shortcut = await key("keydown", { key: "v", code: "KeyV", ctrlKey: true });
@@ -667,6 +713,19 @@ export async function runPreviewTests({ root, check }) {
     await wait(150);
     check(resizes().length === posts, "once a run");
 
+    // The device pixel ratio: a query of the current ratio is watched, and a change posts Fit with the new one
+    const query = () => v.medias.filter((m) => m.listeners.length > 0);
+    // The query was armed when the area mounted, before the test set the ratio
+    check(query().length === 1 && query()[0].media === "(resolution: 1dppx)", `Fit watches a query of the device pixel ratio (${query().map((m) => m.media).join()})`);
+    const first = query()[0];
+    posts = resizes().length;
+    v.window.devicePixelRatio = 1.5;
+    first.listeners.forEach((l) => l({ matches: false }));
+    await wait(150);
+    r = resizes().at(-1);
+    check(resizes().length === posts + 1 && r.width === 800 && r.height === 600 && r.scale === 1.5, `a change of the ratio alone posts Fit with the new one (${JSON.stringify(resizes().slice(posts))})`);
+    check(first.listeners.length === 0 && query().length === 1 && query()[0].media === "(resolution: 1.5dppx)", `and the query of the new ratio is watched (${query().map((m) => m.media).join()})`);
+
     const target = v.$(".toolbar select.target");
     const offered = [...(target?.options ?? [])].map((o) => `${o.value}:${o.textContent}`);
     check(JSON.stringify(offered) === '["panel:Native (panel)","native:Native (window)"]', `the target picker offers both targets (${offered.join(", ")})`);
@@ -679,5 +738,6 @@ export async function runPreviewTests({ root, check }) {
     await v.send(hostIn("running", "window"));
     check(target.value === "native" && !!v.$(".placeholder") && !v.$(".screen"), "a native component selects Native (window) and shows the placeholder");
     check(observer?.targets.length === 0, "and the screen's cleanup disconnects Fit's observer");
+    check(query().length === 0, "and stops watching the ratio");
   }
 }

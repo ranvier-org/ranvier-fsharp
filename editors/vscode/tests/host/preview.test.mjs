@@ -874,8 +874,56 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       n = dotnet.hosts.at(-1);
       check(n.argv.includes("-panel"), "and target panel restarts it with -panel again");
 
+      // The kept size: a size already sent is not sent again (a panel that loads again posts Fit anew), and a change of
+      // target drops it, so a window does not open at the panel area's Fit size
+      const sizes = (host) => host.received.filter((m) => m.t === "resize");
+      await until(() => n.connections > 0, 3000);
+      n.send(ready);
+      await wait(150);
+      const base = sizes(n).length;
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 640, height: 480, scale: 1 });
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 640, height: 480, scale: 1 });
+      await until(() => sizes(n).length > base, 2000);
+      await wait(100);
+      check(sizes(n).length === base + 1, `a resize to the size the host has is not sent again (${sizes(n).length - base})`);
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 800, height: 600, scale: 1 });
+      await until(() => sizes(n).length === base + 2, 2000);
+      check(sizes(n).at(-1).width === 800, "and another size is");
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "native" });
+      await until(() => dotnet.hosts.at(-1) !== n, 5000);
+      const inWindow = dotnet.hosts.at(-1);
+      await until(() => inWindow.connections > 0, 3000);
+      inWindow.send(ready);
+      await wait(150);
+      check(!inWindow.argv.includes("-panel") && sizes(inWindow).length === 0, `a window host opened by the target picker is sent no Fit size (${sizes(inWindow).length})`);
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "panel" });
+      await until(() => dotnet.hosts.at(-1) !== inWindow, 5000);
+      n = dotnet.hosts.at(-1);
+      await until(() => n.connections > 0, 3000);
+      n.send(ready);
+      await wait(150);
+      check(n.argv.includes("-panel") && sizes(n).length === 0, `and a panel host after it none either, until the panel posts Fit (${sizes(n).length})`);
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 800, height: 600, scale: 1 });
+      await until(() => sizes(n).length === 1, 2000);
+      check(sizes(n)[0].width === 800, "which is sent, the size it had before being dropped");
+
+      // The picker beats the setting until the setting changes
+      const targetChanged = () => vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" || s === "ranvier.preview.target" });
+      fake.config["ranvier.preview.target"] = "native";
+      reconfigure();
+      const picked = await restartHost();
+      check(picked.argv.includes("-panel"), "the picker's target still wins over the setting after other settings change");
+      targetChanged();
+      const set = await restartHost();
+      check(!set.argv.includes("-panel"), `a change of the target setting applies at the next host start (${set.argv.join(" ")})`);
+      delete fake.config["ranvier.preview.target"];
+      targetChanged();
+      n = await restartHost();
+      check(n.argv.includes("-panel"), "and so does the next, back to the default");
+
       // A target that is neither is ignored; a cursor with no cursor and a clipboard with no text are too
       const hostsAtBad = dotnet.hosts.length;
+      const postedAtBad = shown.posted.length;
       shown.webview.onDidReceiveMessage.fire({ t: "target", target: "browser" });
       shown.webview.onDidReceiveMessage.fire({ t: "target" });
       n.send({ t: "cursor" });
@@ -885,7 +933,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       const clipboardBefore = calls.clipboard;
       check(dotnet.hosts.length === hostsAtBad, "a target message with another value restarts nothing");
       check(calls.clipboard === "copied text" && calls.clipboard === clipboardBefore, `a clipboard with no text writes nothing (${calls.clipboard})`);
-      check(!shown.posted.some((m) => m.t === "cursor" && typeof m.cursor !== "string"), "and a cursor with no name reaches nobody");
+      check(shown.posted.slice(postedAtBad).filter((m) => m.t === "cursor").length === 0, `and a cursor with no name, or with a number, posts nothing (${JSON.stringify(shown.posted.slice(postedAtBad).filter((m) => m.t === "cursor"))})`);
 
       // A restart that fails (an Hmr with no preview mode) leaves the host and the note as they were
       fake.config["ranvier.preview.hostVersion"] = "0.1.0";

@@ -79,8 +79,8 @@ type internal Session =
 let mutable private read: unit -> Settings.Settings = Settings.read
 let mutable private extension: Uri option = None
 let mutable private session: Session option = None
-/// The target the panel's picker chose, for the rest of this VS Code session: it wins over the setting, which is not
-/// written. Null until the picker is used.
+/// The target the panel's picker chose: it wins over the setting, which is not written, until the setting changes. Null
+/// until the picker is used.
 let mutable private chosenTarget: string = null
 /// The project file of each file saved during a preview, as the server answered; null for none
 let private projects = Dictionary<string, JS.Promise<string>>()
@@ -134,13 +134,17 @@ let input (message: obj) : unit =
     | Some s -> s.Host.sendLive (json message)
     | None -> ()
 
-/// Sizes the open preview's window, now and each time its host is ready: a restarted host opens at its default size
+/// Sizes the open preview's window, now and each time its host is ready: a restarted host opens at its default size. A
+/// size the host has been sent already is not sent again: a panel that loads again posts Fit's size anew, and the host
+/// would answer with a second full frame on top of the repaint.
 let resize (width: int) (height: int) (scale: float) : unit =
     match session with
     | Some s ->
         let frame = json {| t = "resize"; width = width; height = height; scale = scale |}
-        s.Size <- Some frame
-        s.Host.send frame
+
+        if s.Size <> Some frame then
+            s.Size <- Some frame
+            s.Host.send frame
     | None -> ()
 
 let private isCurrent (s: Session) =
@@ -513,10 +517,20 @@ let restart () : JS.Promise<unit> =
         }
 
 /// The panel's picker chose `chosen` ("panel" or "native"): the open preview's host starts again with it, and so does
-/// each one after it, for the rest of this VS Code session. The setting is not written.
+/// each one after it, for the rest of this VS Code session, until the setting changes. The setting is not written. A
+/// change of target drops the kept size: Fit's size is the panel area's, and a window opened at it would show "Size" in
+/// the picker; the panel posts Fit again once a panel host runs.
 let setTarget (chosen: string) : JS.Promise<unit> =
+    if chosen <> target () then
+        match session with
+        | Some s -> s.Size <- None
+        | None -> ()
+
     chosenTarget <- chosen
     restart ()
+
+/// The setting `ranvier.preview.target` changed: it applies again, at the next host start, over the picker's choice
+let targetSettingChanged () : unit = chosenTarget <- null
 
 /// The user closed the panel: the session ends, and its host stops
 let close () : unit =

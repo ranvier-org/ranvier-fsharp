@@ -1,6 +1,8 @@
 # Frames in the panel (project 2) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
+> (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use
+> checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The preview renders on a canvas in the VS Code preview panel, streamed from a windowless
 preview host, with the panel's input sent back.
@@ -8,7 +10,8 @@ preview host, with the panel's input sent back.
 **Architecture:** Part A (Ranvier.View) puts the dev host's window behind a surface, adds a
 windowless panel surface that paints into an RGBA buffer and streams dirty rectangles over the
 existing pipe as binary messages, and maps new input requests onto `WebCoreHost` calls. Part B
-(ranvier-fsharp) passes `-panel`, relays frames to the webview and input back, and draws on a canvas.
+(ranvier-fsharp) passes `-panel`, relays frames to the webview and input back, and draws on a
+canvas.
 
 **Tech Stack:** F# on .NET 10 (host), Fable to JavaScript (extension and webview), Expecto, Node
 test runners with jsdom.
@@ -68,20 +71,27 @@ test runners with jsdom.
 **Interfaces:**
 - Produces, in `Protocol.fs`:
   - `Minor = 1`, `version = "1.1"`; `Hello` gains `surface: string` (`"panel"` or `"window"`).
-  - Host messages `Cursor = {| t: string; cursor: string |}` and `Clipboard = {| t: string; text: string |}`.
+  - Host messages `Cursor = {| t: string; cursor: string |}` and
+    `Clipboard = {| t: string; text: string |}`.
   - Request shapes `Mouse` (`action`, `x`, `y`, `button`, `clicks`, `modifiers`), `Wheel` (`x`,
     `y`, `dx`, `dy`, `modifiers`), `Key` (`action`, `key`, `code`, `text`, `modifiers`,
     `repeat`), `Focus` (`focused`), `Compose` (`action`, `text`, `start`, `end`), `Paste`
     (`text`), `Drawn` (`seq`), `Repaint`. Coordinates and deltas are floats; the rest as the spec.
-  - `type PixelsHeader = { Seq: int; FullWidth: int; FullHeight: int; X: int; Y: int; Width: int; Height: int; ScaleMilli: int }`
+  - `type PixelsHeader` with the fields
+    `{ Seq: int; FullWidth: int; FullHeight: int; X: int; Y: int; Width: int; Height: int;
+    ScaleMilli: int }`
   - `module Pixels`: `HeaderSize = 36`; `encode (header: PixelsHeader) (image: byte[]) : byte[]`
     copies the rectangle's rows out of `image`, a full image `FullWidth * 4` bytes a row, after the
     header; `header (payload: byte[]) : PixelsHeader option` reads it back (None when shorter than
     the header, a first byte other than 1, or a rectangle outside the image).
-- Produces, in `PreviewPipe.fs`: `Request.Mouse of action: int * x: float * y: float * button: int * clicks: int * modifiers: int`
-  (`leave` decodes to action 0 at -1, -1, button -1), `Request.Wheel of x: float * y: float * dx: float * dy: float * modifiers: int`,
-  `Request.Key of action: int * key: string * code: string * text: string * modifiers: int * repeat: bool`,
-  `Request.Focus of bool`, `Request.Compose of action: string * text: string * start: int * finish: int`,
+- Produces, in `PreviewPipe.fs`:
+  `Request.Mouse of action: int * x: float * y: float * button: int * clicks: int * modifiers: int`
+  (`leave` decodes to action 0 at -1, -1, button -1),
+  `Request.Wheel of x: float * y: float * dx: float * dy: float * modifiers: int`,
+  `Request.Key of action: int * key: string * code: string * text: string * modifiers: int *
+  repeat: bool`,
+  `Request.Focus of bool`,
+  `Request.Compose of action: string * text: string * start: int * finish: int`,
   `Request.Paste of string`, `Request.Drawn of int`, `Request.Repaint`; `PreviewMessage.cursor`,
   `PreviewMessage.clipboard`, and `PreviewMessage.hello project surface`.
 

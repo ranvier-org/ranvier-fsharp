@@ -466,7 +466,9 @@ let private fitSoon (s: Shared) : unit =
             100
         |> ignore
 
-/// Watches the preview area's size for Fit; returns what stops watching
+/// Watches the preview area's size for Fit, and the device pixel ratio: VS Code moved to a monitor of another scale
+/// resizes nothing, and Fit posts again with the new ratio. A resolution query is true for one ratio only, so each
+/// change arms the query of the new one. Returns what stops watching.
 let private watchArea (s: Shared) (area: Ranvier.Dom.HTMLDivElement) : unit -> unit =
     let measured (rect: {| width: float; height: float |}) =
         s.Area <- (int (Math.Floor rect.width), int (Math.Floor rect.height))
@@ -477,9 +479,17 @@ let private watchArea (s: Shared) (area: Ranvier.Dom.HTMLDivElement) : unit -> u
             (measured, area)
             "(() => { if (typeof ResizeObserver !== 'function') return null; const o = new ResizeObserver(entries => $0(entries[entries.length - 1].contentRect)); o.observe($1); return o; })()"
 
+    let scale: obj =
+        emitJsExpr
+            (fun () -> fitSoon s)
+            "(() => { if (typeof window.matchMedia !== 'function') return null; const w = { query: null, handler: null, stopped: false }; const arm = () => { if (w.stopped) return; w.query = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)'); w.handler = () => { w.query.removeEventListener('change', w.handler); arm(); $0(); }; w.query.addEventListener('change', w.handler); }; arm(); return w; })()"
+
     fun () ->
         if not (isNull observer) then
             emitJsStatement observer "$0.disconnect()"
+
+        if not (isNull scale) then
+            emitJsStatement scale "(() => { $0.stopped = true; $0.query.removeEventListener('change', $0.handler); })()"
 
 /// The canvas's 2D context, made once a canvas: opaque, as the host paints onto an opaque page
 let private contextOf (s: Shared) (canvas: Ranvier.Dom.HTMLCanvasElement) : obj =
@@ -1133,8 +1143,17 @@ let private screenCanvas: TemplateView<App> =
             match s.Canvas.Current with
             | Some c when e.button >= 0s && e.button <= 2s ->
                 flushMove s
+                let captured = s.Captured
                 s.Captured <- false
                 request (mouse c "up" e (int e.button) (if e.detail > 0 then e.detail else s.Press.Clicks))
+
+                // A drag released outside the canvas: its pointerleave came while the pointer was captured and sent
+                // nothing, so the hover would stay
+                if captured then
+                    let rect = c.getBoundingClientRect ()
+
+                    if e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom then
+                        request (mouse c "leave" e (-1) 0)
             | _ -> ()),
         canvas.onLostpointercapture (fun (a: App) _ -> a.S.Captured <- false),
         // A captured pointer leaves once released
@@ -1227,7 +1246,9 @@ let private screenKeys: TemplateView<App> =
             request ({| t = "compose"; action = "update"; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)),
         textarea.onCompositionend (fun (a: App) e ->
             let text = if isNull e.data then "" else e.data
-            request ({| t = "compose"; action = "commit"; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)
+            // A composition that ends with no text was cancelled: a commit of nothing is not the host's cancel
+            let action = if text = "" then "cancel" else "commit"
+            request ({| t = "compose"; action = action; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)
             // An input method that composes a dead key's accent commits the character itself
             a.S.Dead <- false
             clearKeys a.S),
