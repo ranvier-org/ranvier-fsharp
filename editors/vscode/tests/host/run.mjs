@@ -187,6 +187,8 @@ const top = await provider.getChildren(undefined);
 check(top.length === 4, `the tree lists the file's vertices (${top.length})`);
 const first = provider.getTreeItem(top.find((e) => e.Vertex === "n:/src/App.fs:6:4:6:14"));
 check(first.label === "count" && first.contextValue === "ranvier.vertex" && first.command.command === "ranvier.reveal", "a vertex item opens its source");
+const writeItem = provider.getTreeItem(top.find((e) => e.Vertex === "w:/src/App.fs:10:4:10:14"));
+check(writeItem.description === "write → count · hazard", `write tree item names target without repeating line (${writeItem.description})`);
 const groups = await provider.getChildren(top.find((e) => e.Vertex === "n:/src/App.fs:6:4:6:14"));
 check(groups.map((g) => provider.getTreeItem(g).label).join(",") === "written by,read by", "its edges are grouped by kind");
 const readers = await provider.getChildren(groups[1]);

@@ -55,6 +55,14 @@ type NodeRow =
       Neighbours: HashSet<string>
       S: Shared }
 
+type GroupRow =
+    { Group: Layout.GroupBox
+      Label: string
+      Members: HashSet<string>
+      Neighbours: HashSet<string>
+      Hazard: bool
+      S: Shared }
+
 type EdgeRow =
     { Key: string
       Route: Layout.Route
@@ -88,6 +96,7 @@ type DetailRow = { Key: string; Text: string; Muted: bool }
 /// The selected vertex, as the side panel shows it
 type Info =
     { Vertex: Vertex
+      Siblings: LinkRow[]
       Up: LinkRow[]
       Down: LinkRow[]
       Lines: DetailRow[] }
@@ -97,6 +106,7 @@ type App =
       Decoded: Memo<Graph>
       Shown: Memo<Graph * NoteRow[]>
       Drawn: Memo<Layout.Layout>
+      Groups: Memo<GroupRow[]>
       Nodes: Memo<NodeRow[]>
       Edges: Memo<EdgeRow[]>
       Info: Memo<Info option>
@@ -262,6 +272,11 @@ let create (_: Setup) (): App =
             let layout = drawn.Value
             let o = layoutOptions s.Options.Value
             let near = Dictionary<string, HashSet<string>>()
+            let inGroup = HashSet<string>()
+
+            for grp in layout.Groups do
+                for id in grp.Members do
+                    inGroup.Add id |> ignore
 
             let add a b =
                 match near.TryGetValue a with
@@ -274,14 +289,54 @@ let create (_: Setup) (): App =
 
             [| for b in layout.Boxes ->
                    let v = g.ById[b.Id]
+                   let rawLabel = if inGroup.Contains v.Id then v.MemberLabel else v.Label
 
                    { Box = b
                      Vertex = v
-                     Label = Layout.fitLabel o v.Label b.Width
+                     Label = Layout.fitLabel o rawLabel b.Width
                      Neighbours =
                        match near.TryGetValue v.Id with
                        | true, set -> set
                        | _ -> HashSet()
+                     S = s } |])
+
+    let groups =
+        createMemo (fun _ ->
+            let g = fst shownMemo.Value
+            let layout = drawn.Value
+            let o = layoutOptions s.Options.Value
+            let near = Dictionary<string, HashSet<string>>()
+
+            let add a b =
+                match near.TryGetValue a with
+                | true, set -> set.Add b |> ignore
+                | _ -> near[a] <- HashSet [ b ]
+
+            for e in g.Edges do
+                add e.From e.To
+                add e.To e.From
+
+            [| for grp in layout.Groups ->
+                   let memberSet = HashSet<string>(grp.Members)
+                   let groupNear = HashSet<string>()
+                   let mutable hazard = false
+
+                   for id in grp.Members do
+                       match g.ById.TryGetValue id with
+                       | true, v when v.Hazard -> hazard <- true
+                       | _ -> ()
+
+                       match near.TryGetValue id with
+                       | true, ns ->
+                           for n in ns do
+                               groupNear.Add n |> ignore
+                       | _ -> ()
+
+                   { Group = grp
+                     Label = Layout.fitLabel o grp.Label grp.Width
+                     Members = memberSet
+                     Neighbours = groupNear
+                     Hazard = hazard
                      S = s } |])
 
     let edges =
@@ -317,8 +372,22 @@ let create (_: Setup) (): App =
                         | Some _ -> [| { Key = "none"; Text = "The server has nothing more on it."; Muted = true } |]
                         | None -> [| { Key = "loading"; Text = "Asking the server…"; Muted = true } |]
 
+                    let siblings =
+                        if v.Group = "" then
+                            [||]
+                        else
+                            g.Vertices
+                            |> Array.filter (fun sVertex -> sVertex.Group = v.Group && sVertex.Id <> v.Id)
+                            |> Array.sortBy (fun sVertex -> sVertex.At.line, sVertex.At.column)
+                            |> Array.mapi (fun i sVertex ->
+                                { Key = $"sib{i}{sVertex.Id}"
+                                  Edge = $":{sVertex.At.line}"
+                                  Vertex = sVertex
+                                  S = s })
+
                     Some
                         { Vertex = v
+                          Siblings = siblings
                           Up = links true up
                           Down = links false down
                           Lines = lines }
@@ -401,6 +470,7 @@ let create (_: Setup) (): App =
           Decoded = decoded
           Shown = shownMemo
           Drawn = drawn
+          Groups = groups
           Nodes = nodes
           Edges = edges
           Info = info
@@ -557,11 +627,52 @@ let private nodeView: TemplateView<unit -> NodeRow> =
         title' () { fun (row: unit -> NodeRow) -> nodeTitle (row ()) }
     }
 
+let private groupClass (row: GroupRow) =
+    let selected = row.S.Selected.Value
+    let kind = VertexKind.name row.Group.Kind
+
+    String.concat
+        " "
+        [ "group"
+          "kind-" + kind
+          if not (isNull selected) then
+              if row.Members.Contains selected then "active"
+              elif row.Neighbours.Contains selected then "near"
+              else "far"
+          if row.Hazard then "hazard" ]
+
+let private groupView: TemplateView<unit -> GroupRow> =
+    g (
+        g.className (fun (row: unit -> GroupRow) -> groupClass (row ())),
+        g.attribute ("transform", fun (row: unit -> GroupRow) -> let b = (row ()).Group in Some $"translate({num b.X},{num b.Y})"),
+        g.data ("group", fun (row: unit -> GroupRow) -> Some (row ()).Group.Label)
+    ) {
+        rect (
+            rect.attribute ("width", fun (row: unit -> GroupRow) -> Some(num (row ()).Group.Width)),
+            rect.attribute ("height", fun (row: unit -> GroupRow) -> Some(num (row ()).Group.Height)),
+            rect.attribute ("rx", "6")
+        ) {
+            ()
+        }
+
+        text' (
+            text'.attribute ("x", "8"),
+            text'.attribute ("y", "13")
+        ) {
+            fun (row: unit -> GroupRow) -> (row ()).Label
+        }
+    }
+
+let private edgeMarker (r: Layout.Route) =
+    if r.Back then "url(#arrow-back)"
+    elif r.Kind = EdgeKind.Writes then "url(#arrow-write)"
+    else "url(#arrow)"
+
 let private edgeView: TemplateView<unit -> EdgeRow> =
     path (
         path.className (fun (row: unit -> EdgeRow) -> edgeClass (row ())),
         path.attribute ("d", fun (row: unit -> EdgeRow) -> Some (row ()).Route.Path),
-        path.attribute ("marker-end", "url(#arrow)")
+        path.attribute ("marker-end", fun (row: unit -> EdgeRow) -> Some(edgeMarker (row ()).Route))
     ) {
         ()
     }
@@ -627,6 +738,30 @@ let private canvas: TemplateView<App> =
                 ) {
                     path (path.attribute ("d", "M 0 0 L 10 5 L 0 10 z"), path.className "arrow") { () }
                 }
+
+                marker (
+                    marker.id "arrow-write",
+                    marker.attribute ("viewBox", "0 0 10 10"),
+                    marker.attribute ("refX", "9"),
+                    marker.attribute ("refY", "5"),
+                    marker.attribute ("markerWidth", "7"),
+                    marker.attribute ("markerHeight", "7"),
+                    marker.attribute ("orient", "auto-start-reverse")
+                ) {
+                    path (path.attribute ("d", "M 0 0 L 10 5 L 0 10 z"), path.className "arrow arrow-write") { () }
+                }
+
+                marker (
+                    marker.id "arrow-back",
+                    marker.attribute ("viewBox", "0 0 10 10"),
+                    marker.attribute ("refX", "9"),
+                    marker.attribute ("refY", "5"),
+                    marker.attribute ("markerWidth", "7"),
+                    marker.attribute ("markerHeight", "7"),
+                    marker.attribute ("orient", "auto-start-reverse")
+                ) {
+                    path (path.attribute ("d", "M 0 0 L 10 5 L 0 10 z"), path.className "arrow arrow-back") { () }
+                }
             }
 
             g (
@@ -636,6 +771,7 @@ let private canvas: TemplateView<App> =
                     let transition = if a.S.Smooth.Value then "transition: transform 240ms ease-out;" else ""
                     $"transform: translate({num v.X}px, {num v.Y}px) scale({v.K}); transform-origin: 0 0; {transition}")
             ) {
+                g (g.className "groups") { forEach (fun (r: GroupRow) -> r.Group.Key) (fun (a: App) -> a.Groups.Value) groupView }
                 g (g.className "edges") { forEach (fun (r: EdgeRow) -> r.Key) (fun (a: App) -> a.Edges.Value) edgeView }
                 g (g.className "nodes") { forEach (fun (r: NodeRow) -> r.Vertex.Id) (fun (a: App) -> a.Nodes.Value) nodeView }
             }
@@ -795,10 +931,34 @@ let private selectedPanel: TemplateView<App> =
 
         div (div.className "details") { forEach (fun (r: DetailRow) -> r.Key + r.Text) (fun (a: App) -> a.Info.Value |> Option.map _.Lines |> Option.defaultValue [||]) detailView }
 
-        h3 () { "From" }
-        ul (ul.className "links") { forEach (fun (r: LinkRow) -> r.Key) (fun (a: App) -> a.Info.Value |> Option.map _.Up |> Option.defaultValue [||]) linkView }
-        h3 () { "To" }
-        ul (ul.className "links") { forEach (fun (r: LinkRow) -> r.Key) (fun (a: App) -> a.Info.Value |> Option.map _.Down |> Option.defaultValue [||]) linkView }
+        show
+            (fun (a: App) -> a.Info.Value |> Option.exists (fun i -> i.Up.Length > 0))
+            (div (div.className "edge-section") {
+                h3 () { "From" }
+                ul (ul.className "links") { forEach (fun (r: LinkRow) -> r.Key) (fun (a: App) -> a.Info.Value |> Option.map _.Up |> Option.defaultValue [||]) linkView }
+            })
+
+        show
+            (fun (a: App) -> a.Info.Value |> Option.exists (fun i -> i.Down.Length > 0))
+            (div (div.className "edge-section") {
+                h3 () { "To" }
+                ul (ul.className "links") { forEach (fun (r: LinkRow) -> r.Key) (fun (a: App) -> a.Info.Value |> Option.map _.Down |> Option.defaultValue [||]) linkView }
+            })
+
+        show
+            (fun (a: App) -> a.Info.Value |> Option.exists (fun i -> i.Siblings.Length > 0))
+            (div (div.className "edge-section siblings-section") {
+                h3 () {
+                    fun (a: App) ->
+                        match a.Info.Value with
+                        | Some i when i.Vertex.GroupLabel <> "" -> $"Also in {i.Vertex.GroupLabel}"
+                        | _ -> "Same block"
+                }
+
+                ul (ul.className "links siblings") {
+                    forEach (fun (r: LinkRow) -> r.Key) (fun (a: App) -> a.Info.Value |> Option.map _.Siblings |> Option.defaultValue [||]) linkView
+                }
+            })
 
         div (div.className "focus") {
             button (
