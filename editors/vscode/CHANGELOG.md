@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 The component preview: a Ranvier.View component renders in its own window, with props generated from its props type, and reloads as you save.
 - the "▶ Preview" lens, and the commands **Preview the Component at the Cursor**, **Preview a Component…**, **Restart the Preview Host** and **Reset the Preview's State**;
