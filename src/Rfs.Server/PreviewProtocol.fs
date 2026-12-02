@@ -1,5 +1,7 @@
+/// <summary>
 /// The wire format of the Ranvier.View preview commands the server answers through workspace/executeCommand:
 /// ranvier.preview.list and ranvier.preview.generate.
+/// </summary>
 /// <remarks>
 /// One file, compiled into the server, which serializes these values with Newtonsoft, and into the VS Code extension,
 /// where fickl compiles each anonymous record to the plain object VS Code parses from the answer. So the types hold

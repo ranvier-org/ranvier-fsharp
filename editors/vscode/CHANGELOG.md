@@ -8,7 +8,7 @@ The component preview: a Ranvier.View component renders in its own window, with 
 - the settings `ranvier.preview.codeLens`, `ranvier.preview.target`, `ranvier.preview.hostVersion`, `ranvier.preview.stylesheets` and `ranvier.preview.logLimit`;
 - a harness project under `.ionide/ranvier/preview/`, so nothing is added to the previewed project.
 
-It needs a ranvierautocomplete release with the `ranvier.preview.list` and `ranvier.preview.generate` commands, the .NET 10 SDK, and a project on Ranvier.View 0.9.0, for which it uses `Ranvier.View.WebCore.Hmr` 0.2.0 and `Ranvier.View.Preview` 0.1.0.
+It needs ranvierautocomplete 0.1.10 or later (the first release with the `ranvier.preview.list` and `ranvier.preview.generate` commands), the .NET 10 SDK, and a project on Ranvier.View 0.9.0 that targets .NET 10 or later, for which it uses `Ranvier.View.WebCore.Hmr` 0.2.0 and `Ranvier.View.Preview` 0.1.0.
 
 ## 0.1.1
 
