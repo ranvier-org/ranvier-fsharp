@@ -34,9 +34,12 @@ let versionProblem (protocol: string) : string option =
     else
         Some $"the project's Ranvier.View is too old for this extension (protocol {text})"
 
-/// A build output line saying that a running host holds the harness's files: MSB3027 or MSB3021 on Preview.Host
+/// A build output line saying that a running process holds a harness file: MSB3027 or MSB3021 for a file locked by a
+/// process or in use. Every error line of the harness's build ends with its project, Preview.Host.fsproj, so that name
+/// says nothing: a copy that fails for another reason, such as a path past Windows' limit, is no lock.
 let isLockedLine (line: string) : bool =
-    (line.Contains "MSB3027" || line.Contains "MSB3021") && line.Contains "Preview.Host"
+    (line.Contains "MSB3027" || line.Contains "MSB3021")
+    && (line.Contains "locked by" || line.Contains "being used by another process")
 
 [<Literal>]
 let private RetryMs = 200

@@ -228,6 +228,22 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     check(JSON.stringify(lockedSeen.states) === JSON.stringify(["building", "failed"]), `building, then failed (${lockedSeen.states.join(", ")})`);
     check(locked.Output.includes("Build FAILED."), "the build's output is kept");
 
+    // A copy that fails for another reason, such as a path past Windows' limit, is no lock: every error line of the harness
+    // ends with its project's name, Preview.Host.fsproj (found by the final fix wave's end to end)
+    dotnet.build = {
+      lines: [`C:\\Program Files\\dotnet\\sdk\\10.0.404\\Microsoft.Common.CurrentVersion.targets(5096,5): error MSB3021: Unable to copy file "C:\\Users\\me\\.nuget\\packages\\ppy.sdl3-cs\\2026.1002.1\\runtimes\\ios\\native\\SDL3.xcframework\\ios-arm64_x86_64-simulator\\SDL3.framework\\Info.plist" to "bin\\Debug\\net10.0\\runtimes\\ios\\native\\SDL3.xcframework\\ios-arm64_x86_64-simulator\\SDL3.framework\\Info.plist". Path: ${lockedFolder.fsPath}\\bin\\Debug\\net10.0\\runtimes\\ios exceeds the OS max path limit. The fully qualified file name must be less than 260 characters. [${lockedFolder.fsPath}\\Preview.Host.fsproj]`, "Build FAILED."],
+      code: 1,
+    };
+    await locked.start(lockedFolder, { ...project, path: join(scratch, "Locked", "Locked.fsproj") }, "Locked.view", "", false);
+    check(locked.State === "failed" && locked.Reason === "the preview harness did not build (dotnet build exited with 1)", `a copy past the path limit is a failed build, not a running preview (${locked.Reason})`);
+    // MSB3021's lock text, without the process's name
+    dotnet.build = {
+      lines: [`C:\\Program Files\\dotnet\\sdk\\10.0.404\\Microsoft.Common.CurrentVersion.targets(5096,5): error MSB3021: Unable to copy file "obj\\Debug\\net10.0\\Preview.Host.dll" to "bin\\Debug\\net10.0\\Preview.Host.dll". The process cannot access the file '${lockedFolder.fsPath}\\bin\\Debug\\net10.0\\Preview.Host.dll' because it is being used by another process. [${lockedFolder.fsPath}\\Preview.Host.fsproj]`],
+      code: 1,
+    };
+    await locked.start(lockedFolder, { ...project, path: join(scratch, "Locked", "Locked.fsproj") }, "Locked.view", "", false);
+    check(locked.Reason === otherWindow, `a harness file in use is a running preview (${locked.Reason})`);
+
     // Another build failure is failed with the build's output, and no host either
     dotnet.build = { lines: ["Program.fs(3,1): error FS0039: The value 'x' is not defined. [Preview.Host.fsproj]"], code: 1 };
     await locked.start(lockedFolder, { ...project, path: join(scratch, "Locked", "Locked.fsproj") }, "Locked.view", "", false);
