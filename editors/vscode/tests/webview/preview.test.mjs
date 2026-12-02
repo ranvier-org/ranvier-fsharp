@@ -23,13 +23,19 @@ export async function runPreviewTests({ root, check }) {
     const posted = [];
     let saved;
     window.acquireVsCodeApi = () => ({ postMessage: (m) => posted.push(JSON.parse(JSON.stringify(m))), getState: () => saved, setState: (s) => (saved = s) });
-    // A 2D context that records each putImageData with the canvas's backing size at the time
+    // A 2D context that records each putImageData with the canvas's backing size at the time; it throws while the test
+    // sets window.failDraws
     const contexts = [];
     const draws = [];
     window.HTMLCanvasElement.prototype.getContext = function (type, options) {
       if (!this.recorder) {
         const canvas = this;
-        this.recorder = { putImageData: (image, x, y) => draws.push({ image, x, y, canvasWidth: canvas.width, canvasHeight: canvas.height }) };
+        this.recorder = {
+          putImageData: (image, x, y) => {
+            if (window.failDraws) throw new window.DOMException("The source width is 0.", "IndexSizeError");
+            draws.push({ image, x, y, canvasWidth: canvas.width, canvasHeight: canvas.height });
+          },
+        };
         contexts.push({ type, options });
       }
       return this.recorder;
@@ -438,6 +444,12 @@ export async function runPreviewTests({ root, check }) {
     await v.send({ t: "pixels", data: first.subarray(0, 20) });
     check(v.draws.length === draws && wire(v, "drawn").length === answers, "a payload the header rejects draws nothing and is not answered");
 
+    v.window.failDraws = true;
+    await v.send({ t: "pixels", data: pixels(v, { seq: 6, fullWidth: 6, fullHeight: 4 }) });
+    v.window.failDraws = false;
+    check(v.draws.length === draws && wire(v, "drawn").at(-1)?.seq === 6, `a frame the canvas fails to draw is answered all the same (${wire(v, "drawn").at(-1)?.seq})`);
+    check(canvas?.style.display !== "none", "and the canvas keeps the frame it holds");
+
     await v.send(hostIn("running", "panel"));
     check(wire(v, "repaint").length === 1, "a canvas that holds a frame asks for none");
     await v.send(hostIn("building"));
@@ -563,6 +575,40 @@ export async function runPreviewTests({ root, check }) {
     check(wire(v, "paste").at(-1)?.text === "pasted text" && paste.defaultPrevented && keys.value === "", `a paste posts its plain text (${JSON.stringify(wire(v, "paste"))})`);
     check(wire(v, "key").length === n && !shortcut.defaultPrevented, `and Control+V is not forwarded: the host sends the paste shortcut itself (${JSON.stringify(keysFrom(n))})`);
 
+    n = wire(v, "key").length;
+    const insert = await key("keydown", { key: "Insert", code: "Insert", shiftKey: true });
+    const insertPaste = new v.window.Event("paste", { bubbles: true, cancelable: true });
+    insertPaste.clipboardData = { getData: (type) => (type === "text/plain" ? "inserted" : "") };
+    await v.dispatch(keys, insertPaste);
+    await key("keyup", { key: "Insert", code: "Insert", shiftKey: true });
+    check(wire(v, "key").length === n && !insert.defaultPrevented && wire(v, "paste").at(-1)?.text === "inserted", `Shift+Insert pastes, and its keys are not forwarded (${JSON.stringify(keysFrom(n))})`);
+    n = wire(v, "key").length;
+    const copy = await key("keydown", { key: "Insert", code: "Insert", ctrlKey: true });
+    await key("keyup", { key: "Insert", code: "Insert", ctrlKey: true });
+    k = keysFrom(n);
+    check(k.map((x) => x.action).join() === "down,up" && k[0].modifiers === 2 && copy.defaultPrevented, `Control+Insert, a copy, is forwarded (${JSON.stringify(k)})`);
+
+    // A dead key composes in the textarea: the key after it carries the character, once
+    n = wire(v, "key").length;
+    const dead = await key("keydown", { key: "Dead", code: "BracketLeft" });
+    keys.value = "´";
+    await v.dispatch(keys, new v.window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "´" }));
+    await key("keyup", { key: "Dead", code: "BracketLeft" });
+    check(wire(v, "key").length === n && !dead.defaultPrevented, `a dead key is neither forwarded nor prevented, nor is its accent typed (${JSON.stringify(keysFrom(n))})`);
+    const accented = await key("keydown", { key: "é", code: "KeyE" });
+    await v.dispatch(keys, new v.window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "é" }));
+    await key("keyup", { key: "é", code: "KeyE" });
+    k = keysFrom(n);
+    check(
+      k.map((x) => `${x.action}:${x.key}:${x.text}`).join() === "down:é:,char:é:é,up:é:" && accented.defaultPrevented && keys.value === "",
+      `the key after it is down, char and up of the composed character, with no second char (${JSON.stringify(k)})`
+    );
+    n = wire(v, "key").length;
+    keys.value = "🙂";
+    await v.dispatch(keys, new v.window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "🙂" }));
+    k = keysFrom(n);
+    check(k.length === 1 && k[0].action === "char" && k[0].text === "🙂" && keys.value === "", `text that comes with no key, as an emoji picker's, is typed once (${JSON.stringify(k)})`);
+
     keys.blur();
     await tick();
     check(wire(v, "focus").at(-1)?.focused === false, "a blur posts focus false");
@@ -607,6 +653,20 @@ export async function runPreviewTests({ root, check }) {
     r = resizes().at(-1);
     check(r?.width === 800 && r.height === 600 && r.scale === 2, `choosing Fit again posts the area's size (${JSON.stringify(r)})`);
 
+    // A host that starts again opens at its default size: Fit posts the area's size again, once a run
+    await v.send(hostIn("running", "panel"));
+    await wait(150);
+    let posts = resizes().length;
+    await v.send(hostIn("building"));
+    await v.send(hostIn("running", "panel"));
+    await wait(150);
+    r = resizes().at(-1);
+    check(resizes().length === posts + 1 && r.width === 800 && r.height === 600 && r.scale === 2, `a new host run gets Fit's size, the area unchanged (${JSON.stringify(resizes().slice(posts))})`);
+    posts = resizes().length;
+    await v.send(hostIn("running", "panel"));
+    await wait(150);
+    check(resizes().length === posts, "once a run");
+
     const target = v.$(".toolbar select.target");
     const offered = [...(target?.options ?? [])].map((o) => `${o.value}:${o.textContent}`);
     check(JSON.stringify(offered) === '["panel:Native (panel)","native:Native (window)"]', `the target picker offers both targets (${offered.join(", ")})`);
@@ -614,7 +674,10 @@ export async function runPreviewTests({ root, check }) {
     target.value = "native";
     await v.fire(target, "change");
     check(wire(v, "target").length === 1 && wire(v, "target")[0].target === "native" && Object.keys(wire(v, "target")[0]).length === 2, `a change posts target (${JSON.stringify(wire(v, "target"))})`);
+    await v.send(hostIn("building"));
     await v.send({ ...component, target: "native" });
-    check(target.value === "native" && !!v.$(".placeholder"), "a native component selects Native (window) and shows the placeholder");
+    await v.send(hostIn("running", "window"));
+    check(target.value === "native" && !!v.$(".placeholder") && !v.$(".screen"), "a native component selects Native (window) and shows the placeholder");
+    check(observer?.targets.length === 0, "and the screen's cleanup disconnects Fit's observer");
   }
 }

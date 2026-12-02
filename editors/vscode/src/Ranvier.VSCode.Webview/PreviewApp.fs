@@ -233,6 +233,8 @@ type Shared =
       Press: Press
       /// The `code` of the paste shortcut's key while it is down, whose keyup is not forwarded; null for none
       mutable PasteKey: string
+      /// A dead key was pressed: the textarea composes its accent, and the next key carries the character
+      mutable Dead: bool
       /// The preview area's CSS size, floored, as Fit last measured it
       mutable Area: int * int
       /// A Fit resize is due within 100 ms
@@ -489,7 +491,8 @@ let private contextOf (s: Shared) (canvas: Ranvier.Dom.HTMLCanvasElement) : obj 
 
 /// Draws a frame, the whole payload of a `pixels` message, at its rectangle, and answers it with `drawn`. The canvas's
 /// backing size is the full image and its CSS size that over the scale. A frame of another size resizes the canvas
-/// first, which clears it, so the canvas shows again from the next whole frame. A payload the header rejects is ignored.
+/// first, which clears it, so the canvas shows again from the next whole frame. A payload the header rejects is ignored;
+/// a frame the canvas fails to take is answered all the same.
 let private draw (s: Shared) (payload: byte[]) : unit =
     match W.Pixels.header payload with
     | None -> ()
@@ -504,17 +507,28 @@ let private draw (s: Shared) (payload: byte[]) : unit =
 
             let context = contextOf s canvas
 
-            if h.Width > 0 && h.Height > 0 && not (isNull context) then
-                // The rows are read where they lie in the payload, after its header: no copy
-                emitJsStatement
-                    (context, payload, W.Pixels.HeaderSize, h.Width, h.Height, h.X, h.Y)
-                    "$0.putImageData(new ImageData(new Uint8ClampedArray($1.buffer, $1.byteOffset + $2, $3 * $4 * 4), $3, $4), $5, $6)"
+            let drew =
+                if h.Width = 0 || h.Height = 0 then
+                    true
+                elif isNull context then
+                    false
+                else
+                    try
+                        // The rows are read where they lie in the payload, after its header: no copy
+                        emitJsStatement
+                            (context, payload, W.Pixels.HeaderSize, h.Width, h.Height, h.X, h.Y)
+                            "$0.putImageData(new ImageData(new Uint8ClampedArray($1.buffer, $1.byteOffset + $2, $3 * $4 * 4), $3, $4), $5, $6)"
+
+                        true
+                    with _ ->
+                        // A frame the canvas cannot take is still answered below, so the host does not wait on it
+                        false
 
             let scale = if h.ScaleMilli > 0 then float h.ScaleMilli / 1000. else 1.
             let whole = h.X = 0 && h.Y = 0 && h.Width = h.FullWidth && h.Height = h.FullHeight
 
             let shown =
-                if whole then
+                if whole && drew then
                     Some
                         { Width = float h.FullWidth / scale
                           Height = float h.FullHeight / scale }
@@ -567,6 +581,7 @@ let create (_: Setup) () : App =
               Y = 0.
               Clicks = 0 }
           PasteKey = null
+          Dead = false
           Area = (0, 0)
           FitDue = false
           Sized = "" }
@@ -629,15 +644,20 @@ let create (_: Setup) () : App =
                     s.Status.Value <- None
                     s.Note.Value <- ""
                     s.Fault.Value <- None
-                    // A new host run: the canvas holds none of its frames
+                    // A new host run: the canvas holds none of its frames, and the host has no size from Fit
                     s.Frame.Value <- None
                     s.Cursor.Value <- "default"
-                    s.Repainted <- false)
+                    s.Repainted <- false
+                    s.Sized <- "")
 
-            // A canvas with no frame of this run asks for a full one, once: a webview that loads again gets one this way
-            if message.state = "running" && message.surface = "panel" && s.Frame.Value.IsNone && not s.Repainted then
-                s.Repainted <- true
-                request ({| t = "repaint" |}: W.Repaint)
+            if message.state = "running" && message.surface = "panel" then
+                // The first Fit of a run posts, though the area kept its size: a host starts at its default size
+                fitSoon s
+
+                // A canvas with no frame of this run asks for a full one, once: a webview that loads again gets one this way
+                if s.Frame.Value.IsNone && not s.Repainted then
+                    s.Repainted <- true
+                    request ({| t = "repaint" |}: W.Repaint)
         | "status" ->
             batch (fun () ->
                 match s.Status.Value with
@@ -1059,9 +1079,15 @@ let private prints (e: Ranvier.Dom.KeyboardEvent) : bool =
 /// A key the input method takes: it goes to the host as composition, not as keys
 let private composing (e: Ranvier.Dom.KeyboardEvent) : bool = e.isComposing || e.keyCode = 229u
 
-/// Control+V or Meta+V: the browser pastes, and the host sends the paste shortcut itself
+/// Control+V, Meta+V or Shift+Insert: the browser pastes, and the host sends the paste shortcut itself. Control+Insert,
+/// a copy, is a key like any other.
 let private pastes (e: Ranvier.Dom.KeyboardEvent) : bool =
-    (e.ctrlKey || e.metaKey) && not e.altKey && (e.code = "KeyV" || e.key = "v" || e.key = "V")
+    let v = (e.ctrlKey || e.metaKey) && not e.altKey && (e.code = "KeyV" || e.key = "v" || e.key = "V")
+
+    let insert =
+        e.shiftKey && not e.ctrlKey && not e.metaKey && not e.altKey && (e.code = "Insert" || e.key = "Insert")
+
+    v || insert
 
 /// The canvas's and the textarea's style: the frame's CSS size and the host's cursor, or hidden while the canvas holds
 /// no whole frame of this host run
@@ -1154,8 +1180,9 @@ let private screenCanvas: TemplateView<App> =
         ()
     }
 
-/// The keys go down, then the character a key prints, then up; an input method's go as composition, and Control+V's
-/// as the paste. A forwarded key's default is prevented, so the textarea stays empty and Tab keeps the focus.
+/// The keys go down, then the character a key prints, then up; an input method's go as composition, the paste
+/// shortcut's as the paste, and a dead key's not at all: the key after it carries the character it composed. A
+/// forwarded key's default is prevented, so the textarea stays empty and Tab keeps the focus.
 let private screenKeys: TemplateView<App> =
     textarea (
         textarea.ref (fun (a: App) -> a.S.Keys),
@@ -1168,16 +1195,29 @@ let private screenKeys: TemplateView<App> =
         textarea.onFocus (fun (_: App) _ -> request ({| t = "focus"; focused = true |}: W.Focus)),
         textarea.onBlur (fun (_: App) _ -> request ({| t = "focus"; focused = false |}: W.Focus)),
         textarea.onKeydown (fun (a: App) e ->
-            if composing e then ()
-            elif pastes e then a.S.PasteKey <- e.code
-            else
-                e.preventDefault ()
-                request (key "down" e "")
+            let s = a.S
 
-                if prints e then
-                    request (key "char" e e.key)),
+            if composing e then
+                ()
+            elif e.key = "Dead" then
+                // Neither forwarded nor prevented, so the textarea composes the accent
+                s.Dead <- true
+            else
+                // What a dead key left in the textarea goes: this key carries the character it composed
+                if s.Dead then
+                    s.Dead <- false
+                    clearKeys s
+
+                if pastes e then
+                    s.PasteKey <- e.code
+                else
+                    e.preventDefault ()
+                    request (key "down" e "")
+
+                    if prints e then
+                        request (key "char" e e.key)),
         textarea.onKeyup (fun (a: App) e ->
-            if composing e then ()
+            if composing e || e.key = "Dead" then ()
             elif not (isNull a.S.PasteKey) && e.code = a.S.PasteKey then a.S.PasteKey <- null
             else
                 e.preventDefault ()
@@ -1188,16 +1228,19 @@ let private screenKeys: TemplateView<App> =
         textarea.onCompositionend (fun (a: App) e ->
             let text = if isNull e.data then "" else e.data
             request ({| t = "compose"; action = "commit"; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)
+            // An input method that composes a dead key's accent commits the character itself
+            a.S.Dead <- false
             clearKeys a.S),
         textarea.onPaste (fun (a: App) e ->
             e.preventDefault ()
             let text = if isNull e.clipboardData then null else e.clipboardData.getData "text/plain"
             request ({| t = "paste"; text = (if isNull text then "" else text) |}: W.Paste)
             clearKeys a.S),
-        // Text that reaches the textarea past its keys, as an emoji picker's does, is typed, and the textarea empties
+        // Text that reaches the textarea past its keys, as an emoji picker's does, is typed, and the textarea empties. A
+        // dead key's accent waits for the key after it, which carries the character.
         textarea.onInput (fun (a: App) e ->
             match a.S.Keys.Current with
-            | Some keys when not (unbox<Ranvier.Dom.InputEvent> e).isComposing && keys.value <> "" ->
+            | Some keys when not (unbox<Ranvier.Dom.InputEvent> e).isComposing && not a.S.Dead && keys.value <> "" ->
                 let text = keys.value
                 keys.value <- ""
 
