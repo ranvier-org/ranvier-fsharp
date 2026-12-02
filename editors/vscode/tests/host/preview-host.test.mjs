@@ -56,6 +56,7 @@ export function createFakeDotnet() {
             argv: event.argv, pid: event.pid, path: event.path, received: [], connections: 0, child: 0, exited: false,
             send: (message) => order({ send: message }),
             print: (lines) => order({ print: lines }),
+            printErr: (lines) => order({ printErr: lines }),
             drop: () => order({ drop: true }),
             sendMany: (messages) => order({ sendMany: messages }),
             garbage: () => order({ garbage: true }),
@@ -221,7 +222,8 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     const hostsAtLock = dotnet.hosts.length;
     await locked.start(lockedFolder, { ...project, path: join(scratch, "Locked", "Locked.fsproj") }, "Locked.view", "", false);
     await wait(500);
-    check(locked.State === "failed" && locked.Reason === "a preview of this project is running in another window", `a locked harness build fails with the other-window text (${locked.State}: ${locked.Reason})`);
+    const otherWindow = "a preview of this project is already running (another window, or a host left from an earlier session)";
+    check(locked.State === "failed" && locked.Reason === otherWindow, `a locked harness build fails with the already-running text (${locked.State}: ${locked.Reason})`);
     check(builds(lockedFolder) === 1 && dotnet.hosts.length === hostsAtLock, "with no second build and no host");
     check(JSON.stringify(lockedSeen.states) === JSON.stringify(["building", "failed"]), `building, then failed (${lockedSeen.states.join(", ")})`);
     check(locked.Output.includes("Build FAILED."), "the build's output is kept");
@@ -229,7 +231,7 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     // Another build failure is failed with the build's output, and no host either
     dotnet.build = { lines: ["Program.fs(3,1): error FS0039: The value 'x' is not defined. [Preview.Host.fsproj]"], code: 1 };
     await locked.start(lockedFolder, { ...project, path: join(scratch, "Locked", "Locked.fsproj") }, "Locked.view", "", false);
-    check(locked.State === "failed" && locked.Reason !== "a preview of this project is running in another window" && locked.Output.some((l) => l.includes("FS0039")), `another build failure is failed with its output (${locked.Reason})`);
+    check(locked.State === "failed" && locked.Reason !== otherWindow && locked.Output.some((l) => l.includes("FS0039")), `another build failure is failed with its output (${locked.Reason})`);
     dotnet.build = { lines: ["Build succeeded."], code: 0 };
 
     // A host that lingers after close is killed, with its child processes, 2 s after stop
@@ -263,19 +265,46 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     check(newer.Reason === "the project's Ranvier.View is too old for this extension (protocol 0.9)", `a major-0 host names the project's Ranvier.View (${newer.Reason})`);
     await until(() => !isAlive(dotnet.hosts.at(-1).pid), 3000);
 
-    // Exit code 2 (arguments, pipe or project refused): failed with the host's output, no restart
+    // Exit code 2 (the host cannot start or go on): failed with the host's output and, as the reason, the last lines of
+    // its standard error, no restart (review Important 5a). Hmr 0.2.0 prints the reason, then the usage line
     const refused = H.forProject(join(scratch, "Refused", "Refused.fsproj"));
     dotnet.host = { protocol: "1.0" };
+    const refusedProject = { ...project, path: join(scratch, "Refused", "Refused.fsproj") };
     const refusedAt = dotnet.hosts.length;
-    await refused.start(vscode.Uri.file(join(scratch, "Refused-44444444")), { ...project, path: join(scratch, "Refused", "Refused.fsproj") }, "Refused.view", "", false);
+    await refused.start(vscode.Uri.file(join(scratch, "Refused-44444444")), refusedProject, "Refused.view", "", false);
     const refusedFake = dotnet.hosts[refusedAt];
-    refusedFake.print(["[hmr] the pipe name is in use", "[hmr] usage: ..."]);
+    refusedFake.print(["[hmr] warming up"]);
+    refusedFake.printErr(["[hmr] the pipe name is in use", "[hmr] usage: ..."]);
     await until(() => refused.Output.includes("[hmr] usage: ..."));
     refusedFake.exit(2);
     await until(() => refused.State !== "running");
     await wait(500);
     check(refused.State === "failed" && refused.Output.includes("[hmr] the pipe name is in use"), `exit 2 is failed with the host's output (${refused.State})`);
+    check(refused.Reason === "the preview host could not start or go on (exit code 2): [hmr] the pipe name is in use | [hmr] usage: ...", `its reason is the end of its standard error (${refused.Reason})`);
     check(dotnet.hosts.length === refusedAt + 1, "and no restart");
+    // The fixed host ends its standard error with the reason of a failed warm-up, its trace in the log before it
+    const warmAt = dotnet.hosts.length;
+    await refused.start(vscode.Uri.file(join(scratch, "Refused-44444444")), refusedProject, "Refused.view", "", false);
+    const warmFake = dotnet.hosts[warmAt];
+    warmFake.print(["System.InvalidOperationException: FSI did not start", "   at Dev.warm()"]);
+    warmFake.printErr(["[hmr] the warm-up failed, so the host exits: FSI did not start"]);
+    await until(() => refused.Output.some((l) => l.includes("so the host exits")));
+    warmFake.exit(2);
+    await until(() => refused.State !== "running");
+    check(refused.Reason === "the preview host could not start or go on (exit code 2): [hmr] the warm-up failed, so the host exits: FSI did not start", `a failed warm-up's reason is its last line (${refused.Reason})`);
+    // With nothing on standard error, the reason points at the output
+    const quietAt = dotnet.hosts.length;
+    await refused.start(vscode.Uri.file(join(scratch, "Refused-44444444")), refusedProject, "Refused.view", "", false);
+    dotnet.hosts[quietAt].exit(2);
+    await until(() => refused.State !== "running");
+    check(refused.Reason === "the preview host could not start or go on (exit code 2); its output says why", `with no standard error, the output is named (${refused.Reason})`);
+
+    // Exit code 0 the host chose itself: the window was closed (Minor 13)
+    const closedAt = dotnet.hosts.length;
+    await refused.start(vscode.Uri.file(join(scratch, "Refused-44444444")), refusedProject, "Refused.view", "", false);
+    dotnet.hosts[closedAt].exit(0);
+    await until(() => refused.State !== "running");
+    check(refused.State === "stopped" && refused.Reason === "the preview window was closed", `exit code 0 reads as the window closed (${refused.State}: ${refused.Reason})`);
 
     // Any other exit: stopped, with the last 50 lines
     const crashed = H.forProject(join(scratch, "Crashed", "Crashed.fsproj"));

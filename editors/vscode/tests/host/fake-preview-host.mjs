@@ -10,8 +10,8 @@
 // Config: `protocol` (hello's, "1.0" by default), `linger` (ignore `close`), `child` (start a child process that lives
 // until killed), `knobs` (the knobs a `restore` is applied to: a value whose JSON type differs from the knob's kind is
 // rejected, as a host whose props type changed rejects it), `exitAtStart` (exit with that code before listening).
-// Orders: `send` a message, `sendMany` messages in one write, `garbage` (a frame of an unknown kind), `print` lines,
-// `drop` the client's connection, `exit` with a code.
+// Orders: `send` a message, `sendMany` messages in one write, `garbage` (a frame of an unknown kind), `print` lines to
+// stdout, `printErr` lines to stderr, `drop` the client's connection, `exit` with a code.
 import { spawn } from "node:child_process";
 import { unlinkSync } from "node:fs";
 import { connect, createServer } from "node:net";
@@ -111,6 +111,7 @@ function runHost() {
       if (order.sendMany) client?.write(Buffer.concat(order.sendMany.map(encode)));
       if (order.garbage) client?.write(Buffer.from([1, 0, 0, 0, 9, 0]));
       if (order.print) for (const line of order.print) console.log(line);
+      if (order.printErr) for (const line of order.printErr) console.error(line);
       if (order.drop) client?.destroy();
       if (order.exit !== undefined) exit(order.exit);
     }

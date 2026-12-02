@@ -11,9 +11,10 @@ open Ranvier.View.Preview.Protocol
 
 module PP = Rfs.PreviewProtocol
 
-/// Why a harness build failed when another VS Code window's host holds the harness's files (Review Focus 2)
+/// Why a harness build failed when a running host holds the harness's files (Review Focus 2): another VS Code window's,
+/// or one left from an earlier session that a crashed editor did not stop
 [<Literal>]
-let OtherWindow = "a preview of this project is running in another window"
+let OtherWindow = "a preview of this project is already running (another window, or a host left from an earlier session)"
 
 /// What to update when the host's protocol has another major version than this extension's copy; None when it matches
 let versionProblem (protocol: string) : string option =
@@ -49,6 +50,10 @@ let private GraceMs = 2000
 [<Literal>]
 let private KeptLines = 50
 
+/// The lines of standard error an exit with 2 gives as its reason
+[<Literal>]
+let private ReasonLines = 2
+
 /// The restarts allowed in a row from hosts that exit with 3 before their `status ready`: one more is a crash loop,
 /// failed rather than built and started again. A host that was ready and then asks for a restart is not counted.
 [<Literal>]
@@ -67,14 +72,14 @@ let private kindOf (frame: Frame) : string =
         if isNull message then null else message?t
     | Binary _ -> null
 
-/// Runs `command`, giving each line of its stdout and stderr to `onLine`, then its exit code (-1 for a signal or a
-/// process that did not start) to `onEnd`, once. The end waits for the output to close, at most 1 s after the exit:
-/// a process the child started can hold the output open.
-let private runProcess (command: string) (args: string[]) (onLine: string -> unit) (onEnd: int -> unit) : Node.ChildProcess =
+/// Runs `command`, giving each line of its stdout and stderr to `onLine`, with true for a line of stderr, then its exit
+/// code (-1 for a signal or a process that did not start) to `onEnd`, once. The end waits for the output to close, at
+/// most 1 s after the exit: a process the child started can hold the output open.
+let private runProcess (command: string) (args: string[]) (onLine: bool -> string -> unit) (onEnd: int -> unit) : Node.ChildProcess =
     let child = Node.spawn command args
     let mutable ended = false
 
-    let reader (stream: Node.Readable) =
+    let reader (isError: bool) (stream: Node.Readable) =
         let mutable partial = ""
         stream.utf8 ()
 
@@ -83,15 +88,15 @@ let private runProcess (command: string) (args: string[]) (onLine: string -> uni
             partial <- parts[parts.Length - 1]
 
             for i in 0 .. parts.Length - 2 do
-                onLine (parts[i].TrimEnd '\r'))
+                onLine isError (parts[i].TrimEnd '\r'))
 
         fun () ->
             if partial <> "" then
-                onLine (partial.TrimEnd '\r')
+                onLine isError (partial.TrimEnd '\r')
                 partial <- ""
 
-    let flushOut = reader child.stdout
-    let flushErr = reader child.stderr
+    let flushOut = reader false child.stdout
+    let flushErr = reader true child.stderr
     let codeOf (code: obj) = if isNull code then -1 else unbox<int> code
 
     let finish (code: int) =
@@ -103,7 +108,7 @@ let private runProcess (command: string) (args: string[]) (onLine: string -> uni
 
     child.onError (fun error ->
         if not ended then
-            onLine $"{command}: {Node.errorText error}"
+            onLine true $"{command}: {Node.errorText error}"
             finish -1)
 
     child.onClose (fun code -> finish (codeOf code))
@@ -114,8 +119,9 @@ let private runProcess (command: string) (args: string[]) (onLine: string -> uni
 /// ends it. The state (`onState`) is `stopped`, `building`, `starting` (the host runs, before its `hello`), `running`
 /// or `failed`, with `Reason` and the last 50 lines of `Output` saying why it stopped or failed.
 /// <remarks>
-/// The host's exit code decides what follows: 3 rebuilds and starts it again, 2 (arguments, pipe or project refused) is
-/// `failed`, and any other code is `stopped`. The sixth 3 in a row from hosts that never sent `status ready` is
+/// The host's exit code decides what follows: 3 rebuilds and starts it again, 2 (the host cannot start or go on, as for
+/// refused arguments or a failed warm-up) is `failed`, with the last lines of its standard error as the reason, and any
+/// other code is `stopped`, 0 as the window closed. The sixth 3 in a row from hosts that never sent `status ready` is
 /// `failed`. A frame sent before the host's `hello` waits for it, and an `open` waits for its `status ready`: edits
 /// saved during the warm-up are part of the host's starting snapshot. Frames a host did not get when it ended are
 /// dropped; the knob values reach the next host through `restore`.
@@ -128,6 +134,8 @@ type PreviewHost(projectPath: string) =
     // Knob values by component key, then by path: JSON text, as `set` and `restore` carry them
     let memory = Dictionary<string, Dictionary<string, string>>()
     let output = ResizeArray<string>()
+    // The last lines of the running host's standard error: an exit with 2 gives its reason there
+    let errors = ResizeArray<string>()
     let pending = ResizeArray<Frame>()
     let mutable state = "stopped"
     let mutable reason: string = null
@@ -317,7 +325,7 @@ type PreviewHost(projectPath: string) =
             setState "building" null
             let mutable locked = false
 
-            let onLine line =
+            let onLine _ line =
                 if gen = run then
                     if isLockedLine line then
                         locked <- true
@@ -347,6 +355,7 @@ type PreviewHost(projectPath: string) =
             run <- run + 1
             let gen = run
             output.Clear()
+            errors.Clear()
             reader <- FrameReader()
             greeted <- false
             ready <- false
@@ -369,7 +378,17 @@ type PreviewHost(projectPath: string) =
                        "-css" |]
 
             setState "starting" null
-            child <- Some(runProcess "dotnet" args (fun line -> if gen = run then addLine line) (fun code -> if gen = run then exited code))
+            let onLine isError (line: string) =
+                if gen = run then
+                    if isError && line.Trim() <> "" then
+                        errors.Add line
+
+                        if errors.Count > ReasonLines then
+                            errors.RemoveAt 0
+
+                    addLine line
+
+            child <- Some(runProcess "dotnet" args onLine (fun code -> if gen = run then exited code))
             connect gen (Node.pipePath name) (Node.now ())
 
     /// Connects to the host's pipe, every 200 ms until it answers, for 30 s from `since`; again when the connection
@@ -488,7 +507,11 @@ type PreviewHost(projectPath: string) =
             else
                 build ()
         elif code = 2 then
-            setState "failed" "the preview host refused its arguments, its pipe or the project (exit code 2)"
+            // The host could not start or go on, and its standard error ends with the reason (0.2.0 adds the usage line)
+            let why = if errors.Count = 0 then "; its output says why" else ": " + String.concat " | " errors
+            setState "failed" $"the preview host could not start or go on (exit code 2){why}"
+        elif code = 0 then
+            setState "stopped" "the preview window was closed"
         else
             setState "stopped" $"the preview host exited with code {code}"
 
