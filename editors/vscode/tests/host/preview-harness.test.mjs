@@ -41,24 +41,71 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     // The versions: the setting, then the project's own Hmr, then the table's row
     const table = { "Ranvier.View/0.9.0": { hmr: "0.2.0", preview: "0.1.0" }, "Ranvier.View/0.8.0": { hmr: "0.1.5", preview: "0.0.9" } };
     const pick = (p, setting, t = table) => H.hostVersions(p, setting, t);
+    // The Preview version is pinned only beside the Hmr its row pairs it with: with another Hmr, Hmr's own dependency
+    // brings the Preview it was built with (review Important 3)
     const set = pick(project, "9.9.9");
-    check(ok(set) && value(set).hmr === "9.9.9" && value(set).preview === "0.1.0" && value(set).traced === false, "the setting gives the Hmr version, and the row the preview's");
+    check(ok(set) && value(set).hmr === "9.9.9" && !value(set).preview && value(set).traced === false, `the setting gives the Hmr version, and no preview version beside an Hmr that is not the row's (${value(set).preview})`);
+    const setRow = pick(project, "0.2.0");
+    check(ok(setRow) && value(setRow).hmr === "0.2.0" && value(setRow).preview === "0.1.0", "a setting equal to the row's Hmr keeps the row's preview");
     const bare = pick({ ...project, ranvierView: "Ranvier.View/0.7.0" }, "9.9.9");
     check(ok(bare) && value(bare).hmr === "9.9.9" && !value(bare).preview, "the setting with no row leaves the preview version out");
     const ownBare = pick({ ...project, ranvierView: "Ranvier.View/0.7.0", hmr: "Ranvier.View.WebCore.Hmr/0.1.7" }, "");
     check(ok(ownBare) && value(ownBare).hmr === "0.1.7" && !value(ownBare).preview, "the project's own Hmr with no row leaves it out too");
-    const own = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.1.7" }, "");
-    check(ok(own) && value(own).hmr === "0.1.7" && value(own).preview === "0.1.0", "the project's own Hmr, with the row's preview");
+    const own = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.2.3" }, "");
+    check(ok(own) && value(own).hmr === "0.2.3" && !value(own).preview, `the project's own Hmr, not the row's, has no preview version (${value(own).preview})`);
+    const ownRow = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.2.0" }, "");
+    check(ok(ownRow) && value(ownRow).hmr === "0.2.0" && value(ownRow).preview === "0.1.0", "the project's own Hmr equal to the row's keeps the row's preview");
     const row = pick(project, "");
-    check(ok(row) && value(row).hmr === "0.2.0" && value(row).preview === "0.1.0", "else the row of the project's Ranvier.View");
+    check(ok(row) && value(row).hmr === "0.2.0" && value(row).preview === "0.1.0" && value(row).note === "", "else the row of the project's Ranvier.View, with no note");
     const old = pick({ ...project, ranvierView: "Ranvier.View/0.8.0" }, "");
     check(ok(old) && value(old).hmr === "0.1.5" && value(old).preview === "0.0.9", "another row gives its own pair");
     const traced = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.9.0" }, "");
-    check(ok(traced) && value(traced).traced === true && value(traced).hmr === "0.2.0", "a traced project is flagged, and uses the row of its version");
+    check(ok(traced) && value(traced).traced === true && value(traced).hmr === "0.2.0" && value(traced).note === "", "a traced project is flagged, and uses the row of its version");
     const none = pick({ ...project, ranvierView: "Ranvier.View/0.1.0" }, "");
     check(!ok(none) && value(none) === "no preview host is known for Ranvier.View/0.1.0; set ranvier.preview.hostVersion", `no row is an error (${value(none)})`);
     const nothing = pick({ ...project, ranvierView: null }, "");
     check(!ok(nothing), "a project without Ranvier.View is an error too");
+
+    // An Hmr older than the first one with a preview mode (the oldest Hmr of the shipped table) is refused before any
+    // file is written, by its version and the minimum (review Important 2)
+    const shipped = JSON.parse(readFileSync(join(root, "media", "preview-hosts.json"), "utf8"));
+    const before = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.1.3" }, "", shipped);
+    check(
+      !ok(before) && value(before) === "the project references Ranvier.View.WebCore.Hmr 0.1.3, which has no preview mode; update it to 0.2.0 or later, or set ranvier.preview.hostVersion",
+      `a project on Hmr 0.1.3 is told its version and the minimum (${value(before)})`
+    );
+    const tracedBefore = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.9.0", hmr: "Ranvier.View.WebCore.Hmr.Traced/0.1.8" }, "", shipped);
+    check(!ok(tracedBefore) && value(tracedBefore).includes("Ranvier.View.WebCore.Hmr.Traced 0.1.8, which has no preview mode"), `and so is a traced one (${value(tracedBefore)})`);
+    const overridden = pick({ ...project, hmr: "Ranvier.View.WebCore.Hmr/0.1.3" }, "0.2.1", shipped);
+    check(ok(overridden) && value(overridden).hmr === "0.2.1" && !value(overridden).preview, "the setting stands in for an Hmr with no preview mode");
+    const lowSetting = pick(project, "0.1.9", shipped);
+    check(!ok(lowSetting) && value(lowSetting) === "ranvier.preview.hostVersion is 0.1.9, a Ranvier.View.WebCore.Hmr with no preview mode; set it to 0.2.0 or later, or clear it", `a setting with no preview mode is refused too (${value(lowSetting)})`);
+    const local = pick(project, "0.2.0-local.3", shipped);
+    check(ok(local) && value(local).hmr === "0.2.0-local.3" && !value(local).preview, "a prerelease of the minimum is allowed, with no preview version");
+
+    // A Ranvier.View with no row of its own takes the nearest lower row of its major.minor, and says which (Minor 10)
+    const rows = { ...table, "Ranvier.View/0.9.2": { hmr: "0.2.4", preview: "0.1.2" } };
+    const between = pick({ ...project, ranvierView: "Ranvier.View/0.9.1" }, "", rows);
+    check(
+      ok(between) && value(between).hmr === "0.2.0" && value(between).preview === "0.1.0" && value(between).note === "no preview host is listed for Ranvier.View/0.9.1, so the one for Ranvier.View/0.9.0 is used",
+      `0.9.1 takes the row of 0.9.0, and says so (${JSON.stringify(value(between))})`
+    );
+    const above = pick({ ...project, ranvierView: "Ranvier.View/0.9.7" }, "", rows);
+    check(ok(above) && value(above).hmr === "0.2.4" && value(above).note.includes("Ranvier.View/0.9.2"), `0.9.7 takes the nearest lower row, 0.9.2 (${value(above).note})`);
+    const tracedBetween = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.9.1" }, "", rows);
+    check(ok(tracedBetween) && value(tracedBetween).traced && value(tracedBetween).hmr === "0.2.0" && value(tracedBetween).note.includes("Ranvier.View/0.9.0"), "a traced 0.9.1 takes it too");
+    const otherMinor = pick({ ...project, ranvierView: "Ranvier.View/0.10.0" }, "", rows);
+    check(!ok(otherMinor) && value(otherMinor).startsWith("no preview host is known for Ranvier.View/0.10.0"), "another minor takes no row");
+    const onlyHigher = pick({ ...project, ranvierView: "Ranvier.View/0.9.1" }, "", { "Ranvier.View/0.9.2": rows["Ranvier.View/0.9.2"] });
+    check(!ok(onlyHigher), "nor does a higher row of the same minor");
+
+    // The target framework: .NET 10 or later, which the host packages target (Minor 8)
+    const framework = (tfm) => H.frameworkProblem({ ...project, targetFramework: tfm });
+    check(framework("net10.0") == null && framework("net11.0") == null && framework("net10.0-windows") == null, "net10.0 and later are previewable");
+    check(framework("") === "the preview needs a project that targets .NET 10 or later, and App targets no .NET the F# language server knows (a netstandard or .NET Framework project cannot be previewed)", `an empty framework is told (${framework("")})`);
+    check(framework(null)?.startsWith("the preview needs a project that targets .NET 10 or later"), "and so is none");
+    check(framework("net8.0") === "the preview needs a project that targets .NET 10 or later; App targets net8.0", `an older .NET is told (${framework("net8.0")})`);
+    check(!!framework("netstandard2.0") && !!framework("net48"), "and so are netstandard and .NET Framework");
 
     // write: the folder and its files
     const folder = await H.write(rootUri, project, versions);

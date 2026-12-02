@@ -79,14 +79,18 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
     promise {
         let s = PreviewSession.settings ()
 
-        match rootOf uri with
-        | None -> Vs.warn "Open the project's folder first: the preview's files go under it, in .ionide/ranvier/preview."
-        | Some root ->
+        match rootOf uri, PreviewHarness.frameworkProblem project with
+        | None, _ -> Vs.warn "Open the project's folder first: the preview's files go under it, in .ionide/ranvier/preview."
+        | _, Some problem -> Vs.warn problem
+        | Some root, None ->
             let! table = PreviewSession.hostTable ()
 
             match PreviewHarness.hostVersions project s.PreviewHostVersion table with
             | Error message -> Vs.warn message
             | Ok versions ->
+                if versions.note <> "" then
+                    Client.log $"[preview] {versions.note}"
+
                 match! PreviewSession.generate uri c.key root.fsPath with
                 | Error reason -> Vs.warn $"ranvier.preview.generate failed: {reason}"
                 | Ok None -> Vs.info $"The F# language server did not make the props file of {c.label}."

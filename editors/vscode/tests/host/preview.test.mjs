@@ -102,6 +102,8 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const file = vscode.Uri.parse(request.uri).fsPath;
     if (file.startsWith("/src/Lib/")) return { protocol: 1, project: { ...project, path: "/src/Lib/Lib.fsproj", name: "Lib" }, components: [] };
     if (file.startsWith("/src/Old/")) return { protocol: 1, project: { ...project, path: "/src/Old/Old.fsproj", name: "Old", ranvierView: "Ranvier.View/0.1.0" }, components: old };
+    if (file.startsWith("/src/Hmr13/")) return { protocol: 1, project: { ...project, path: "/src/Hmr13/Hmr13.fsproj", name: "Hmr13", hmr: "Ranvier.View.WebCore.Hmr/0.1.3" }, components: [component("Hmr13.view", "view", file, 2)] };
+    if (file.startsWith("/src/Std/")) return { protocol: 1, project: { ...project, path: "/src/Std/Std.fsproj", name: "Std", targetFramework: "" }, components: [component("Std.view", "view", file, 2)] };
     if (request.scope === "project") return { protocol: 1, project, components: [...widgets, ...others] };
     return { protocol: 1, project, components: file === "/src/Widgets.fs" ? widgets : file === "/src/Other.fs" ? others : [] };
   };
@@ -162,6 +164,23 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
 
   // show: the harness and the props file, then the host
   fake.files.set("/ext/media/preview-hosts.json", new Uint8Array(readFileSync(join(root, "media", "preview-hosts.json"))));
+
+  // A project on an Hmr with no preview mode, and one with no .NET framework: a warning, and no harness, props file or
+  // host (review Important 2, Minor 8)
+  const harnessFiles = () => [...fake.files.keys()].filter((k) => k.startsWith("/src/.ionide/ranvier/preview/")).length;
+  for (const [file, key, expected] of [
+    ["file:///src/Hmr13/View.fs", "Hmr13.view", "the project references Ranvier.View.WebCore.Hmr 0.1.3, which has no preview mode; update it to 0.2.0 or later"],
+    ["file:///src/Std/View.fs", "Std.view", "the preview needs a project that targets .NET 10 or later, and Std targets no .NET"],
+  ]) {
+    const filesBefore = harnessFiles();
+    const generatedBefore = generated;
+    const hostsBefore = dotnet.hosts.length;
+    await vscode.commands.executeCommand("ranvier.preview.show", file, key);
+    check(
+      (calls.warnings.at(-1) ?? "").startsWith(expected) && harnessFiles() === filesBefore && generated === generatedBefore && dotnet.hosts.length === hostsBefore && previewPanels().length === 0,
+      `${key} is refused before anything is written (${calls.warnings.at(-1)})`
+    );
+  }
   fake.config["ranvier.preview.stylesheets"] = ["styles/app.css", "App.Styles.sheet", "App.``odd sheet``", "/abs/theme.CSS"];
   fake.config["ranvier.preview.logLimit"] = 50;
   vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });

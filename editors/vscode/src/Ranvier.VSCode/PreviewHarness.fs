@@ -23,13 +23,54 @@ let folderName (projectPath: string) : string =
 
     stem + "-" + hash
 
-/// The version in a `<package id>/<version>` entry of the server's project, or "" without one
-let private versionOf (entry: string) : string =
+/// The versions of the host packages the harness references: Hmr's and Preview's ("" to leave the Preview reference to
+/// Hmr's dependency), whether they are the traced packages, and a note for the log ("" for none)
+type Versions =
+    {| hmr: string
+       preview: string
+       traced: bool
+       note: string |}
+
+/// The package id and the version of a `<package id>/<version>` entry of the server's project, or ("", "") without one
+let private partsOf (entry: string) : string * string =
     if System.String.IsNullOrEmpty entry then
-        ""
+        "", ""
     else
         let slash = entry.IndexOf '/'
-        if slash < 0 then "" else entry.Substring(slash + 1)
+        if slash < 0 then entry, "" else entry.Substring(0, slash), entry.Substring(slash + 1)
+
+let private versionOf (entry: string) : string = snd (partsOf entry)
+
+/// The numbers of a version, its prerelease and build parts left out: [0; 2; 0] for "0.2.0-local.1"
+let private numbers (version: string) : int list =
+    let core = version.Split([| '-'; '+' |]).[0]
+
+    [ for part in core.Split '.' ->
+          match System.Int32.TryParse part with
+          | true, n -> n
+          | _ -> 0 ]
+
+/// Compares two versions by their numbers, a missing number counting as 0
+let private compareVersions (a: string) (b: string) : int =
+    let split (l: int list) =
+        match l with
+        | head :: tail -> head, tail
+        | [] -> 0, []
+
+    let rec go (x: int list) (y: int list) =
+        match x, y with
+        | [], [] -> 0
+        | _ ->
+            let hx, tx = split x
+            let hy, ty = split y
+            let c = compare hx hy
+            if c <> 0 then c else go tx ty
+
+    go (numbers a) (numbers b)
+
+/// The table's keys
+let private keysOf (table: obj) : string[] =
+    if isNull table then [||] else emitJsExpr table "Object.keys($0)"
 
 /// The table's row of a Ranvier.View entry, or null: `{ "hmr": ..., "preview": ... }`
 let private rowOf (table: obj) (key: string) : obj =
@@ -42,51 +83,116 @@ let private field (row: obj) (name: string) : string =
         let v: obj = row?(name)
         if isNull v then "" else string v
 
+/// The key of the row for the Ranvier.View entry `view` (`Ranvier.View/<version>`, or `Ranvier.View.Traced/<version>`,
+/// which takes the untraced row of its version), and whether it is the row of another version: its own, else the
+/// nearest lower `Ranvier.View/` row of the same major and minor version. None without one.
+let private rowKeyOf (table: obj) (view: string) : (string * bool) option =
+    let version = versionOf view
+    let untraced = "Ranvier.View/" + version
+
+    if not (isNull (rowOf table view)) then
+        Some(view, false)
+    elif not (isNull (rowOf table untraced)) then
+        Some(untraced, false)
+    else
+        let wanted = numbers version
+        let majorMinor (n: int list) = List.truncate 2 (n @ [ 0; 0 ])
+
+        keysOf table
+        |> Array.filter (fun key ->
+            key.StartsWith "Ranvier.View/"
+            && majorMinor (numbers (versionOf key)) = majorMinor wanted
+            && compareVersions (versionOf key) version <= 0)
+        |> Array.sortWith (fun a b -> compareVersions (versionOf a) (versionOf b))
+        |> Array.tryLast
+        |> Option.map (fun key -> key, true)
+
+/// The oldest Hmr with a preview mode: the oldest Hmr of the table's rows, or "" for an empty table
+let private minimumHmr (table: obj) : string =
+    keysOf table
+    |> Array.map (fun key -> field (rowOf table key) "hmr")
+    |> Array.filter (fun v -> v <> "")
+    |> Array.sortWith compareVersions
+    |> Array.tryHead
+    |> Option.defaultValue ""
+
 /// The versions of the host packages, in this order: `setting` (`ranvier.preview.hostVersion`) when it is not empty, as
 /// the Hmr version; else the version of the Hmr the project already references; else the row of `table`
-/// (`media/preview-hosts.json`) for the project's Ranvier.View. The preview package's version is the row's, and ""
-/// when no row exists: the setting is never a preview version, and the harness then leaves out its own Preview
-/// reference, so Hmr's dependency brings the Preview it was built with. A traced project (`Ranvier.View.Traced`) uses the row of its version, and the traced
-/// packages. With no Hmr version to choose, the error says so.
-let hostVersions
-    (project: PP.Project)
-    (setting: string)
-    (table: obj)
-    : Result<{| hmr: string; preview: string; traced: bool |}, string> =
+/// (`media/preview-hosts.json`) for the project's Ranvier.View. A Ranvier.View with no row of its own takes the
+/// nearest lower row of its major and minor version, and the note says which. The preview package's version is the
+/// row's only beside the row's Hmr: with another Hmr, or no row, it is "", and the harness leaves out its own Preview
+/// reference, so Hmr's dependency brings the Preview it was built with. A traced project (`Ranvier.View.Traced`) uses
+/// the row of its version, and the traced packages.
+/// <remarks>
+/// The oldest Hmr of the table's rows is the first with a preview mode: an older one, from the project or the setting,
+/// is an error that names it and that minimum, as is the lack of any Hmr version to choose.
+/// </remarks>
+let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<Versions, string> =
     let view: string = project.ranvierView
     let traced = not (isNull view) && view.StartsWith "Ranvier.View.Traced/"
 
-    let row =
-        if System.String.IsNullOrEmpty view then
-            null
-        else
-            let own = rowOf table view
+    let rowKey =
+        if System.String.IsNullOrEmpty view then None else rowKeyOf table view
 
-            if isNull own && traced then
-                rowOf table ("Ranvier.View/" + versionOf view)
-            else
-                own
+    let row =
+        match rowKey with
+        | Some(key, _) -> rowOf table key
+        | None -> null
+
+    let note =
+        match rowKey with
+        | Some(key, true) -> $"no preview host is listed for {view}, so the one for {key} is used"
+        | _ -> ""
 
     let rowHmr = field row "hmr"
-    let rowPreview = field row "preview"
-    let hmr: string = project.hmr
-    let own = versionOf hmr
+    let minimum = minimumHmr table
+    let tooOld (version: string) = minimum <> "" && compareVersions version minimum < 0
+    let ownId, own = partsOf project.hmr
 
-    let missing =
+    let chosen (hmr: string) =
+        Result.Ok
+            {| hmr = hmr
+               preview = (if hmr = rowHmr then field row "preview" else "")
+               traced = traced
+               note = note |}
+
+    if setting <> "" then
+        if tooOld setting then
+            Result.Error
+                $"ranvier.preview.hostVersion is {setting}, a Ranvier.View.WebCore.Hmr with no preview mode; set it to {minimum} or later, or clear it"
+        else
+            chosen setting
+    elif own <> "" then
+        if tooOld own then
+            Result.Error
+                $"the project references {ownId} {own}, which has no preview mode; update it to {minimum} or later, or set ranvier.preview.hostVersion"
+        else
+            chosen own
+    elif rowHmr <> "" then
+        chosen rowHmr
+    else
         let what = if System.String.IsNullOrEmpty view then "a project without Ranvier.View" else view
         Result.Error $"no preview host is known for {what}; set ranvier.preview.hostVersion"
 
-    if setting <> "" then
-        Result.Ok
-            {| hmr = setting
-               preview = rowPreview
-               traced = traced |}
-    elif own <> "" then
-        Result.Ok {| hmr = own; preview = rowPreview; traced = traced |}
-    elif rowHmr <> "" then
-        Result.Ok {| hmr = rowHmr; preview = rowPreview; traced = traced |}
+/// The oldest .NET the host packages target: Ranvier.View.WebCore.Hmr 0.2.0 targets net10.0 alone
+[<Literal>]
+let MinimumNet = 10
+
+/// Why the project's target framework cannot run the preview host, or None when it can: the harness targets the
+/// project's framework, which must be .NET 10 or later. The server gives "" for a project with no .NET framework.
+let frameworkProblem (project: PP.Project) : string option =
+    let tfm = if isNull project.targetFramework then "" else project.targetFramework
+
+    let major: int =
+        emitJsExpr tfm "(m => m ? Number(m[1]) : -1)(/^net(\\d+)\\.\\d+(-[A-Za-z0-9.]+)?$/.exec($0))"
+
+    if major >= MinimumNet then
+        None
+    elif tfm = "" then
+        Some
+            $"the preview needs a project that targets .NET {MinimumNet} or later, and {project.name} targets no .NET the F# language server knows (a netstandard or .NET Framework project cannot be previewed)"
     else
-        missing
+        Some $"the preview needs a project that targets .NET {MinimumNet} or later; {project.name} targets {tfm}"
 
 /// The text as MSBuild reads an item's Include: `%` first, then the characters it would take as syntax
 let private msbuildEscape (text: string) : string =
@@ -119,7 +225,7 @@ let private program =
 /// stylesheet, for one), which a function that reads a file beside the assembly needs. The previewed project's
 /// reference carries `RanvierPreview` metadata, which marks its output among the resolved references: MSBuild adds the
 /// project's own project references there too, and their assemblies are in its output folder already.
-let private projectText (project: PP.Project) (versions: {| hmr: string; preview: string; traced: bool |}) =
+let private projectText (project: PP.Project) (versions: Versions) =
     let suffix = if versions.traced then ".Traced" else ""
     // With no preview version the Hmr package's own dependency brings the Preview it was built with
     let previewLine =
@@ -182,7 +288,7 @@ let private projectText (project: PP.Project) (versions: {| hmr: string; preview
 let write
     (root: Uri)
     (project: PP.Project)
-    (versions: {| hmr: string; preview: string; traced: bool |})
+    (versions: Versions)
     : JS.Promise<Uri> =
     let top = Uri.joinPath (root, [| ".ionide"; "ranvier"; "preview" |])
     let folder = Uri.joinPath (top, [| folderName project.path |])

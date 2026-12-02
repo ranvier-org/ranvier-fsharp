@@ -364,6 +364,9 @@ let restart () : JS.Promise<unit> =
             match PreviewHarness.hostVersions s.Project (settings ()).PreviewHostVersion table with
             | Error message -> Vs.warn message
             | Ok versions ->
+                if versions.note <> "" then
+                    Client.log $"[preview] {versions.note}"
+
                 let! folder = PreviewHarness.write s.Root s.Project versions
 
                 // A host started for a closed session would run with no panel until VS Code closes
