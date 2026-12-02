@@ -4,11 +4,11 @@
 /// <remarks>
 /// A webview loads again each time it is shown, and a message posted before its script says `ready` is lost. So nothing
 /// is posted until then, and each `ready` gets what was kept: the component, the host's state, the last status and the
-/// last note on it, the knobs (with the values set since), the unresolved stylesheets, the last fault, the host's cursor,
-/// then the log in one message. The log
-/// is kept as the view keeps it: identical calls in a row are one row with a count, the last `limit` rows are kept, and
-/// no call is kept or posted while the view has it paused. A frame of pixels is posted as it comes, to a webview that is
-/// ready, and kept nowhere: the host paints the next, and a webview that loads asks for a repaint itself.
+/// last note on it, the knobs (with the values set since), the unresolved stylesheets, the last fault, the host's
+/// cursor, then the log in one message. The log is kept as the view keeps it: identical calls in a row are one row with
+/// a count, the last `limit` rows are kept, and no call is kept or posted while the view has it paused. A frame of
+/// pixels is posted as it comes, to a webview that is ready, and kept nowhere: the host paints the next, and a webview
+/// that loads asks for a repaint itself.
 /// </remarks>
 module Ranvier.VSCode.PreviewPanel
 

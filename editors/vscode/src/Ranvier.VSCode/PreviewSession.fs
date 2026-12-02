@@ -102,7 +102,8 @@ let target () : string =
 /// Readies `host` for its next `start`: it paints for the panel when the target is `panel` and the Hmr `hmr` takes
 /// `-panel`; an older Hmr gets nothing new, and its host opens a window
 let prepare (host: PreviewHost.PreviewHost) (hmr: string) : unit =
-    host.Panel <- target () = "panel" && PreviewHarness.panelHost hmr
+    host.WantsPanel <- target () = "panel"
+    host.Panel <- host.WantsPanel && PreviewHarness.panelHost hmr
 
 /// The props file of the component `key` in the harness `folder`
 let propsFileOf (folder: Uri) (key: string) : string =
@@ -336,6 +337,14 @@ let private onStatus (s: Session) (status: W.Status) : unit =
                 | None -> ()
     | _ -> ()
 
+/// The panel's message for the host's `status`, with `detail` as its detail
+let private statusOf (status: W.Status) (detail: string) : ToPanel =
+    {| toPanel "status" with
+        state = status.state
+        ms = status.ms
+        diagnostics = status.diagnostics
+        detail = detail |}
+
 /// A status's detail with the note that the preview opens in a window, as the host's own notes follow its detail
 let private noWindowNote (hmr: string) (detail: string) : string =
     let note = $"the preview opens in a window because this host (Hmr {hmr}) predates panel frames"
@@ -352,24 +361,14 @@ let private received (s: Session) (frame: W.Frame) : unit =
             | "status" ->
                 let status = unbox<W.Status> m
 
-                PreviewPanel.post
-                    {| toPanel "status" with
-                        state = status.state
-                        ms = status.ms
-                        diagnostics = status.diagnostics
-                        detail = status.detail |}
+                PreviewPanel.post (statusOf status status.detail)
 
                 onStatus s status
                 s.HostFault <- false
 
                 // A host that predates panel frames opens a window: told once it is ready, as a note on its status
-                if status.state = "ready" && target () = "panel" && not s.Host.Panel then
-                    PreviewPanel.post
-                        {| toPanel "status" with
-                            state = status.state
-                            ms = status.ms
-                            diagnostics = status.diagnostics
-                            detail = noWindowNote s.Hmr status.detail |}
+                if status.state = "ready" && s.Host.StartedInWindow then
+                    PreviewPanel.post (statusOf status (noWindowNote s.Hmr status.detail))
             | "knobs" ->
                 PreviewPanel.post
                     {| toPanel "knobs" with
@@ -382,8 +381,8 @@ let private received (s: Session) (frame: W.Frame) : unit =
                 s.HostFault <- true
                 PreviewPanel.post {| toPanel "fault" with message = m?message |}
             | "hello" -> s.Surface <- (if isNull m?surface then "window" else string m?surface)
-            | "cursor" -> PreviewPanel.postCursor (string m?cursor)
-            | "clipboard" ->
+            | "cursor" when jsTypeof m?cursor = "string" -> PreviewPanel.postCursor (string m?cursor)
+            | "clipboard" when jsTypeof m?text = "string" ->
                 Exports.env.clipboard.writeText (string m?text)
                 |> Vs.toPromise
                 |> Promise.catch (fun error -> Client.log $"[preview] the clipboard was not written: {Node.errorText (box error)}")

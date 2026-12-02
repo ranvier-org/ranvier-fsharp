@@ -812,9 +812,15 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       // The setting's native, with a panel-capable Hmr: no -panel
       fake.config["ranvier.preview.target"] = "native";
       reconfigure();
-      check(!(await restartHost()).argv.includes("-panel"), "target native in the setting passes no -panel");
+      const windowed = await restartHost();
+      check(!windowed.argv.includes("-panel"), "target native in the setting passes no -panel");
       delete fake.config["ranvier.preview.target"];
       reconfigure();
+      // The setting changed to panel with no restart: the host that runs is a window by choice, and no note says otherwise
+      const notesAt = noted().length;
+      windowed.send(ready);
+      await wait(150);
+      check(noted().length === notesAt, "no note on a window host after the setting changed without a restart");
       h = await restartHost();
       check(h.argv.includes("-panel"), "and the default passes it again");
       const noteCount = noted().length;
@@ -867,6 +873,41 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       await until(() => dotnet.hosts.at(-1) !== n, 5000);
       n = dotnet.hosts.at(-1);
       check(n.argv.includes("-panel"), "and target panel restarts it with -panel again");
+
+      // A target that is neither is ignored; a cursor with no cursor and a clipboard with no text are too
+      const hostsAtBad = dotnet.hosts.length;
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "browser" });
+      shown.webview.onDidReceiveMessage.fire({ t: "target" });
+      n.send({ t: "cursor" });
+      n.send({ t: "clipboard" });
+      n.send({ t: "cursor", cursor: 4 });
+      await wait(300);
+      const clipboardBefore = calls.clipboard;
+      check(dotnet.hosts.length === hostsAtBad, "a target message with another value restarts nothing");
+      check(calls.clipboard === "copied text" && calls.clipboard === clipboardBefore, `a clipboard with no text writes nothing (${calls.clipboard})`);
+      check(!shown.posted.some((m) => m.t === "cursor" && typeof m.cursor !== "string"), "and a cursor with no name reaches nobody");
+
+      // A restart that fails (an Hmr with no preview mode) leaves the host and the note as they were
+      fake.config["ranvier.preview.hostVersion"] = "0.1.0";
+      reconfigure();
+      const notesBeforeFail = noted().length;
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "native" });
+      await wait(300);
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "panel" });
+      await wait(300);
+      n.send(ready);
+      await wait(150);
+      check(dotnet.hosts.at(-1) === n && noted().length === notesBeforeFail, "a failed restart adds no note");
+      fake.config["ranvier.preview.hostVersion"] = "0.5.0";
+      reconfigure();
+
+      // Input with no host connected is dropped
+      n.exit(0);
+      await until(() => n.exited, 3000);
+      const hostsAtExit = dotnet.hosts.length;
+      shown.webview.onDidReceiveMessage.fire({ t: "mouse", action: "move", x: 777, y: 1, button: -1, clicks: 0, modifiers: 0 });
+      await wait(200);
+      check(dotnet.hosts.length === hostsAtExit && !n.received.some((m) => m.x === 777), "input with no host connected is dropped");
 
       delete fake.config["ranvier.preview.hostVersion"];
       reconfigure();

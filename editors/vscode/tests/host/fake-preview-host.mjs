@@ -11,8 +11,9 @@
 // until killed), `knobs` (the knobs a `restore` is applied to: a value whose JSON type differs from the knob's kind is
 // rejected, as a host whose props type changed rejects it), `exitAtStart` (exit with that code before listening).
 // A `protocol` of "1.1" adds `surface` to hello: "panel" when the host was started with -panel, else "window".
-// Orders: `send` a message, `sendMany` messages in one write, `sendBinary` the bytes as one binary frame, `garbage` (a frame of an unknown kind), `print` lines to
-// stdout, `printErr` lines to stderr, `drop` the client's connection, `exit` with a code.
+// Orders: `send` a message, `sendMany` messages in one write, `sendBinary` the bytes as one binary frame, `garbage`
+// (a frame of an unknown kind), `print` lines to stdout, `printErr` lines to stderr, `drop` the client's connection,
+// `exit` with a code.
 import { spawn } from "node:child_process";
 import { unlinkSync } from "node:fs";
 import { connect, createServer } from "node:net";
