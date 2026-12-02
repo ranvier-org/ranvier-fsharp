@@ -120,6 +120,9 @@ const ids = {
   // The host selects
   await v.send({ tag: "select", select: ids.log });
   check(v.$(`.node[data-id="${ids.log}"]`).classList.contains("selected"), "a select message selects");
+  const logHeadings = v.$$(".selected h3").map((h) => h.textContent);
+  check(logHeadings.includes("From") && !logHeadings.includes("To"), "a leaf effect shows From and omits empty To");
+  check(v.$(".edge.edge-writes")?.getAttribute("marker-end") === "url(#arrow-write)", "write edges carry the write arrowhead");
 
   await v.send({ tag: "error", message: "The Ranvier analysis is off." });
   check(v.$(".error")?.textContent === "The Ranvier analysis is off.", "an error shows");
@@ -262,6 +265,26 @@ const shift = (g, by) => {
   const near = await draw(600);
   check(all.drawn === 2000 && near.drawn > 0 && near.drawn < 600, `all of it, then a neighbourhood (${all.drawn}, ${near.drawn})`);
   check(near.ms < all.ms, `a neighbourhood of 2000 vertices draws faster than all of them (${near.ms.toFixed(0)} ms vs ${all.ms.toFixed(0)} ms)`);
+}
+
+{
+  // Multi-write definitions render as a grouped container, compact member labels, and sibling links in the side panel
+  const wA = { ...graph.writes[0], id: "w:/src/App.fs:20:4:20:14", definition: "resize", at: { file: "/src/App.fs", line: 20, column: 4, endLine: 20, endColumn: 14 } };
+  const wB = { ...graph.writes[0], id: "w:/src/App.fs:21:4:21:14", definition: "resize", at: { file: "/src/App.fs", line: 21, column: 4, endLine: 21, endColumn: 14 } };
+  const feedback = { ...graph.writes[0], id: "w:/src/App.fs:9:20:9:30", definition: "loop", writer: ids.log, at: { file: "/src/App.fs", line: 9, column: 20, endLine: 9, endColumn: 30 } };
+  const groupedGraph = { ...graph, writes: [wA, wB, feedback], hazards: [] };
+  const v = start(undefined);
+  await tick();
+  await v.send({ tag: "graph", graph: groupedGraph, options, fit: true });
+  const grp = v.$('.group[data-group="resize"]');
+  check(!!grp && grp.classList.contains("kind-write"), "grouped writes draw a write group container");
+  check(v.$(`.node[data-id="${wA.id}"] text`)?.textContent?.includes(":20"), "grouped write shows compact line label");
+  check(v.$(".edge.back")?.getAttribute("marker-end") === "url(#arrow-back)", "feedback edges carry the back arrowhead");
+  v.$(`.node[data-id="${wA.id}"]`).dispatchEvent(new v.window.MouseEvent("click", { bubbles: true }));
+  await tick();
+  const headings = v.$$(".selected h3").map((h) => h.textContent);
+  check(!headings.includes("From") && headings.includes("To") && headings.includes("Also in resize"), `grouped write side panel sections (${headings.join(", ")})`);
+  check(v.$$(".selected .links.siblings li").length === 1, "sibling write is listed under Also in resize");
 }
 
 console.log(`webview: ${passes} passed, ${failures} failed`);

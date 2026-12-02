@@ -91,6 +91,12 @@ type Vertex =
     { Id: string
       Kind: VertexKind
       Label: string
+      /// Compact label inside a multi-member group container (e.g. ":22 → width" under "resize")
+      MemberLabel: string
+      /// Shared key for source-grouped vertices (writes of one definition or adjacent top-level lines; fields of one holder), or ""
+      Group: string
+      /// Heading shown on a multi-member group container, or ""
+      GroupLabel: string
       At: P.Range
       Project: string
       /// Short notes on what the graph cannot see or proves about it, in display order
@@ -195,6 +201,73 @@ let private writeFlags (w: P.Write) =
 let writeLabel (w: P.Write) : string =
     if isSet w.definition then $"{w.definition} :{w.at.line}" else $"write :{w.at.line}"
 
+/// Compact label for a write inside a group box whose header already names the definition or line range
+let private writeMemberLabel (byId: IReadOnlyDictionary<string, Vertex>) (sameLineGroup: bool) (w: P.Write) : string =
+    let known =
+        items w.targets
+        |> Array.choose (fun id ->
+            match byId.TryGetValue id with
+            | true, v -> Some v.Label
+            | _ -> None)
+
+    let loc = if sameLineGroup then $":{w.at.line}:{w.at.column}" else $":{w.at.line}"
+
+    match known.Length with
+    | 1 -> $":{w.at.line} → {known[0]}"
+    | k when k > 1 -> $":{w.at.line} → {known[0]} +{k - 1}"
+    | _ when w.targetUnknown -> $"{loc} → ?"
+    | _ -> loc
+
+/// Assigns group keys and headers to writes: by (file, writer, definition) when named, else by contiguous top-level source lines
+let private writeGroups (writes: P.Write[]) : (string * string * bool)[] =
+    let result = Array.create writes.Length ("", "", false)
+    let unnamed = ResizeArray<int * string * string * P.Write>()
+
+    for i in 0 .. writes.Length - 1 do
+        let w = writes[i]
+        let fk = if isNull w.at.file then "" else w.at.file.ToLowerInvariant()
+        let wk = if isSet w.writer then w.writer else ""
+
+        if isSet w.definition then
+            result[i] <- ($"w\u0000{fk}\u0000{wk}\u0000d:{w.definition}", w.definition, false)
+        else
+            unnamed.Add(i, fk, wk, w)
+
+    let sortedUnnamed =
+        unnamed
+        |> Seq.sortBy (fun (i, fk, wk, w) -> fk, wk, w.at.line, w.at.column, i)
+        |> Array.ofSeq
+
+    let mutable k = 0
+
+    while k < sortedUnnamed.Length do
+        let i0, fk0, wk0, w0 = sortedUnnamed[k]
+        let startLine = w0.at.line
+        let mutable endLine = max w0.at.line w0.at.endLine
+        let mutable j = k + 1
+
+        while j < sortedUnnamed.Length && (
+            let _, fk, wk, w = sortedUnnamed[j]
+            fk = fk0 && wk = wk0 && w.at.line <= endLine + 1) do
+            let _, _, _, w = sortedUnnamed[j]
+            endLine <- max endLine (max w.at.line w.at.endLine)
+            j <- j + 1
+
+        if j - k >= 2 then
+            let sameLine = startLine = endLine
+            let key = $"w\u0000{fk0}\u0000{wk0}\u0000l:{startLine}"
+            let header = if sameLine then $"writes :{startLine}" else $"writes :{startLine}–{endLine}"
+
+            for m in k .. j - 1 do
+                let idx, _, _, _ = sortedUnnamed[m]
+                result[idx] <- (key, header, sameLine)
+        else
+            result[i0] <- ("", "", false)
+
+        k <- j
+
+    result
+
 /// Decodes a ranvier.graph answer. Edges whose ends were left out (truncation, or a write elsewhere) are dropped.
 let ofWire (shown: Shown) (g: P.Graph) : Graph =
     let hazards = items g.hazards
@@ -215,10 +288,15 @@ let ofWire (shown: Shown) (g: P.Graph) : Graph =
     for n in items g.nodes do
         match VertexKind.ofName n.kind with
         | Some kind ->
+            let label = if isSet n.label then n.label else n.name
+
             add
                 { Id = n.id
                   Kind = kind
-                  Label = if isSet n.label then n.label else n.name
+                  Label = label
+                  MemberLabel = label
+                  Group = ""
+                  GroupLabel = ""
                   At = n.at
                   Project = n.project
                   Flags = nodeFlags n
@@ -229,11 +307,20 @@ let ofWire (shown: Shown) (g: P.Graph) : Graph =
     let writes = items g.writes
 
     if shown.Writes then
-        for w in writes do
+        let groups = writeGroups writes
+
+        for i in 0 .. writes.Length - 1 do
+            let w = writes[i]
+            let groupKey, groupLabel, sameLine = groups[i]
+            let label = writeLabel w
+
             add
                 { Id = w.id
                   Kind = VertexKind.Write
-                  Label = writeLabel w
+                  Label = label
+                  MemberLabel = writeMemberLabel byId sameLine w
+                  Group = groupKey
+                  GroupLabel = groupLabel
                   At = w.at
                   Project = w.project
                   Flags = writeFlags w
@@ -244,10 +331,17 @@ let ofWire (shown: Shown) (g: P.Graph) : Graph =
 
     if shown.Fields then
         for f in fields do
+            let label = $"{f.holder}.{f.field}"
+            let hasHolder = isSet f.holder
+            let pKey = if isNull f.project then "" else f.project
+
             add
                 { Id = f.id
                   Kind = VertexKind.Field
-                  Label = $"{f.holder}.{f.field}"
+                  Label = label
+                  MemberLabel = if hasHolder && isSet f.field then $".{f.field}" else label
+                  Group = if hasHolder then $"f\u0000{pKey}\u0000{f.holder}" else ""
+                  GroupLabel = if hasHolder then f.holder else ""
                   At = f.at
                   Project = f.project
                   Flags = [ if f.unknown then "unknown contents" ]

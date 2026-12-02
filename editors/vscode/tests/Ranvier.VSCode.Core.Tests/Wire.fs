@@ -33,7 +33,7 @@ let read (source: P.Node) (reader: P.Node) (must: bool) : P.Read =
        reader = reader.id
        must = must |}
 
-let write (line: int) (targets: P.Node list) (writer: P.Node option) : P.Write =
+let writeIn (definition: string) (line: int) (targets: P.Node list) (writer: P.Node option) : P.Write =
     let at = range line 4
 
     {| id = P.writeId at
@@ -51,10 +51,13 @@ let write (line: int) (targets: P.Node list) (writer: P.Node option) : P.Write =
        mayRunUnseen = false
        posted = false
        readBefore = [||]
-       definition = "bump"
+       definition = definition
        value = "always differs"
        valueReads = [||]
        valueOpaque = false |}
+
+let write (line: int) (targets: P.Node list) (writer: P.Node option) : P.Write =
+    writeIn "bump" line targets writer
 
 let field (line: int) (nodes: P.Node list) : P.Field =
     let at = range line 4

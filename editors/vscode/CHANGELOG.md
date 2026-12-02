@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2
+
+The reactive graph layout, side panel and Explorer tree:
+
+- writes of one definition or contiguous top-level lines, and fields of one holder type, stay
+  together in source order inside a labelled group box instead of interleaving across a layer;
+- Mermaid and Graphviz DOT exports cluster those source groups into subgraphs;
+- disconnected subgraphs lay out in reading-order bands (wrapping into shelves on large graphs);
+- multi-layer forward edges pass through reserved corridors, feedback edges loop clear of spanned
+  columns, and multi-edge ports stagger along box sides;
+- write and feedback arrows match their edge colours, the side panel lists sibling writes under
+  **Also in …** and omits empty **From** / **To** sections, and the Explorer tree shows each
+  write's target without repeating its line number.
+
 ## 0.1.1
 
 The Marketplace listing: an icon, a banner, a shorter description and screenshots in the README. The extension itself is unchanged.
