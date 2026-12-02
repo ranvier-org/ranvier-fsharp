@@ -404,6 +404,39 @@ export async function runPreviewHostTests({ vscode, check, dotnet }) {
     check(r4.count === "9" && !("label" in r4) && !("size" in r4), `after status ready, a knobs replaces them (${JSON.stringify(r4)})`);
     await guarded.stop();
 
+    // Knob values are kept per component key: A, then B, then A again in one running host restores A's values after the
+    // `applied` of its open, and the knobs the open sends first (A's defaults) do not replace them (review Minor 5)
+    const reopen = H.forProject(join(scratch, "Reopen", "Reopen.fsproj"));
+    const reopenSeen = watch(reopen);
+    const countKnob = { ...knobs[0], value: "3" };
+    dotnet.host = { protocol: "1.0", knobs: [countKnob] };
+    const reopenAt = dotnet.hosts.length;
+    await reopen.start(vscode.Uri.file(join(scratch, "Reopen-16161616")), { ...project, path: join(scratch, "Reopen", "Reopen.fsproj") }, "A.view", "", false);
+    const r1 = dotnet.hosts[reopenAt];
+    r1.sendMany([{ t: "knobs", key: "A.view", items: [countKnob], stylesheets: [] }, ready]);
+    await until(() => reopen.Ready);
+    reopen.send(json({ t: "set", path: "count", value: "8" }));
+    reopen.send(json({ t: "open", key: "B.view", file: "" }));
+    await until(() => r1.received.some((m) => m.t === "open"));
+    r1.sendMany([{ t: "knobs", key: "B.view", items: [knobs[1]], stylesheets: [] }, { t: "status", state: "applied", ms: 5, diagnostics: [], detail: "open: opened B.view in 3.0 ms" }]);
+    await until(() => reopenSeen.messages.some((m) => m.t === "status" && m.ms === 5));
+    await wait(100);
+    check(!r1.received.some((m) => m.t === "restore"), "an open of a key with no values remembered sends no restore");
+    reopen.send(json({ t: "open", key: "A.view", file: "" }));
+    await until(() => r1.received.filter((m) => m.t === "open").length === 2);
+    r1.sendMany([{ t: "knobs", key: "A.view", items: [countKnob], stylesheets: [] }, { t: "status", state: "applied", ms: 6, diagnostics: [], detail: "open: opened A.view, mounted in 2.0 ms" }]);
+    await until(() => r1.received.some((m) => m.t === "restore"), 2000);
+    const reopened = r1.received.find((m) => m.t === "restore");
+    check(reopened?.key === "A.view" && JSON.stringify(reopened.values) === JSON.stringify([{ path: "count", value: "8" }]), `after the applied of A's open, its values are restored (${JSON.stringify(reopened)})`);
+    // The host answers the restore with A's knobs; a restart of the host then restores them again
+    await until(() => reopenSeen.messages.filter((m) => m.t === "knobs" && m.key === "A.view").length === 3);
+    r1.exit(3);
+    await until(() => dotnet.hosts.length > reopenAt + 1 && dotnet.hosts[reopenAt + 1].received.length > 0);
+    const r2 = dotnet.hosts[reopenAt + 1].received[0];
+    check(r2?.t === "restore" && r2.key === "A.view" && r2.values?.[0]?.value === "8", `and stay remembered: the next host gets them (${JSON.stringify(r2)})`);
+    await reopen.stop();
+    dotnet.host = { protocol: "1.0" };
+
     // A frame this extension cannot read drops the connection and fails the host, killed at once (this one would
     // linger after a close)
     const garbled = H.forProject(join(scratch, "Garbled", "Garbled.fsproj"));

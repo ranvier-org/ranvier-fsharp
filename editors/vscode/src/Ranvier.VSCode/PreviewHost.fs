@@ -160,8 +160,11 @@ type PreviewHost(projectPath: string) =
     // This process has sent `status ready`
     let mutable wasReady = false
     // The key of the `restore` this process got, until its `status ready`: until then a `knobs` of that key can predate
-    // the restore, and does not replace the values restored
+    // the restore, and does not replace the values restored. Also the key of an `open` with values remembered, until
+    // the `applied` of that open sends them in a `restore`.
     let mutable restoring: string = null
+    // The key of an `open` sent with values remembered, whose `restore` goes after the open's `applied`
+    let mutable reopening: string = null
     // One more for each `start` and `stop`: a start that waited for the old process goes on only if none came after it
     let mutable calls = 0
     let mutable starting: (unit -> unit) list = []
@@ -221,6 +224,14 @@ type PreviewHost(projectPath: string) =
                 | "open" ->
                     openKey <- string message?key
                     openFile <- string message?file
+
+                    // The open mounts the component from its defaults, and sends their knobs: the values remembered
+                    // are kept from them, and restored once the open has applied
+                    match memory.TryGetValue openKey with
+                    | true, values when values.Count > 0 ->
+                        reopening <- openKey
+                        restoring <- openKey
+                    | _ -> reopening <- null
                 | _ -> ()
         | Binary _ -> ()
 
@@ -366,6 +377,7 @@ type PreviewHost(projectPath: string) =
             wasReady <- false
             restoreDue <- true
             restoring <- null
+            reopening <- null
             let name = "ranvier-preview-" + Node.randomHex 8
 
             let args =
@@ -488,6 +500,20 @@ type PreviewHost(projectPath: string) =
                 restoring <- null
 
             safely (fun () -> messages.Trigger frame)
+
+            // The `applied` of an open whose key has values remembered: they go to the host now, and the knobs that
+            // answer them are remembered again
+            let detail: string = if isNull message?detail then "" else string message?detail
+
+            if string message?state = "applied" && detail.StartsWith "open:" && not (isNull reopening) && reopening = openKey then
+                let key = reopening
+                reopening <- null
+                restoring <- null
+
+                match restoreFrame key with
+                | Some restore -> write restore
+                | None -> ()
+
             flush ()
         | "knobs"
         | "knob" ->
