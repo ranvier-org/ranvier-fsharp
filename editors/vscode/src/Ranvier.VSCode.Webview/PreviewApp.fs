@@ -169,7 +169,10 @@ type Shared =
       Missing: Signal<P.Missing[]>
       Limit: Signal<int>
       Host: Signal<ToPanel option>
+      /// The last status that is not a note on the one before it
       Status: Signal<ToPanel option>
+      /// What the last note on `Status` adds to its detail: "" for none
+      Note: Signal<string>
       Fault: Signal<ToPanel option>
       Knobs: Signal<W.KnobInfo[]>
       Sheets: Signal<string[]>
@@ -205,10 +208,11 @@ type DiagnosticRow =
 
 type NoteRow = { Key: string; Text: string }
 
-/// What the status line says
+/// What the status line says: a headline, its detail, a note on it, the diagnostics and the host's output
 type StatusView =
     { Text: string
       Detail: string
+      Note: string
       Css: string
       Diagnostics: DiagnosticRow[]
       Output: string[]
@@ -285,22 +289,47 @@ let private appendLog (s: Shared) (message: ToPanel) : LogRow[] =
 let private callText (row: LogRow) =
     if row.Args.Length = 0 then row.Path else row.Path + " " + String.concat " " row.Args
 
-/// What an applied status says: the reload path its detail starts with, and the time
+/// What an applied status says: the reload path its detail starts with, and the time. An open's headline is the part
+/// that says `opened <key> ...`, up to the next `;`, wherever it is in the detail (0.2.0 can put `eval N props files;`
+/// first, and the fixed host puts notes after it); the rest of the detail stays the detail.
 let private appliedText (ms: string) (detail: string) : string * string =
     let detail = if isNull detail then "" else detail
     let colon = detail.IndexOf ": "
     let path, rest = if colon > 0 then detail.Substring(0, colon), detail.Substring(colon + 2) else "", detail
+    let opened = rest.IndexOf "opened "
 
     match path with
     | "patch" -> $"Patched in {ms} ms", rest
     | "remount" -> $"Remounted in {ms} ms", rest
-    | "open" when rest.StartsWith "opened " -> "Opened " + rest.Substring 7, ""
+    | "open" when opened = 0 || (opened > 0 && (rest[opened - 1] = ' ' || rest[opened - 1] = ';')) ->
+        let from = rest.Substring opened
+        let semi = from.IndexOf ';'
+        let headline = if semi < 0 then from else from.Substring(0, semi)
+        let after = if semi < 0 then "" else from.Substring(semi + 1)
+        let before = rest.Substring(0, opened)
+        let trim (part: string) = part.Trim().TrimStart([| ';'; ' ' |]).TrimEnd([| ';'; ' ' |])
+
+        let others =
+            [ trim before; trim after ] |> List.filter (fun part -> part <> "") |> String.concat "; "
+
+        "Opened " + headline.Substring(7).Trim(), others
     | _ -> $"Applied in {ms} ms", detail
+
+/// The rows of a status's diagnostics: a link for an entry with a position, else its text
+let private diagnosticRows (diagnostics: string[]) : DiagnosticRow[] =
+    [| for i, entry in Array.indexed (if isNull diagnostics then [||] else diagnostics) ->
+           match PreviewWire.diagnosticAt entry with
+           | Some((file, _, _) as at) ->
+               { Key = $"{i}"
+                 Text = fileName file + entry.Substring file.Length
+                 At = Some at }
+           | None -> { Key = $"{i}"; Text = entry; At = None } |]
 
 let private statusOf (s: Shared) : StatusView =
     let view text detail css =
         { Text = text
           Detail = (if isNull detail then "" else detail)
+          Note = ""
           Css = css
           Diagnostics = [||]
           Output = [||]
@@ -324,27 +353,23 @@ let private statusOf (s: Shared) : StatusView =
         | None -> view (if host.IsNone then "Starting the preview…" else "Waiting for the host…") "" "busy"
         | Some status ->
             let ms = string (Math.Round status.ms)
+            // The diagnostics are listed: a detail that repeats their text (Hmr 0.2.0's) shows the rest alone
+            let detail = PreviewWire.detailBeside status.detail status.diagnostics
 
-            match status.state with
-            | "ready" -> view "Ready" status.detail "ready"
-            | "applied" ->
-                let text, detail = appliedText ms status.detail
-                view text detail "applied"
-            | "failed" ->
-                let diagnostics = if isNull status.diagnostics then [||] else status.diagnostics
+            let shown =
+                match status.state with
+                | "ready" -> view "Ready" detail "ready"
+                | "applied" ->
+                    let text, rest = appliedText ms detail
+                    view text rest "applied"
+                | "failed" -> view "Failed" detail "failed"
+                | "waiting" -> view "Waiting" detail "waiting"
+                | "restarting" -> view "Restarting the host" detail "busy"
+                | other -> view other detail ""
 
-                { view "Failed" status.detail "failed" with
-                    Diagnostics =
-                        [| for i, entry in Array.indexed diagnostics ->
-                               match PreviewWire.diagnosticAt entry with
-                               | Some((file, _, _) as at) ->
-                                   { Key = $"{i}"
-                                     Text = fileName file + entry.Substring file.Length
-                                     At = Some at }
-                               | None -> { Key = $"{i}"; Text = entry; At = None } |] }
-            | "waiting" -> view "Waiting" status.detail "waiting"
-            | "restarting" -> view "Restarting the host" status.detail "busy"
-            | other -> view other status.detail ""
+            { shown with
+                Note = s.Note.Value
+                Diagnostics = diagnosticRows status.diagnostics }
 
 let create (_: Setup) () : App =
     let s =
@@ -354,6 +379,7 @@ let create (_: Setup) () : App =
           Limit = createSignal 500
           Host = createSignal None
           Status = createSignal None
+          Note = createSignal ""
           Fault = createSignal None
           Knobs = createSignal [||]
           Sheets = createSignal [||]
@@ -401,6 +427,7 @@ let create (_: Setup) () : App =
                 s.Missing.Value <- (if isNull message.missing then [||] else message.missing)
                 s.Limit.Value <- (if message.limit > 0 then message.limit else 500)
                 s.Status.Value <- None
+                s.Note.Value <- ""
                 s.Fault.Value <- None
                 s.Knobs.Value <- [||]
                 s.Sheets.Value <- [||]
@@ -412,13 +439,19 @@ let create (_: Setup) () : App =
 
                 if message.state = "building" || message.state = "starting" then
                     s.Status.Value <- None
+                    s.Note.Value <- ""
                     s.Fault.Value <- None)
         | "status" ->
             batch (fun () ->
-                s.Status.Value <- Some message
+                match s.Status.Value with
+                // A note keeps the headline, and an applied note does not clear the fault: the window shows no more
+                | Some previous when isNote previous message -> s.Note.Value <- noteOf previous message
+                | _ ->
+                    s.Status.Value <- Some message
+                    s.Note.Value <- ""
 
-                if message.state = "applied" then
-                    s.Fault.Value <- None)
+                    if message.state = "applied" then
+                        s.Fault.Value <- None)
         | "knobs" when isNull message.key || message.key = s.Key.Value ->
             batch (fun () ->
                 s.Knobs.Value <- (if isNull message.items then [||] else message.items)
@@ -738,6 +771,8 @@ let private statusLine: TemplateView<App> =
             span (span.className "status-text") { fun (a: App) -> a.Status.Value.Text }
             span (span.className "status-detail") { fun (a: App) -> a.Status.Value.Detail }
         }
+
+        show (fun (a: App) -> a.Status.Value.Note <> "") (p (p.className "status-note") { fun (a: App) -> a.Status.Value.Note })
 
         ul (ul.className "diagnostics") { forEach (fun (d: DiagnosticRow) -> d.Key + d.Text) (fun (a: App) -> a.Status.Value.Diagnostics) diagnosticView }
 

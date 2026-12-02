@@ -357,6 +357,28 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     await until(() => panel.posted.slice(resumedAt).some((m) => m.tag === "log"), 2000);
     check(panel.posted.slice(resumedAt).some((m) => m.tag === "log" && m.path === "onResumed"), "resume posts the calls again");
 
+    // A note repeats the last status (its state, ms and diagnostics) with more detail: a reload replays the status it
+    // notes, then the note, and an applied note leaves the fault kept (review Minor 11)
+    host.sendMany([
+      { t: "status", state: "applied", ms: 300.5, diagnostics: [], detail: "patch: Widgets.fs" },
+      { t: "fault", message: "System.Exception: boom\n   at Widgets.setup" },
+      { t: "status", state: "applied", ms: 300.5, diagnostics: [], detail: "patch: Widgets.fs; set count: the knob refused it" },
+    ]);
+    await until(() => panel.posted.some((m) => m.tag === "status" && m.detail?.endsWith("refused it")), 2000);
+    const notedAt = panel.posted.length;
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    const notedReplay = panel.posted.slice(notedAt);
+    const statuses = notedReplay.filter((m) => m.tag === "status").map((m) => m.detail);
+    check(JSON.stringify(statuses) === JSON.stringify(["patch: Widgets.fs", "patch: Widgets.fs; set count: the knob refused it"]), `a reload replays the status, then its note (${JSON.stringify(statuses)})`);
+    check(notedReplay.some((m) => m.tag === "fault" && m.message.includes("boom")), "and the fault the note did not clear");
+    host.send({ t: "status", state: "applied", ms: 310.5, diagnostics: [], detail: "patch: Widgets.fs" });
+    await until(() => panel.posted.some((m) => m.tag === "status" && m.ms === 310.5), 2000);
+    const clearedFaultAt = panel.posted.length;
+    panel.webview.onDidReceiveMessage.fire({ tag: "ready" });
+    await wait(20);
+    check(!panel.posted.slice(clearedFaultAt).some((m) => m.tag === "fault") && panel.posted.slice(clearedFaultAt).filter((m) => m.tag === "status").length === 1, "a new applied status clears the fault and the note");
+
     // Three saves 50 ms apart, each answer after 100 ms with another text
     let n = 0;
     let inFlight = 0;

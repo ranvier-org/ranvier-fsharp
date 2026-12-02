@@ -81,6 +81,24 @@ let toPanel (tag: string) : ToPanel =
        entries = Unchecked.defaultof<_>
        paused = false |}
 
+/// Whether the status `next` is a note on the status `previous`: the host sends a note (a style note, or what a knob
+/// set or a reset came to) as its last status again, with the same state, `ms` and diagnostics, and the note after its
+/// detail. The same status without a note is one too, with nothing to add.
+let isNote (previous: ToPanel) (next: ToPanel) : bool =
+    let text (s: string) = if isNull s then "" else s
+    let lines (d: string[]) = if isNull d then "" else String.concat "\n" d
+
+    previous.state = next.state
+    && previous.ms = next.ms
+    && lines previous.diagnostics = lines next.diagnostics
+    && (text next.detail).StartsWith(text previous.detail, System.StringComparison.Ordinal)
+
+/// What the note `next` adds to the detail of the status `previous` it notes: "" for none
+let noteOf (previous: ToPanel) (next: ToPanel) : string =
+    let before = if isNull previous.detail then "" else previous.detail
+    let after = if isNull next.detail then "" else next.detail
+    after.Substring(before.Length).TrimStart([| ';'; ' ' |]).Trim()
+
 let fromPanel (tag: string) : FromPanel =
     {| tag = tag
        path = null

@@ -29,3 +29,39 @@ let diagnosticAt (entry: string) : (string * int * int) option =
                     found <- Some(entry.Substring(0, open'), int line, int column)
 
     found
+
+/// The file name of a path, either separator
+let fileName (path: string) : string =
+    if isNull path then "" else path.Substring(max (path.LastIndexOf '/') (path.LastIndexOf '\\') + 1)
+
+/// A diagnostic entry with its file's name in place of its full path: `Counter.fs(3,4): message`; a prose entry as it is
+let shortEntry (entry: string) : string =
+    match diagnosticAt entry with
+    | Some(file, _, _) -> fileName file + entry.Substring file.Length
+    | None -> entry
+
+/// The message of a diagnostic entry, after its position; a prose entry whole
+let messageOf (entry: string) : string =
+    match diagnosticAt entry with
+    | Some(file, _, _) ->
+        let rest = entry.Substring file.Length
+        rest.Substring(rest.IndexOf "): " + 3)
+    | None -> entry
+
+/// A status's detail without the text of its diagnostics, which the panel lists: Hmr 0.2.0 joins up to three
+/// diagnostics, each with its file's name, by " | ", and appends notes with "; ". What else the detail says stays; a
+/// detail that holds none of them, as the fixed host's one-line detail, is returned as it is.
+let detailBeside (detail: string) (diagnostics: string[]) : string =
+    let detail = if isNull detail then "" else detail
+    let entries = if isNull diagnostics then [||] else diagnostics |> Array.filter (fun d -> not (System.String.IsNullOrEmpty d))
+    // A full entry holds its short form, so the full forms go first
+    let texts = Array.append entries (Array.map shortEntry entries) |> Array.filter (fun t -> t <> "")
+    let rest = texts |> Array.fold (fun (text: string) entry -> text.Replace(entry, "")) detail
+
+    if rest = detail then
+        detail
+    else
+        rest.Split([| " | " |], System.StringSplitOptions.None)
+        |> Array.map (fun part -> part.Trim().TrimStart([| ';'; ' ' |]).TrimEnd([| ';'; ' ' |]))
+        |> Array.filter (fun part -> part <> "")
+        |> String.concat " | "

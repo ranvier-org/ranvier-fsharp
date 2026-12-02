@@ -84,6 +84,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 .status-line { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .status-text { font-weight: 600; }
 .status-detail { color: var(--muted); overflow-wrap: anywhere; }
+.status-note { margin: 2px 0 0; color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
 .status.applied .status-text, .status.ready .status-text { color: var(--vscode-testing-iconPassed, inherit); }
 .status.failed .status-text { color: var(--failed); }
 .status.waiting .status-text, .status.stopped .status-text { color: var(--warned); }

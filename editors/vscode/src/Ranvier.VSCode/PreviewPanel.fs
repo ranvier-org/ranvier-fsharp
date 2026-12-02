@@ -3,8 +3,8 @@
 /// (PreviewMessages.ToPanel) through `post`, which keeps what shows the current state.
 /// <remarks>
 /// A webview loads again each time it is shown, and a message posted before its script says `ready` is lost. So nothing
-/// is posted until then, and each `ready` gets what was kept: the component, the host's state, the last status, the
-/// knobs (with the values set since), the unresolved stylesheets, the last fault, then the log in one message. The log
+/// is posted until then, and each `ready` gets what was kept: the component, the host's state, the last status and the
+/// last note on it, the knobs (with the values set since), the unresolved stylesheets, the last fault, then the log in one message. The log
 /// is kept as the view keeps it: identical calls in a row are one row with a count, the last `limit` rows are kept, and
 /// no call is kept or posted while the view has it paused.
 /// </remarks>
@@ -31,7 +31,9 @@ type private State =
       mutable OnClosed: unit -> unit
       mutable Component: ToPanel option
       mutable Host: ToPanel option
+      /// The last status that is not a note on the one before it, and the last note on it
       mutable Status: ToPanel option
+      mutable Note: ToPanel option
       mutable Knobs: ToPanel option
       mutable Unresolved: ToPanel option
       mutable Fault: ToPanel option
@@ -47,6 +49,7 @@ let private state =
       Component = None
       Host = None
       Status = None
+      Note = None
       Knobs = None
       Unresolved = None
       Fault = None
@@ -93,6 +96,7 @@ let private forget () =
     state.Component <- None
     state.Host <- None
     state.Status <- None
+    state.Note <- None
     state.Knobs <- None
     state.Unresolved <- None
     state.Fault <- None
@@ -123,7 +127,8 @@ let private logged (message: ToPanel) : unit =
             state.Log.RemoveRange(0, state.Log.Count - limit)
 
 /// Keeps what a webview that loads needs of `message`. A component starts from nothing but the host's state and the
-/// pause; a host that builds or starts makes the last status and fault stale, and an applied status the fault.
+/// pause; a host that builds or starts makes the last status and fault stale, and an applied status the fault, unless it
+/// is a note on the status before it.
 let private remember (message: ToPanel) : unit =
     match message.tag with
     | "component" ->
@@ -138,12 +143,18 @@ let private remember (message: ToPanel) : unit =
 
         if message.state = "building" || message.state = "starting" then
             state.Status <- None
+            state.Note <- None
             state.Fault <- None
     | "status" ->
-        state.Status <- Some message
+        match state.Status with
+        // A note keeps the status it notes, and an applied note does not clear the fault
+        | Some previous when isNote previous message -> state.Note <- Some message
+        | _ ->
+            state.Status <- Some message
+            state.Note <- None
 
-        if message.state = "applied" then
-            state.Fault <- None
+            if message.state = "applied" then
+                state.Fault <- None
     | "knobs" ->
         match state.Component with
         | Some c when not (isNull message.key) && message.key <> c.key -> ()
@@ -156,7 +167,7 @@ let private remember (message: ToPanel) : unit =
 
 /// Posts what was kept, in the order the webview builds on: the component first, the log last
 let private replay () : unit =
-    for kept in [ state.Component; state.Host; state.Status; state.Knobs; state.Unresolved; state.Fault ] do
+    for kept in [ state.Component; state.Host; state.Status; state.Note; state.Knobs; state.Unresolved; state.Fault ] do
         match kept with
         | Some message -> send message
         | None -> ()

@@ -263,4 +263,67 @@ export async function runPreviewTests({ root, check }) {
     await v.send({ tag: "host", state: "stopped", output: [], detail: "the host exited with 1" });
     check((v.$(".status")?.textContent ?? "").includes("stopped") && !!v.$(".status button.restart-host"), "a stopped host says so and offers a restart");
   }
+
+  {
+    // The status line reads the released host (Hmr 0.2.0) and the fixed one alike (review Important 5b-5d, Minor 11)
+    const v = start();
+    await tick();
+    await v.send(component);
+    await v.send({ tag: "host", state: "running", output: [], detail: null });
+    const text = () => v.$(".status .status-text")?.textContent ?? "";
+    const detail = () => v.$(".status .status-detail")?.textContent ?? "";
+    const note = () => v.$(".status .status-note")?.textContent ?? "";
+    const rows = () => v.$$(".status .diagnostics li").map((li) => li.textContent);
+    const status = (state, ms, detailText, diagnostics = []) => v.send({ tag: "status", state, ms, diagnostics, detail: detailText });
+
+    // 5c: the open's headline, after a prefix or not, with what follows the key in the detail
+    await status("applied", 80.2, "open: opened App.Widgets.counter in 11.1 ms");
+    check(text() === "Opened App.Widgets.counter in 11.1 ms" && detail() === "", `0.2.0's open (${text()} | ${detail()})`);
+    await status("applied", 81.2, "open: eval 1 props files; opened App.Widgets.counter in 12.0 ms");
+    check(text() === "Opened App.Widgets.counter in 12.0 ms" && detail() === "eval 1 props files", `an open after a prefix (${text()} | ${detail()})`);
+    await status("applied", 82.2, "open: opened App.Widgets.counter, mounted in 9.5 ms; eval 1 props files");
+    check(text() === "Opened App.Widgets.counter, mounted in 9.5 ms" && detail() === "eval 1 props files", `the fixed host's open, a note after the key (${text()} | ${detail()})`);
+
+    // A note repeats the last status's state, ms and diagnostics with more detail: the headline stays, and the note is a
+    // line of its own; the status again without the note clears it
+    await status("applied", 82.2, "open: opened App.Widgets.counter, mounted in 9.5 ms; eval 1 props files; set count: stored; the preview takes it once its props file loads");
+    check(
+      text() === "Opened App.Widgets.counter, mounted in 9.5 ms" && detail() === "eval 1 props files" && note() === "set count: stored; the preview takes it once its props file loads",
+      `a note keeps the headline (${text()} | ${detail()} | ${note()})`
+    );
+    await status("applied", 82.2, "open: opened App.Widgets.counter, mounted in 9.5 ms; eval 1 props files");
+    check(text().startsWith("Opened") && note() === "", `the status again without its note clears the note (${note()})`);
+    await status("applied", 96.4, "patch: Counter.fs");
+    check(text() === "Patched in 96 ms" && note() === "", "a new status is the headline");
+
+    // 5b: an error shows once. 0.2.0's detail repeats the diagnostics' text, joined with " | "
+    const first = "C:\\a\\Counter.fs(32,22): The type 'int' does not match the type 'string'";
+    const second = "C:\\a\\Counter.fs(32,20): The type 'int' does not match the type 'string'";
+    const repeated = "Counter.fs(32,22): The type 'int' does not match the type 'string' | Counter.fs(32,20): The type 'int' does not match the type 'string'";
+    await status("failed", 81.6, repeated, [first, second]);
+    check(text() === "Failed" && detail() === "" && rows().length === 2 && rows().every((r) => r.startsWith("Counter.fs(32,2")), `0.2.0's failure shows its errors once (${detail()} | ${rows().join(" / ")})`);
+    // its style note, on the same failure, is a note
+    await status("failed", 81.6, `${repeated}; ranvier-css-compile exited with 1`, [first, second]);
+    check(detail() === "" && note() === "ranvier-css-compile exited with 1" && rows().length === 2, `its css note shows once, as a note (${detail()} | ${note()})`);
+    // a detail that holds more than the diagnostics keeps the rest
+    await status("failed", 82.6, `the preview of App.Widgets.counter did not load: ${first.replace("C:\\a\\", "")}`, [first]);
+    check(detail() === "the preview of App.Widgets.counter did not load:" && rows().length === 1, `the rest of a detail stays (${detail()})`);
+    // the fixed host's one-line detail names the errors by position: unchanged
+    await status("failed", 83.6, "Counter.fs(32,22) | Counter.fs(32,20)", [first, second]);
+    check(detail() === "Counter.fs(32,22) | Counter.fs(32,20)" && rows().length === 2, `the fixed host's detail passes through (${detail()})`);
+
+    // 5d: a waiting status shows the errors it carries (the fixed host sends a props file's errors with it)
+    const props = "C:\\h\\props\\App.Widgets.counter.fs(7,12): The record label 'Title' is not defined.";
+    await status("waiting", 4, "waiting for the project to reload", [props]);
+    check(text() === "Waiting" && detail() === "waiting for the project to reload" && rows().length === 1 && rows()[0].includes("App.Widgets.counter.fs(7,12)"), `waiting shows its diagnostics (${rows().join(" / ")})`);
+    check(v.$$(".status .diagnostics button.link").length === 1, "as links");
+
+    // Minor 11: a note that repeats an applied status does not clear a fault; a new applied status does
+    await status("applied", 120.5, "patch: Counter.fs");
+    await v.send({ tag: "fault", message: "System.Exception: boom\n   at Counter.setup", path: null });
+    await status("applied", 120.5, "patch: Counter.fs; set count: the knob refused \"x\"");
+    check(!!v.$(".fault") && note() === "set count: the knob refused \"x\"", `a note keeps the fault (${note()})`);
+    await status("applied", 130.5, "patch: Counter.fs");
+    check(!v.$(".fault"), "a new applied status clears it");
+  }
 }
