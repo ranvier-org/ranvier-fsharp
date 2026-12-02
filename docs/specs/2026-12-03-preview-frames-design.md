@@ -67,12 +67,18 @@ preview extensions do: one place to look, no window to arrange, and the start of
 
 ### The panel surface's loop
 
-- `Step timeout` cycles the host for up to the time until its next timer, a frame or `timeout`,
-  whichever is first, then runs a frame when the page asked for one, at most one every 16 ms.
+- `Step timeout` waits for the time until the host's next timer, a frame or `timeout`, whichever
+  is first, then cycles the host and runs a frame when the page asked for one, at most one every
+  16 ms.
+  - **As built.** `WebCoreHost.Cycle` with a wait spins a core on Windows, and `Thread.Sleep 1`
+    sleeps about 15 ms there. So the loop waits in slices of at most 1 ms (`SDL_DelayNS`), and a
+    request queued from the pipe, or posted work, ends the wait. Measured by the implementer:
+    idle CPU under 1% of a core; a `repaint` to its frame a median of about 2 ms over 30 samples.
 - After a frame, it paints. The first paint after a start, a resize, a reconnect or a `repaint`
   request is full (`Paint`); later ones are dirty (`PaintDirty`), into the same buffer.
 - The device-pixel dirty rectangle is the host's CSS-pixel `DirtyRect` times the device scale,
-  which the host aligns to the device grid already.
+  which the host aligns to the device grid already. It rounds outward, so it may cover a few more
+  pixels than changed.
 - It keeps the union of the painted rectangles not yet sent.
 
 ### Frames on the pipe
@@ -99,6 +105,13 @@ preview extensions do: one place to look, no window to arrange, and the start of
 - **Pacing.** At most one frame every 16 ms, as a 60 Hz display would show.
 - **When nothing listens.** With no editor connected, the host paints nothing. A connection, a
   `resize` and a `repaint` each make the next paint full.
+- **Per connection.** Frames are numbered per connection, from 1. A frame painted for one
+  connection is dropped if another has replaced it by the time it is sent, so a reopened panel
+  never gets a frame numbered for the one before.
+- **Size limits.** A resize lowers the device scale, not below 0.25, so a full frame stays under
+  the pipe's 64 MiB payload and 8192 device pixels a side, as the window path does.
+- **Order.** The first frame can come before the status of the `-open` component. That component
+  mounted during the warm-up, so the frame already shows it.
 - **Bandwidth, as general knowledge, not measured:** a full 960×1280 frame (480×640 CSS pixels at
   scale 2) is 4.9 MB. Hover and typing change small rectangles. The end-to-end check measures a
   full frame's time from host to canvas.
@@ -144,8 +157,9 @@ on macOS and Control+V elsewhere, as the host's own editing commands expect.
   version has it. It forwards binary frames to the panel as they come, and the panel's input and
   `drawn` to the pipe. A `clipboard` message writes `vscode.env.clipboard`.
 - **The setting** `ranvier.preview.target`: `panel` (the new default) or `native` (a window, as in
-  0.1.3). The panel's target picker shows "Native (panel)" and "Native (window)". A change applies
-  at the next host start, and the picker offers the restart.
+  0.1.3). The panel's target picker shows "Native (panel)" and "Native (window)". Picking one
+  restarts the host with it for the rest of the VS Code session, without writing the setting. A
+  change of the setting applies at the next host start.
 - **The webview.**
   - The panel's preview area holds a canvas with a 2D context created with `alpha: false`: the host
     paints premultiplied RGBA onto an opaque page, as the SDL window shows it.
