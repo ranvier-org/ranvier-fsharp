@@ -1,10 +1,18 @@
-// Copied from Ranvier.View.Preview 0.1.0, Protocol.fs. Do not edit; copy again on a protocol change.
+// Copied from Ranvier.View.Preview 0.1.1, Protocol.fs. Do not edit; copy again on a protocol change.
 /// <summary>
 /// The pipe protocol between the preview host and the editor extension: the message shapes and the framing.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The file depends on FSharp.Core alone. The extension compiles a copy of it with Fable, so the shared code uses
 /// arrays, chars and integer arithmetic only, and the .NET library calls sit under <c>#if FABLE_COMPILER</c>.
+/// </para>
+/// <para>
+/// Every JSON message carries its tag in <c>t</c>. The host sends <c>hello</c>, <c>status</c>, <c>knobs</c>,
+/// <c>knob</c>, <c>log</c> and <c>fault</c>; the extension sends <c>open</c>, <c>set</c>, <c>restore</c>, <c>reset</c>,
+/// <c>resize</c>, <c>front</c> and <c>close</c>. The host answers a message with another tag, or without the fields
+/// it needs, with a <c>status</c> whose detail says that it was ignored.
+/// </para>
 /// </remarks>
 module Ranvier.View.Preview.Protocol
 
@@ -19,7 +27,13 @@ let Minor = 0
 /// <summary>The protocol version as <c>major.minor</c>.</summary>
 let version: string = "1.0"
 
-/// <summary>The first message of the host: its protocol, process, project and view version.</summary>
+/// <summary>The first message of the host on each connection, with <c>t</c> = <c>hello</c>.</summary>
+/// <remarks>
+/// <c>protocol</c> is <c>major.minor</c>, as <c>version</c> gives it: an extension compares the number before the
+/// <c>.</c> with <c>Major</c>. <c>pid</c> is the host's process, the one to end when the host does not answer.
+/// <c>project</c> is the full path of the project file the host reloads. <c>ranvierView</c> is the version of
+/// Ranvier.View the host runs on, without build metadata.
+/// </remarks>
 type Hello =
     {|
         t: string
@@ -30,13 +44,47 @@ type Hello =
     |}
 
 /// <summary>
-/// The host state. The host sends <c>ready</c> when its warm-up ends, and <c>applied</c>, <c>failed</c>, <c>waiting</c> or
-/// <c>restarting</c> for each change it reports. <c>building</c> and <c>applying</c> are reserved for an editor's own use.
+/// The host state, with <c>t</c> = <c>status</c>. The host sends <c>ready</c> when its warm-up ends, and <c>applied</c>,
+/// <c>failed</c>, <c>waiting</c> or <c>restarting</c> for each change it reports. <c>building</c> and <c>applying</c>
+/// are reserved for an editor's own use.
 /// </summary>
 /// <remarks>
+/// <para>
+/// <c>state</c> is one of:
+/// </para>
+/// <list type="bullet">
+/// <item><description><c>ready</c>: the warm-up ended. It is the first status of a host, and of each connection after
+/// it. <c>detail</c> is the warm-up's summary.</description></item>
+/// <item><description><c>applied</c>: a reload, a props file or an open took effect. <c>detail</c> starts with how:
+/// <c>patch</c> (mounted instances took new code or props), <c>remount</c> (the component mounted again),
+/// <c>fallback-remount</c> (it mounted again because a patch could not apply), <c>unchanged</c> (nothing in the
+/// window changed, as for a comment, or for a file left stale) or <c>open</c> (a component was opened), then
+/// <c>: </c> and the particulars.</description></item>
+/// <item><description><c>failed</c>: the change was refused, and the window keeps what it showed. <c>detail</c> is
+/// the reason on one line, and <c>diagnostics</c> holds the errors, if any: the detail names an error by its file and
+/// position alone (<c>Counter.fs(25,15)</c>), and its text is in <c>diagnostics</c>. A props file whose preview throws
+/// as it builds gives a diagnostic of that file.</description></item>
+/// <item><description><c>waiting</c>: the open props file failed and is evaluated again after the next reload that
+/// applies; <c>diagnostics</c> holds its errors. A client recognises it by <c>state</c>, not by
+/// <c>detail</c>.</description></item>
+/// <item><description><c>restarting</c>: the host exits with code 3 after this status, for a change it cannot
+/// apply in place. <c>detail</c> is the reason.</description></item>
+/// </list>
+/// <para>
+/// <c>ms</c> is the time the reported change took, in milliseconds: the warm-up for <c>ready</c>, and the time from
+/// the save or the request to the status for any other state. It is 0 when no time was taken.
+/// </para>
+/// <para>
 /// An entry of <c>diagnostics</c> is <c>path(line,column): message</c>, with the file's full path, a 1-based line and a
 /// 0-based column, as FSharp.Compiler.Service gives them. Any other entry is prose with no position, such as the note
 /// that FSI did not evaluate a file the checker passed.
+/// </para>
+/// <para>
+/// A status can repeat the one before it with a note after its <c>detail</c>, separated by <c>; </c>: styles that
+/// failed, a knob value the host rejected (<c>set &lt;path&gt;: &lt;reason&gt;</c>), a mount that reset the state
+/// (<c>state reset: &lt;reason&gt;</c>), or a request it ignored. The note leaves <c>state</c>, <c>ms</c> and
+/// <c>diagnostics</c> as they were. A note before any other status repeats <c>ready</c>.
+/// </para>
 /// </remarks>
 type Status =
     {|
@@ -52,9 +100,27 @@ type Status =
 /// <c>choice</c>, <c>option</c>, <c>list</c> or <c>readonly</c>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// <c>path</c> names the knob in <c>set</c>, <c>restore</c> and <c>knob</c>: a record field is <c>parent.field</c>, a
+/// union case's field is <c>parent/Case/field</c>, and a function's argument is <c>arg:name</c>. <c>label</c> is the
+/// last segment of the path, so two knobs can share a label: <c>inner.size</c> and <c>outer.size</c> are both
+/// <c>size</c>.
+/// </para>
+/// <para>
 /// <c>item</c> is the element kind of an <c>option</c> or a <c>list</c>, one level deep (<c>list</c> for an option of a
-/// list), and null for any other kind. <c>value</c> is JSON text, except for a <c>readonly</c> knob, whose value is
-/// display text in F#'s <c>%A</c> format.
+/// list), and null for any other kind. <c>choices</c> holds the names a <c>choice</c> takes, also when the choice is
+/// the element of an <c>option</c> or a <c>list</c>, and is empty for any other knob.
+/// </para>
+/// <para>
+/// <c>value</c> is JSON text: <c>5</c> for an int, <c>"red"</c> with its quotes for a string, <c>null</c> for an
+/// option without a value. For a <c>readonly</c> knob it is display text in F#'s <c>%A</c> format, which is not
+/// JSON and can span several lines; <c>readOnly</c> is true for that kind alone.
+/// </para>
+/// <para>
+/// <c>signal</c> is true for a knob the component can write as well: the host then sends its new value in a
+/// <c>knob</c> message, and a <c>set</c> of it is written in place. A <c>set</c> of any other knob runs the preview
+/// again.
+/// </para>
 /// </remarks>
 type KnobInfo =
     {|
@@ -68,7 +134,15 @@ type KnobInfo =
         signal: bool
     |}
 
-/// <summary>The knobs of the previewed component and the stylesheets it uses.</summary>
+/// <summary>
+/// The knobs of the previewed component <c>key</c>, in the order the preview registered them, with <c>t</c> =
+/// <c>knobs</c>. The host sends the whole list after each run of the preview, and to each client that connects.
+/// </summary>
+/// <remarks>
+/// <c>stylesheets</c> holds the name of each stylesheet the preview registered, in order. A name is what the props
+/// file passed to <c>Stylesheet</c>: the full name of an F# value or function that gives CSS text, or the full path
+/// of a CSS file.
+/// </remarks>
 type Knobs =
     {|
         t: string
@@ -77,7 +151,10 @@ type Knobs =
         stylesheets: string[]
     |}
 
-/// <summary>A knob value changed in the native window. <c>value</c> is JSON text.</summary>
+/// <summary>
+/// The component wrote the signal knob at <c>path</c> in the native window, with <c>t</c> = <c>knob</c>.
+/// <c>value</c> is JSON text.
+/// </summary>
 type Knob =
     {|
         t: string
@@ -85,7 +162,11 @@ type Knob =
         value: string
     |}
 
-/// <summary>A call of a function argument knob.</summary>
+/// <summary>
+/// The component called the function argument at <c>path</c>, with <c>t</c> = <c>log</c>. <c>args</c> holds each
+/// argument as display text in F#'s <c>%A</c> format, and <c>at</c> is the time of the call in milliseconds since
+/// the Unix epoch.
+/// </summary>
 type Log =
     {|
         t: string
@@ -94,14 +175,26 @@ type Log =
         at: float
     |}
 
-/// <summary>An exception the previewed component raised.</summary>
+/// <summary>
+/// An exception the previewed component raised in its setup, its mount or a binding, with <c>t</c> = <c>fault</c>.
+/// <c>message</c> is the exception with its stack trace, over several lines. The status of the change that raised
+/// it carries the exception's message alone.
+/// </summary>
 type Fault = {| t: string; message: string |}
 
 /// <summary>
-/// The extension asks the host to preview the component <c>key</c> from the props file <c>file</c>, the full path of a
-/// file in the host's props folder. With an empty <c>file</c>, the host uses the file that last defined the preview of
-/// <c>key</c>, else the file of that folder named <c>key</c> with <c>.fs</c> appended.
+/// The extension asks the host to preview the component <c>key</c> from the props file <c>file</c>, with <c>t</c> =
+/// <c>open</c>. <c>file</c> is the full path of a file in the host's props folder, or its name alone. With an empty
+/// <c>file</c>, the host uses the file that last defined the preview of <c>key</c>, else the file of that folder named
+/// <c>key</c> with <c>.fs</c> appended.
 /// </summary>
+/// <remarks>
+/// The host answers with one status: <c>applied</c> with the detail <c>open: opened &lt;key&gt;, mounted in &lt;ms&gt;
+/// ms</c>, where <c>&lt;ms&gt;</c> is the mount alone and the status's <c>ms</c> the whole open, or <c>failed</c> with
+/// the reason, what stays in the window, and the errors of the props file in <c>diagnostics</c>. An open that first
+/// reloads files left stale sends the status of that reload before it. While no component is open, a key whose open
+/// failed for its props file mounts once that file loads, with the same detail.
+/// </remarks>
 type Open =
     {|
         t: string
@@ -109,7 +202,16 @@ type Open =
         file: string
     |}
 
-/// <summary>The extension sets a knob. <c>value</c> is JSON text.</summary>
+/// <summary>
+/// The extension sets the knob at <c>path</c>, with <c>t</c> = <c>set</c>. <c>value</c> is a string that holds JSON
+/// text: <c>"5"</c> for an int, and <c>"\"red\""</c> for the string <c>red</c>.
+/// </summary>
+/// <remarks>
+/// The host also takes a <c>value</c> that is a JSON number, boolean, null or array as its own text. A <c>value</c>
+/// that is a JSON string is always read as JSON text, so <c>"red"</c> is not a value of a string knob. The host
+/// answers with <c>knobs</c> or <c>knob</c>, and with a status note when it rejects the value or the mount resets
+/// the state.
+/// </remarks>
 type Set =
     {|
         t: string
@@ -117,7 +219,15 @@ type Set =
         value: string
     |}
 
-/// <summary>The extension restores knob values saved for <c>key</c>.</summary>
+/// <summary>
+/// The extension restores knob values saved for <c>key</c>, with <c>t</c> = <c>restore</c>. Each of <c>values</c> is a
+/// pair as <c>set</c> takes one.
+/// </summary>
+/// <remarks>
+/// The host applies it when <c>key</c> is the open component, and keeps it for the first open when no component has
+/// mounted yet. For any other key it leaves the values out, and says so in a status note. A value the knob rejects
+/// is skipped.
+/// </remarks>
 type Restore =
     {|
         t: string
@@ -125,10 +235,22 @@ type Restore =
         values: {| path: string; value: string |}[]
     |}
 
-/// <summary>The extension resets the knobs to their defaults.</summary>
+/// <summary>
+/// The extension resets the knobs to their defaults, with <c>t</c> = <c>reset</c>. The host mounts the component
+/// fresh, with its state reset, and says so in a status note. A reset whose build or mount fails leaves the component,
+/// its state and its knobs as they were, and the note says why.
+/// </summary>
 type Reset = {| t: string |}
 
-/// <summary>The extension sizes the preview surface in logical pixels at <c>scale</c>.</summary>
+/// <summary>
+/// The extension sizes the preview surface to <c>width</c> by <c>height</c> logical pixels at the device scale
+/// <c>scale</c>, with <c>t</c> = <c>resize</c>.
+/// </summary>
+/// <remarks>
+/// The native host brings each side into 16..8192, and to at most 8192 device pixels on a display that scales, and
+/// sizes its window's page to it. It ignores <c>scale</c>: its window keeps the scale of the display it is on. A
+/// resize without a <c>width</c> and a <c>height</c> of at least 1 gets a note.
+/// </remarks>
 type Resize =
     {|
         t: string
@@ -137,10 +259,10 @@ type Resize =
         scale: float
     |}
 
-/// <summary>The extension raises the native window.</summary>
+/// <summary>The extension raises the native window, with <c>t</c> = <c>front</c>.</summary>
 type Front = {| t: string |}
 
-/// <summary>The extension closes the host.</summary>
+/// <summary>The extension closes the host, with <c>t</c> = <c>close</c>. The host exits with code 0.</summary>
 type Close = {| t: string |}
 
 /// <summary>The largest payload of a frame, 64 MiB.</summary>

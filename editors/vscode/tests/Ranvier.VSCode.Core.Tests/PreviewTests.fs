@@ -25,7 +25,7 @@ let wireTests =
               let copy = normalise (File.ReadAllText source)
               let released = normalise (File.ReadAllText(Path.Combine(packageDir, "fable", "Protocol.fs")))
               let first = copy.IndexOf '\n'
-              Expect.stringStarts copy "// Copied from Ranvier.View.Preview 0.1.0, Protocol.fs." "its header names the version"
+              Expect.stringStarts copy "// Copied from Ranvier.View.Preview 0.1.1, Protocol.fs." "its header names the version"
               Expect.equal (copy.Substring(first + 1)) released "the rest is the package's file"
           }
 
