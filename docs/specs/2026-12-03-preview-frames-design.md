@@ -79,7 +79,7 @@ preview extensions do: one place to look, no window to arrange, and the start of
 - The device-pixel dirty rectangle is the host's CSS-pixel `DirtyRect` times the device scale,
   which the host aligns to the device grid already. It rounds outward, so it may cover a few more
   pixels than changed.
-- It keeps the union of the painted rectangles not yet sent.
+- Each paint goes out at once, as one frame of the rectangle it painted.
 
 ### Frames on the pipe
 
@@ -99,9 +99,11 @@ preview extensions do: one place to look, no window to arrange, and the start of
   scale is an integer because `Protocol.fs` keeps to integer arithmetic for its Fable copy.
 - **Flow control (my call).** The host sends a frame only while fewer than 2 frames are unanswered.
   The webview answers each frame it drew with `drawn` and its sequence number, through the
-  extension. Until then, the host keeps painting and widens the union, so a slow or hidden webview
-  costs one buffer, not a queue. Two in flight hide one round trip without letting old frames
-  pile up.
+  extension. While 2 are unanswered, the host runs no frame of the page and paints nothing,
+  though its timers and posted work still run. WebCore keeps the area the page changed, so the
+  first paint after a `drawn`, or the full paint after a `repaint` or a new connection, covers
+  it. A slow or hidden webview costs neither a queue nor the CPU of frames it does not show. Two
+  in flight hide one round trip without letting old frames pile up.
 - **Pacing.** At most one frame every 16 ms, as a 60 Hz display would show.
 - **When nothing listens.** With no editor connected, the host paints nothing. A connection, a
   `resize` and a `repaint` each make the next paint full.
@@ -189,7 +191,8 @@ on macOS and Control+V elsewhere, as the host's own editing commands expect.
   the panel and that `drawn` and input reach the pipe. The webview test, in jsdom with a stub 2D
   context, checks drawing at the rectangle, the input messages, the cursor and the Fit resize.
 - **End to end.** VS Code with the built extension previews the PreviewExamples counter in the
-  panel: it renders, a click counts, typing reaches an input, and an edit reloads in place.
+  panel: it renders, a click counts, typing reaches an input, a paste lands once, a copy reaches
+  the system clipboard, and an edit reloads in place.
 
 ## Done
 
