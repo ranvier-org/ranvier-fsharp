@@ -10,6 +10,20 @@ The component preview: a Ranvier.View component renders in its own window, with 
 
 It needs ranvierautocomplete 0.1.10 or later (the first release with the `ranvier.preview.list` and `ranvier.preview.generate` commands), the .NET 10 SDK, and a project on Ranvier.View 0.9.0 that targets .NET 10 or later, for which it uses `Ranvier.View.WebCore.Hmr` 0.3.0 and `Ranvier.View.Preview` 0.1.1, the host with the preview's audit fixes. A project that references Hmr 0.2.0, or `ranvier.preview.hostVersion` set to 0.2.0, still previews, with 0.2.0's limits: opening another component can carry the earlier one's state into it, and a save while the host starts is not shown (the panel says to restart the preview).
 
+## 0.1.2
+
+The reactive graph layout, side panel and Explorer tree:
+
+- writes of one definition or contiguous top-level lines, and fields of one holder type, stay
+  together in source order inside a labelled group box instead of interleaving across a layer;
+- Mermaid and Graphviz DOT exports cluster those source groups into subgraphs;
+- disconnected subgraphs lay out in reading-order bands (wrapping into shelves on large graphs);
+- multi-layer forward edges pass through reserved corridors, feedback edges loop clear of spanned
+  columns, and multi-edge ports stagger along box sides;
+- write and feedback arrows match their edge colours, the side panel lists sibling writes under
+  **Also in …** and omits empty **From** / **To** sections, and the Explorer tree shows each
+  write's target without repeating its line number.
+
 ## 0.1.1
 
 The Marketplace listing: an icon, a banner, a shorter description and screenshots in the README. The extension itself is unchanged.

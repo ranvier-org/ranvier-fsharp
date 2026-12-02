@@ -541,6 +541,8 @@ type RanvierServer(client: RanvierClient, host: GraphHost) =
             try
                 do! publisher.Barrier().WaitAsync(TimeSpan.FromMinutes 10., ct) |> Async.AwaitTask
                 let path = path ()
+                if Rfs.Projects.ProjectSpec.isScript path then
+                    do! workspace.ScriptReady(path).WaitAsync(ct) |> Async.AwaitTask
 
                 let owners =
                     if not allowSignature && path.EndsWith(".fsi", StringComparison.OrdinalIgnoreCase) then

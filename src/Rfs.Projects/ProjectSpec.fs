@@ -1442,6 +1442,35 @@ module ProjectSpec =
                 (spec.OtherOptions |> List.filter (fun o -> not (o.StartsWith "--parallelcompilation")))
                 @ [ "--parallelcompilation-" ] }
 
+    let isScript (path: string) =
+        match Path.GetExtension(path).ToLowerInvariant() with
+        | ".fsx" | ".fsscript" -> true
+        | _ -> false
+
+    let private scriptChecker = lazy (FSharpChecker.Create())
+
+    let fromScript path text =
+        task {
+            let! options, diagnostics =
+                scriptChecker.Value.GetProjectOptionsFromScript(
+                    path, FSharp.Compiler.Text.SourceText.ofString text,
+                    useSdkRefs = true, useFsiAuxLib = true, assumeDotNetFramework = false,
+                    otherFlags = [| "--targetprofile:netcore" |])
+                |> Async.StartAsTask
+
+            let spec =
+                { ProjectFile = path
+                  SourceFiles = options.SourceFiles |> Array.map Path.GetFullPath |> Array.toList
+                  OtherOptions = options.OtherOptions |> Array.toList
+                  ReferencedProjects = []
+                  ReferencedFrameworks = []
+                  TargetFramework = ""
+                  GeneratedFiles = []
+                  Items = [] }
+
+            return spec, diagnostics
+        }
+
     let toFcsOptions (spec: ProjectSpec) : FSharpProjectOptions =
         { ProjectFileName = spec.ProjectFile
           ProjectId = None
@@ -1449,7 +1478,7 @@ module ProjectSpec =
           OtherOptions = Array.ofList spec.OtherOptions
           ReferencedProjects = [||]
           IsIncompleteTypeCheckEnvironment = false
-          UseScriptResolutionRules = false
+          UseScriptResolutionRules = isScript spec.ProjectFile
           LoadTime = DateTime.Now
           UnresolvedReferences = None
           OriginalLoadReferences = []

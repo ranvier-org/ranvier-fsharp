@@ -229,6 +229,151 @@ let layoutTests =
               Expect.stringEnds cut "…" "with an ellipsis"
               Expect.isLessThanOrEqual (Layout.widthOf o cut) o.MaxWidth "that fits"
               Expect.equal (Layout.fitLabel o "count" (Layout.widthOf o "count")) "count" "a label that fits is kept"
+          }
+
+          test "writes of one definition or source-line block stay contiguous in source order without interleaving" {
+              let width = node "signal" "width" 17
+              let height = node "signal" "height" 18
+              let area = node "effect" "area" 19
+
+              let r1 = writeIn "resize" 22 [ width ] None
+              let r2 = writeIn "resize" 23 [ height ] None
+              let b1 = writeIn "resizeBatched" 28 [ width ] None
+              let b2 = writeIn "resizeBatched" 29 [ height ] None
+              // Reversed target order (writes height on 34, then width on 35) still keeps line 34 before line 35
+              let c1 = writeIn "swap" 34 [ height ] None
+              let c2 = writeIn "swap" 35 [ width ] None
+              // Unnamed consecutive source-line writes group together too
+              let u1 = writeIn null 40 [ width ] None
+              let u2 = writeIn null 41 [ height ] None
+
+              let g =
+                  ofWire
+                      Shown.all
+                      (graph
+                          [ width; height; area ]
+                          [ read width area true; read height area true ]
+                          [ r1; r2; b1; b2; c1; c2; u1; u2 ]
+                          []
+                          [])
+
+              for flow in [ Layout.Flow.LeftToRight; Layout.Flow.TopToBottom ] do
+                  let l = Layout.layered { Layout.Options.defaults with Flow = flow } g
+                  Expect.equal l.Groups.Length 4 $"four write groups (%A{flow})"
+
+                  for a, b, what in [ r1, r2, "resize"; b1, b2, "resizeBatched"; c1, c2, "swap"; u1, u2, "unnamed lines" ] do
+                      Expect.equal (l.ById[b.id].Order - l.ById[a.id].Order) 1 $"{what} stays contiguous in source order (%A{flow})"
+
+                  for i in 0 .. l.Groups.Length - 1 do
+                      for j in i + 1 .. l.Groups.Length - 1 do
+                          let ga = l.Groups[i]
+                          let gb = l.Groups[j]
+                          let apart =
+                              ga.X + ga.Width <= gb.X || gb.X + gb.Width <= ga.X || ga.Y + ga.Height <= gb.Y || gb.Y + gb.Height <= ga.Y
+                          Expect.isTrue apart $"groups %s{ga.Label} and %s{gb.Label} do not overlap (%A{flow})"
+
+              let mermaid = Export.mermaid false g
+              Expect.stringContains mermaid "subgraph g0[\"resize\"]" "mermaid clusters resize"
+              Expect.stringContains mermaid "subgraph g1[\"resizeBatched\"]" "mermaid clusters resizeBatched"
+              let dot = Export.dot false g
+              Expect.stringContains dot "subgraph cluster_0 {\n    label=\"resize\";" "dot clusters resize"
+          }
+
+          test "long edges, feedback loops and fan-in ports avoid boxes and port collisions" {
+              // Cart + feedback + fan-in: discount skips Layer 2 (subtotal) to reach total in Layer 3; ticker loops back
+              let ticks = node "signal" "ticks" 2
+              let tickerEff = node "effect" "tickerEff" 3
+              let wTicker = writeIn "ticker" 4 [ ticks ] (Some tickerEff)
+              let lines = node "signal" "lines" 10
+              let discount = node "signal" "discount" 11
+              let subtotal = node "memo" "subtotal" 13
+              let total = node "memo" "total" 16
+              let w1 = writeIn "add" 20 [ lines ] None
+              let w2 = writeIn "coupon" 25 [ discount ] None
+              let w3 = writeIn "coupon" 26 [ lines ] None
+
+              let g =
+                  ofWire
+                      Shown.all
+                      (graph
+                          [ ticks; tickerEff; lines; discount; subtotal; total ]
+                          [ read ticks tickerEff true
+                            read lines subtotal true
+                            read subtotal total true
+                            read discount total true ]
+                          [ wTicker; w1; w2; w3 ]
+                          []
+                          [])
+
+              let parseSegs (d: string) =
+                  let nums =
+                      d.Replace("M", "").Replace("C", " ").Split([| ' '; ',' |], System.StringSplitOptions.RemoveEmptyEntries)
+                      |> Array.map float
+                  [| let mutable sx, sy = nums[0], nums[1]
+                     let mutable idx = 2
+                     while idx + 5 < nums.Length do
+                         let ex, ey = nums[idx + 4], nums[idx + 5]
+                         yield (sx, sy), (nums[idx], nums[idx + 1]), (nums[idx + 2], nums[idx + 3]), (ex, ey)
+                         sx <- ex
+                         sy <- ey
+                         idx <- idx + 6 |]
+
+              let bezier ((x0, y0), (x1, y1), (x2, y2), (x3, y3)) t =
+                  let u = 1. - t
+                  u * u * u * x0 + 3. * u * u * t * x1 + 3. * u * t * t * x2 + t * t * t * x3,
+                  u * u * u * y0 + 3. * u * u * t * y1 + 3. * u * t * t * y2 + t * t * t * y3
+
+              for flow in [ Layout.Flow.LeftToRight; Layout.Flow.TopToBottom ] do
+                  let l = Layout.layered { Layout.Options.defaults with Flow = flow } g
+
+                  for r in l.Routes do
+                      let segs = parseSegs r.Path
+                      for b in l.Boxes do
+                          if b.Id <> r.From && b.Id <> r.To then
+                              for seg in segs do
+                                  for step in 1 .. 39 do
+                                      let x, y = bezier seg (float step / 40.)
+                                      let inside = x > b.X + 0.5 && x < b.X + b.Width - 0.5 && y > b.Y + 0.5 && y < b.Y + b.Height - 0.5
+                                      Expect.isFalse inside $"route %s{r.From}->%s{r.To} avoids box %s{b.Id} (%A{flow})"
+
+                  let intoLines = l.Routes |> Array.filter (fun r -> r.To = lines.id)
+                  Expect.equal intoLines.Length 2 "two writes target lines"
+                  Expect.notEqual (intoLines[0].EndX, intoLines[0].EndY) (intoLines[1].EndX, intoLines[1].EndY) $"fan-in ports stagger (%A{flow})"
+          }
+
+          test "many disconnected components wrap into balanced shelves without overlapping" {
+              // 12 independent components (each 4 tall in layer 0 -> ~170px high, single stack > 2000px)
+              let mutable nodes = []
+              let mutable reads = []
+              let mutable writes = []
+
+              for c in 0 .. 11 do
+                  let baseLine = c * 10 + 1
+                  let sigNode = node "signal" $"sig{c}" baseLine
+                  let effNode = node "effect" $"eff{c}" (baseLine + 1)
+                  let w1 = writeIn $"act{c}" (baseLine + 2) [ sigNode ] None
+                  let w2 = writeIn $"act{c}" (baseLine + 3) [ sigNode ] None
+                  let w3 = writeIn $"reset{c}" (baseLine + 5) [ sigNode ] None
+                  nodes <- nodes @ [ sigNode; effNode ]
+                  reads <- reads @ [ read sigNode effNode true ]
+                  writes <- writes @ [ w1; w2; w3 ]
+
+              let g = ofWire Shown.all (graph nodes reads writes [] [])
+
+              for flow in [ Layout.Flow.LeftToRight; Layout.Flow.TopToBottom ] do
+                  let l = Layout.layered { Layout.Options.defaults with Flow = flow } g
+
+                  if flow = Layout.Flow.LeftToRight then
+                      let distinctCols = l.Boxes |> Array.filter (fun b -> b.Layer = 0) |> Array.map _.X |> Array.distinct
+                      Expect.isGreaterThan distinctCols.Length 1 "wrapped into multiple component columns"
+
+                  for i in 0 .. l.Boxes.Length - 1 do
+                      for j in i + 1 .. l.Boxes.Length - 1 do
+                          let a = l.Boxes[i]
+                          let b = l.Boxes[j]
+                          let apart =
+                              a.X + a.Width <= b.X || b.X + b.Width <= a.X || a.Y + a.Height <= b.Y || b.Y + b.Height <= a.Y
+                          Expect.isTrue apart $"boxes %s{a.Id} and %s{b.Id} do not overlap (%A{flow})"
           } ]
 
 let exportTests =

@@ -32,8 +32,8 @@ html, body, #app {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 5px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -56,8 +56,9 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focu
 .seg.active { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
 
 .search {
-  flex: 0 1 220px;
-  min-width: 120px;
+  flex: 1 1 140px;
+  max-width: 210px;
+  min-width: 110px;
   font: inherit;
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
@@ -66,8 +67,8 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focu
   padding: 2px 6px;
 }
 
-.kinds { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 10px; }
+.kinds { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 10px; font-size: 11.5px; }
 .chip.off { opacity: 0.45; text-decoration: line-through; }
 .swatch { width: 9px; height: 9px; border-radius: 50%; background: var(--kind); }
 
@@ -96,6 +97,31 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focu
 .edge.near { opacity: 1; stroke-width: 2.4; }
 .edge.far { opacity: 0.15; }
 .arrow { fill: var(--vscode-editorLineNumber-foreground, #888); }
+.arrow-write { fill: var(--write); }
+.arrow-back { fill: var(--hazard); }
+
+.group { pointer-events: none; }
+.group rect {
+  fill: color-mix(in srgb, var(--kind) 7%, var(--vscode-editor-background));
+  stroke: color-mix(in srgb, var(--kind) 48%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.group text {
+  fill: color-mix(in srgb, var(--kind) 75%, var(--vscode-editor-foreground));
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.group.active rect, .group.near rect {
+  stroke: var(--kind);
+  stroke-dasharray: none;
+  fill: color-mix(in srgb, var(--kind) 12%, var(--vscode-editor-background));
+}
+.group.hazard rect {
+  stroke: color-mix(in srgb, var(--hazard) 65%, transparent);
+}
+.group.far { opacity: 0.3; }
 
 .node { cursor: pointer; }
 .node rect { fill: color-mix(in srgb, var(--kind) 22%, var(--vscode-editor-background)); stroke: var(--kind); stroke-width: 1.5; }
@@ -116,22 +142,35 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focu
 .kind-field { --kind: var(--field); }
 
 .side {
-  width: 300px;
-  flex: 0 0 300px;
+  width: 272px;
+  flex: 0 1 272px;
+  min-width: 216px;
   overflow: auto;
   padding: 8px 12px;
   border-left: 1px solid var(--line);
   background: var(--vscode-sideBar-background, transparent);
 }
-.side h2 { font-size: 1.1em; margin: 4px 0 6px; word-break: break-word; }
-.side h3 { font-size: 0.95em; margin: 12px 0 4px; color: var(--vscode-descriptionForeground); }
+.side h2 { font-size: 1.08em; margin: 4px 0 6px; word-break: break-word; }
+.side h3 { font-size: 0.92em; margin: 10px 0 4px; color: var(--vscode-descriptionForeground); }
 .line { margin: 4px 0; line-height: 1.4; word-break: break-word; }
 .muted { color: var(--vscode-descriptionForeground); }
-.flags { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+.flags { color: var(--vscode-descriptionForeground); font-size: 0.9em; margin: 4px 0; }
+.flags:empty { display: none; }
 .links { list-style: none; margin: 0; padding: 0; }
 .links li { display: flex; gap: 6px; align-items: baseline; margin: 2px 0; }
-.edge-name { color: var(--vscode-descriptionForeground); min-width: 72px; font-size: 0.9em; }
+.edge-name { color: var(--vscode-descriptionForeground); min-width: 68px; font-size: 0.9em; }
+.links.siblings .edge-name { min-width: 36px; font-variant-numeric: tabular-nums; }
 .link { border: none; background: none; padding: 0; color: var(--vscode-textLink-foreground); text-align: left; }
+.links .link::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--kind, currentColor);
+  margin-right: 5px;
+  vertical-align: 1px;
+}
 .link:hover { text-decoration: underline; background: none; }
 .link.hidden { display: none; }
 .link.hazard { color: var(--hazard); }

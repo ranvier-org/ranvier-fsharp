@@ -86,7 +86,18 @@ let private treeItem (g: Graph) (e: Element) : TreeItem =
 
             let hazard = if v.Hazard then " · hazard" else ""
             let file = if sameFile v.At.file state.File then "" else $" · {fileName v.At.file}"
-            item.description <- Some(U2.Case1 $"{VertexKind.noun v.Kind} :{v.At.line}{file}{hazard}")
+            let lineSuffix =
+                if v.Label.EndsWith($" :{v.At.line}") || v.Label.EndsWith($" line {v.At.line}") then
+                    ""
+                else
+                    $" :{v.At.line}"
+            let targetHint =
+                if v.Kind = VertexKind.Write then
+                    let arrowIdx = v.MemberLabel.IndexOf " → "
+                    if arrowIdx >= 0 then v.MemberLabel.Substring arrowIdx else ""
+                else
+                    ""
+            item.description <- Some(U2.Case1 $"{VertexKind.noun v.Kind}{lineSuffix}{targetHint}{file}{hazard}")
             item.iconPath <- Some(U4.Case2(Exports.ThemeIcon(iconId, Exports.ThemeColor(if v.Hazard then "errorForeground" else colour))))
 
             let tooltip = Exports.MarkdownString()

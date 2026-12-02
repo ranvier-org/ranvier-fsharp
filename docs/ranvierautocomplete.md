@@ -12,7 +12,7 @@ Part of [ranvier-fsharp](https://github.com/ranvier-org/ranvier-fsharp), with th
 
 Traditional F# language servers re-typecheck entire files (and downstream files) on edits or retain heavy compiler `TcState` / `FSharpCheckFileResults` graphs across open buffers. `ranvierautocomplete` models F# parsing, dependency extraction, declaration-level type-checking, symbol uses, and cross-project signatures as a reactive [Ranvier](https://github.com/ranvier-org/Ranvier) computation graph:
 
-- **Declaration-level incremental checking**: Edits inside a function or binding body re-check only the affected declaration (`~1.7–12.6` declarations/edit instead of the whole file) and stop propagation immediately when the inferred signature is unchanged.
+- **Declaration-level incremental checking**: Edits inside a function or binding body re-check only the affected declaration (`~1.7â€“12.6` declarations/edit instead of the whole file) and stop propagation immediately when the inferred signature is unchanged.
 - **Zero compiler-object retention at rest**: Diagnostics, hovers, semantic classifications, symbol uses, and signature projections are extracted eagerly into compact immutable records; `FSharpCheckFileResults` are never retained on the heap.
 - **Live in-memory cross-project propagation**: Unsaved buffer edits propagate across `ProjectReference` boundaries in memory without rebuilding DLLs on disk.
 - **Full LSP & Ionide protocol parity**: Semantic highlighting (`full`, `full/delta`, `range`), hover, completion (+ auto-open namespace edits), go-to definition / declaration / type definition / implementation, find references, rename (`prepareRename`), signature help, inlay hints, code lenses, inline/pipeline hints, colour swatches with picker write-back (RGB, HSL, HSV, Lab, LCH, OKLab, OKLCH and CMYK), document & workspace symbols, call & type hierarchy, folding & selection ranges, 12 quick-fix/refactoring families, Fantomas formatting, `.slnx` / `.sln` workspace loading, MSBuild glob items (`Compile` / `None` / `Content`), F# analyzers, and Ionide `fsharp/*` custom endpoints.
@@ -33,6 +33,10 @@ Measured on identical multi-project corpora (`results/server-final/`):
 
 ---
 
+## Standalone scripts
+
+Open a single `.fsx` directly in an Ionide window configured to use `ranvierautocomplete`. The server resolves the script's SDK references, `#load` files and `#r "nuget: …"` packages and checks the editor buffer. Hover over a function to see its inferred signature, or type a dot after a type or value for member completion. You can use this workflow with no folder open. The first check may wait for a package restore.
+
 ## Prerequisites
 
 1. **`.NET 10.0` SDK (`10.0.x`)**:
@@ -50,7 +54,7 @@ Measured on identical multi-project corpora (`results/server-final/`):
 
 ## Installation
 
-### Option A — Install as a `.NET` Global Tool (Recommended for Neovim, Helix, Zed, Emacs, CLI)
+### Option A â€” Install as a `.NET` Global Tool (Recommended for Neovim, Helix, Zed, Emacs, CLI)
 
 From NuGet.org:
 ```bash
@@ -67,7 +71,7 @@ Verify installation:
 ranvierautocomplete --version
 ```
 
-### Option B — Portable Bundle (Recommended for VS Code Ionide `netCoreDllPath`)
+### Option B â€” Portable Bundle (Recommended for VS Code Ionide `netCoreDllPath`)
 
 Ionide for VS Code overrides FSAC via `FSharp.fsac.netCoreDllPath`, which expects the full path to `ranvierautocomplete.dll`. Either download `ranvierautocomplete-portable-net10.0.zip` from GitHub Releases and extract it to a permanent folder, or produce `./artifacts/publish/ranvierautocomplete.dll` locally with:
 
@@ -75,7 +79,7 @@ Ionide for VS Code overrides FSAC via `FSharp.fsac.netCoreDllPath`, which expect
 pwsh -File build/pack.ps1
 ```
 
-### Option C — Embed It as a Library
+### Option C â€” Embed It as a Library
 
 The server is also the `Ranvier.FSharp.Server` NuGet package, to run in-process from your own .NET code: see [the `Ranvier.FSharp.*` libraries](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/libraries.md).
 
@@ -106,7 +110,7 @@ The server is also the `Ranvier.FSharp.Server` NuGet package, to run in-process 
      - Linux / macOS: `~/.dotnet/tools/.store/ranvier.autocomplete/<version>/ranvier.autocomplete/<version>/tools/net10.0/any/ranvierautocomplete.dll`
 
 3. Run **`Developer: Reload Window`** (or **`F#: Restart Language Server`**) from the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`).
-4. Check the **F#** output channel (`View -> Output -> F#`) — Ionide passes its standard FSAC CLI flags (`-v`, `--adaptive-lsp-server-enabled`, `--project-graph-enabled`, `--use-fcs-transparent-compiler`, `--state-directory`, etc.), all of which `ranvierautocomplete` accepts seamlessly.
+4. Check the **F#** output channel (`View -> Output -> F#`) â€” Ionide passes its standard FSAC CLI flags (`-v`, `--adaptive-lsp-server-enabled`, `--project-graph-enabled`, `--use-fcs-transparent-compiler`, `--state-directory`, etc.), all of which `ranvierautocomplete` accepts seamlessly.
 
 #### Recommended Optional Ionide Settings (`settings.json`)
 
@@ -158,7 +162,7 @@ Other colour spaces are read when a name or a record's fields say so, and the pi
 
 Hovering a colour literal, or a value whose declaration binds a colour (`let accent = "#fbbf24"`, then `accent` anywhere), adds the colour to the tooltip: a swatch for clients that allow `<span>` in markdown (`general.markdown.allowedTags`, which Ionide sets), else its hex and `rgb(...)` as text. A declaration binds a colour when its body is one, a literal holding one, or a one-argument call such as `hex "#e3c58a"`.
 
-Record fields match in any case (`r`, `R`, `Red`, `RED`), in records, anonymous records and `struct {| ... |}`. Integer channels are always 0–255; `floatScale` decides floats, and a picked colour is written back on the same scale.
+Record fields match in any case (`r`, `R`, `Red`, `RED`), in records, anonymous records and `struct {| ... |}`. Integer channels are always 0â€“255; `floatScale` decides floats, and a picked colour is written back on the same scale.
 
 A name containing `argb` or `rgba` (`Color.FromArgb`, `let argbAccent = 0x80FBBF24`) overrides `hexByteOrder` for the literal it names. Constructors, tuples and 8-digit hex integers need a name containing `color`, `colour` or `rgb`; names for other colour spaces (`hsl`, `lab`, `cmyk`, ...) are left out.
 
@@ -326,7 +330,7 @@ All settings can be passed either in LSP `initializeParams.initializationOptions
 | `Colors.Records` | `bool` | `true` | Records with R, G, B or Red, Green, Blue fields, and optional alpha |
 | `Colors.Constructors` | `bool` | `true` | Calls with 3 or 4 numeric literals to a name containing `color`, `colour` or `rgb` |
 | `Colors.Tuples` | `bool` | `true` | Tuples of 3 or 4 numeric literals bound to, or passed as, such a name |
-| `Colors.FloatScale` | `string` | `"auto"` | RGB float channels: `"auto"`, `"normalized"` (`[0, 1]`) or `"byte"` (0–255) |
+| `Colors.FloatScale` | `string` | `"auto"` | RGB float channels: `"auto"`, `"normalized"` (`[0, 1]`) or `"byte"` (0â€“255) |
 | `Colors.Hover` | `bool` | `true` | A colour in the hover of a colour literal and of a value bound to one |
 | `Colors.Spaces` | `bool` | `true` | HSL, HSV/HSB, Lab, LCH/HCL, OKLab, OKLCH and CMYK from names and record fields |
 | `Colors.HueUnit` | `string` | `"auto"` | Hue unit: `"auto"` (turns for an HSL/HSV hue when every channel is <= 1), `"degrees"` or `"turns"` |

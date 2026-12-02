@@ -50,15 +50,71 @@ let private mermaidArrow (kind: EdgeKind) =
     | EdgeKind.Runs -> "-. runs .->"
     | EdgeKind.Holds -> "-. holds .->"
 
+/// Partition vertices into standalone entries and 2+ member source groups (in first-seen order, members in source order)
+let private groupedVertices (g: Graph) : Choice<Vertex, string * VertexKind * Vertex[]>[] =
+    let counts = System.Collections.Generic.Dictionary<string, int>()
+
+    for v in g.Vertices do
+        if v.Group <> "" then
+            counts[v.Group] <-
+                (match counts.TryGetValue v.Group with
+                 | true, c -> c + 1
+                 | _ -> 1)
+
+    let buckets = System.Collections.Generic.Dictionary<string, ResizeArray<int * Vertex>>()
+    let order = ResizeArray<Choice<Vertex, string>>()
+
+    g.Vertices
+    |> Array.iteri (fun i v ->
+        let shared =
+            v.Group <> ""
+            && (match counts.TryGetValue v.Group with
+                | true, c -> c >= 2
+                | _ -> false)
+
+        if shared then
+            match buckets.TryGetValue v.Group with
+            | true, b -> b.Add(i, v)
+            | _ ->
+                buckets[v.Group] <- ResizeArray [ i, v ]
+                order.Add(Choice2Of2 v.Group)
+        else
+            order.Add(Choice1Of2 v))
+
+    [| for item in order ->
+           match item with
+           | Choice1Of2 v -> Choice1Of2 v
+           | Choice2Of2 key ->
+               let members =
+                   buckets[key]
+                   |> Seq.sortBy (fun (i, v) -> v.At.line, v.At.column, i)
+                   |> Seq.map snd
+                   |> Array.ofSeq
+
+               Choice2Of2(members[0].GroupLabel, members[0].Kind, members) |]
+
 /// A Mermaid flowchart, left to right (or top down with `topDown`)
 let mermaid (topDown: bool) (g: Graph) : string =
     let name = names g
     let sb = StringBuilder()
     sb.Append(if topDown then "flowchart TD" else "flowchart LR").Append('\n') |> ignore
 
-    for v in g.Vertices do
-        sb.Append("  ").Append(name[v.Id]).Append(mermaidShape v.Kind v.Label).Append(":::").Append(VertexKind.name v.Kind).Append('\n')
-        |> ignore
+    let mutable gi = 0
+
+    for entry in groupedVertices g do
+        match entry with
+        | Choice1Of2 v ->
+            sb.Append("  ").Append(name[v.Id]).Append(mermaidShape v.Kind v.Label).Append(":::").Append(VertexKind.name v.Kind).Append('\n')
+            |> ignore
+        | Choice2Of2(label, _, members) ->
+            sb.Append($"  subgraph g{gi}[{mermaidText label}]\n") |> ignore
+            gi <- gi + 1
+
+            for v in members do
+                sb.Append("    ").Append(name[v.Id]).Append(mermaidShape v.Kind v.MemberLabel).Append(":::").Append(VertexKind.name v.Kind).Append('\n')
+                |> ignore
+
+            sb.Append("  end\n") |> ignore
 
     for e in g.Edges do
         sb.Append("  ").Append(name[e.From]).Append(' ').Append(mermaidArrow e.Kind).Append(' ').Append(name[e.To]).Append('\n')
@@ -109,14 +165,14 @@ let dot (topDown: bool) (g: Graph) : string =
     sb.Append(if topDown then "  rankdir=TB;\n" else "  rankdir=LR;\n") |> ignore
     sb.Append("  node [style=filled fontcolor=white fontname=\"sans-serif\" fontsize=10];\n") |> ignore
 
-    for v in g.Vertices do
+    let emitVertex (indent: string) (label: string) (v: Vertex) =
         let border = if v.Hazard then $" color=\"{hazardColour}\" penwidth=3" else ""
 
         sb
-            .Append("  ")
+            .Append(indent)
             .Append(name[v.Id])
             .Append(" [label=")
-            .Append(dotText v.Label)
+            .Append(dotText label)
             .Append(" shape=")
             .Append(dotShape v.Kind)
             .Append($" fillcolor=\"{colour v.Kind}\"")
@@ -125,6 +181,27 @@ let dot (topDown: bool) (g: Graph) : string =
             .Append(dotText $"{fileName v.At.file}:{v.At.line}")
             .Append("];\n")
         |> ignore
+
+    let mutable ci = 0
+
+    for entry in groupedVertices g do
+        match entry with
+        | Choice1Of2 v -> emitVertex "  " v.Label v
+        | Choice2Of2(label, kind, members) ->
+            sb
+                .Append($"  subgraph cluster_{ci} {{\n")
+                .Append($"    label={dotText label};\n")
+                .Append($"    style=\"rounded,dashed\";\n")
+                .Append($"    color=\"{colour kind}\";\n")
+                .Append("    fontname=\"sans-serif\"; fontsize=10;\n")
+            |> ignore
+
+            ci <- ci + 1
+
+            for v in members do
+                emitVertex "    " v.MemberLabel v
+
+            sb.Append("  }\n") |> ignore
 
     for e in g.Edges do
         sb.Append("  ").Append(name[e.From]).Append(" -> ").Append(name[e.To]).Append(dotEdge e.Kind).Append(";\n") |> ignore
