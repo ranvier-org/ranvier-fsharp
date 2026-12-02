@@ -133,6 +133,8 @@ type PreviewHost(projectPath: string) =
     let lines = FSharp.Control.Event<string>()
     // Knob values by component key, then by path: JSON text, as `set` and `restore` carry them
     let memory = Dictionary<string, Dictionary<string, string>>()
+    // The keys whose `knobs` the running process has sent
+    let knobsSent = HashSet<string>()
     let output = ResizeArray<string>()
     // The last lines of the running host's standard error: an exit with 2 gives its reason there
     let errors = ResizeArray<string>()
@@ -229,6 +231,7 @@ type PreviewHost(projectPath: string) =
         | "knobs" ->
             let key = string message?key
             shownKey <- key
+            knobsSent.Add key |> ignore
             let values = Dictionary<string, string>()
 
             for item in unbox<KnobInfo[]> message?items do
@@ -356,6 +359,7 @@ type PreviewHost(projectPath: string) =
             let gen = run
             output.Clear()
             errors.Clear()
+            knobsSent.Clear()
             reader <- FrameReader()
             greeted <- false
             ready <- false
@@ -542,6 +546,9 @@ type PreviewHost(projectPath: string) =
 
     /// The props file of `Key`, as `start` or the last `open` gave it
     member _.PropsFile: string = openFile
+
+    /// The running process has sent `knobs` of the component `key`
+    member _.SentKnobs(key: string) : bool = knobsSent.Contains key
 
     /// Builds the harness in `folder` and runs its host for `project`, opening `key` (whose props file, `propsFile`,
     /// is written already), with the project's CSS extracted when `css`. A running host is stopped first; a `start` or

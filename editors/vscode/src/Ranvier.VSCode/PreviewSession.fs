@@ -59,6 +59,8 @@ type internal Session =
       mutable Size: W.Frame option
       /// The host sent a `fault` since its last status: the exception of a failure that follows it
       mutable HostFault: bool
+      /// A `ready` came with no knobs of the open key since the host started, and no status has come since
+      mutable Unopened: bool
       mutable Closed: bool }
 
 let mutable private read: unit -> Settings.Settings = Settings.read
@@ -209,6 +211,27 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
         | Some(file, _, _) when (pathKey file).StartsWith folder -> Some file
         | _ -> None)
 
+/// How long after a `ready` with no knobs of the open key the open counts as failed, when no status came meanwhile: the
+/// fixed host sends the status of its `-open` right after its `ready`
+[<Literal>]
+let private OpenGraceMs = 2000
+
+/// Hmr 0.2.0 reports a failed `-open` inside its `ready` alone, and sends nothing after it: a `ready` that came with no
+/// knobs of the open key since the host started, followed by no status for OpenGraceMs, says the component did not open
+let private checkOpened (s: Session) : unit =
+    if not (s.Host.SentKnobs s.Key) then
+        s.Unopened <- true
+
+        JS.setTimeout
+            (fun () ->
+                if s.Unopened && isCurrent s && not s.Closed && not (s.Host.SentKnobs s.Key) then
+                    s.Unopened <- false
+                    let text = $"{s.Label} did not open; the ready status's detail and the Ranvier output say why"
+                    Client.log $"[preview] {text}"
+                    PreviewPanel.post {| toPanel "fault" with message = text |})
+            OpenGraceMs
+        |> ignore
+
 /// The retry rule for a generated file that fails. A failure counts once: the host repeats its last status, `ms` and
 /// diagnostics included, to carry a note or for a client that reconnects, and that repeat is not a new failure. While a
 /// request for the props file is in flight or due, a failure is of the file that request replaces: it is recorded, so a
@@ -218,11 +241,16 @@ let private generatedFile (s: Session) (diagnostics: string[]) : string option =
 /// and the exception is the panel's fault, the host's own `fault` when one came with the failure.
 /// </remarks>
 let private onStatus (s: Session) (status: W.Status) : unit =
+    if status.state <> "ready" then
+        s.Unopened <- false
+
     match status.state with
     | "ready" ->
         match s.Size with
         | Some frame -> s.Host.send frame
         | None -> ()
+
+        checkOpened s
 
         if s.Again && not s.Busy then
             regenerate s
@@ -364,14 +392,17 @@ let internal start
           Due = false
           Size = size
           HostFault = false
+          Unopened = false
           Closed = false }
 
     session <- Some next
     subscribe next
     next
 
-/// Writes the harness again and starts a new host on the open component, unless the session ends meanwhile. Once that
-/// host is ready, the props file is asked for again and the window sized again.
+/// Writes the harness again and starts a new host on the open component, unless the session ends meanwhile: a props file
+/// that is gone (the preview's folder deleted) is asked for and written first, since the host opens it as it starts.
+/// Once that host is ready, the props file is asked for again, and written whatever its hash, and the window is sized
+/// again.
 let restart () : JS.Promise<unit> =
     match session with
     | None ->
@@ -388,10 +419,19 @@ let restart () : JS.Promise<unit> =
                     Client.log $"[preview] {versions.note}"
 
                 let! folder = PreviewHarness.write s.Root s.Project versions
+                let! present = PreviewHarness.isFile (PreviewHarness.propsUri folder s.Key)
+
+                if not present && not s.Closed then
+                    match! generate s.Uri s.Key s.Root.fsPath with
+                    | Ok(Some a) when not (isNull a.text) ->
+                        let! _ = PreviewHarness.writeProps folder s.Key a.text
+                        s.Hash <- a.hash
+                    | _ -> Client.log $"[preview] the props file of {s.Label} is gone, and was not made again before the restart"
 
                 // A host started for a closed session would run with no panel until VS Code closes
                 if not s.Closed then
                     s.Again <- true
+                    s.Force <- true
                     do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
         }
 

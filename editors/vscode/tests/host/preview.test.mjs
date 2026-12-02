@@ -629,14 +629,21 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     panel.webview.onDidReceiveMessage.fire({ tag: "reset" });
     await until(() => host.received.filter((m) => m.t === "reset").length === 2, 2000);
     check(host.received.filter((m) => m.t === "reset").length === 2, "and so does the panel's reset");
-    // The restarted host ignores close, so it lives for the 2 s grace after a stop
+    // The restarted host ignores close, so it lives for the 2 s grace after a stop. The preview's props file is gone, as
+    // after the folder is deleted: the restart writes it again before the host starts (review Minor 6)
     dotnet.host = { protocol: "1.0", linger: true };
     const hostsRestart = dotnet.hosts.length;
     const postedAtRestart = panel.posted.length;
+    const otherProps = `${dir}/props/App.Other.panel.fs`;
+    generate = (request) => answer(request, "restarted");
+    fake.files.delete(otherProps);
+    const spawnsAtRestart = dotnet.spawns.length;
     await vscode.commands.executeCommand("ranvier.preview.restart");
     await until(() => dotnet.hosts.length > hostsRestart, 5000);
     dotnet.host = { protocol: "1.0" };
     const restarted = dotnet.hosts.at(-1);
+    const rewritten = writes.find((w) => w.path === otherProps && w.text === textOf("App.Other.panel", "restarted"));
+    check(!!rewritten && rewritten.spawns === spawnsAtRestart, `a restart writes a props file that is gone, before the build and the host (${rewritten?.spawns} spawns then, ${spawnsAtRestart} before)`);
     check(host.received.some((m) => m.t === "close") && argOf(restarted, "-open") === "App.Other.panel", `restart closes the host and starts another on the open component (${argOf(restarted, "-open")})`);
     restarted.send({ t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" });
     await until(() => restarted.received.some((m) => m.t === "resize"), 2000);
@@ -658,6 +665,35 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const last = dotnet.hosts.at(-1);
     check(!isAlive(restarted.pid) && !restarted.received.some((m) => m.t === "open"), "show soon after a close waits for the closing host, and sends it nothing");
     check(previewPanels().length === 2 && last !== restarted && isAlive(last.pid) && argOf(last, "-open") === "App.Widgets.counter", "then opens a panel and a new host on the component");
+
+    // Hmr 0.2.0 reports a failed -open inside `ready` alone, and nothing follows it: a ready that comes with no knobs of
+    // the open key since the host's hello, and no status after it, says the component did not open (review Minor 1).
+    // The fixed host sends the open's status and knobs right after its ready.
+    {
+      const shown = previewPanels()[1];
+      shown.webview.onDidReceiveMessage.fire({ tag: "ready" });
+      const didNotOpen = () => shown.posted.filter((m) => m.tag === "fault" && (m.message ?? "").includes("did not open"));
+      const ready = { t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" };
+      // 0.2.0 opened the component: its knobs came before the ready. They hold no value to restore, so the next hosts
+      // get no restore, which the fake would answer with knobs
+      last.sendMany([{ t: "knobs", key: "App.Widgets.counter", items: [], stylesheets: [] }, ready]);
+      await wait(2300);
+      check(didNotOpen().length === 0, "a ready after knobs of the open key is no failure");
+      let at = dotnet.hosts.length;
+      await vscode.commands.executeCommand("ranvier.preview.restart");
+      await until(() => dotnet.hosts.length > at, 5000);
+      const fixed = dotnet.hosts.at(-1);
+      fixed.sendMany([ready, { t: "status", state: "applied", ms: 40, diagnostics: [], detail: "open: opened App.Widgets.counter, mounted in 9.0 ms" }, { t: "knobs", key: "App.Widgets.counter", items: [], stylesheets: [] }]);
+      await wait(2300);
+      check(didNotOpen().length === 0 && !fixed.received.some((m) => m.t === "restore"), "the fixed host's ready, then its open's status, is no failure");
+      at = dotnet.hosts.length;
+      await vscode.commands.executeCommand("ranvier.preview.restart");
+      await until(() => dotnet.hosts.length > at, 5000);
+      dotnet.hosts.at(-1).send({ ...ready, detail: "fsi warm 900 ms, props 0/1 files: App.Widgets.counter.fs(3,4): boom" });
+      await until(() => didNotOpen().length > 0, 4000);
+      const silent = didNotOpen()[0];
+      check(didNotOpen().length === 1 && (silent?.message ?? "").startsWith("counter did not open"), `a ready with nothing of the open key says the component did not open (${silent?.message})`);
+    }
 
     // A restart still reading the host table when the panel closes starts no host
     const second = previewPanels()[1];

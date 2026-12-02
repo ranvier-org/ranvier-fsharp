@@ -208,6 +208,10 @@ let private putText (file: Uri) (text: string) : JS.Promise<bool> =
         """Promise.resolve($0.readFile($1)).then(b => new TextDecoder().decode(b), () => null)
             .then(old => old === $2 ? false : Promise.resolve($0.writeFile($1, new TextEncoder().encode($2))).then(() => true))"""
 
+/// Whether `file` is a file on disk
+let isFile (file: Uri) : JS.Promise<bool> =
+    emitJsExpr (Exports.workspace.fs, file) "Promise.resolve($0.stat($1)).then(s => (s.type & 1) !== 0, () => false)"
+
 let private makeFolder (folder: Uri) : JS.Promise<unit> =
     emitJsExpr (Exports.workspace.fs, folder) "Promise.resolve($0.createDirectory($1)).then(() => undefined)"
 
@@ -304,6 +308,10 @@ let write
         let! _ = putText (at "Program.fs") program
         return folder
     }
+
+/// The props file of the component `key` in the harness `folder`: `props/<key>.fs`
+let propsUri (folder: Uri) (key: string) : Uri =
+    Uri.joinPath (folder, [| "props"; key + ".fs" |])
 
 /// Writes `props/<key>.fs` in the harness folder; true when it wrote, false when the file held the text already
 let writeProps (folder: Uri) (key: string) (text: string) : JS.Promise<bool> =

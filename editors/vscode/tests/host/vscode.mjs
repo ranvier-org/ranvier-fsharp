@@ -95,6 +95,11 @@ export function createVscode() {
         return files.get(uri.fsPath);
       },
       writeFile: async (uri, content) => { files.set(uri.fsPath, content); },
+      // A file of the map is a file (FileType.File); anything else is not found
+      stat: async (uri) => {
+        if (!files.has(uri.fsPath)) throw Object.assign(new Error(`${uri.fsPath} not found`), { code: "FileNotFound" });
+        return { type: 1, ctime: 0, mtime: 0, size: files.get(uri.fsPath).length };
+      },
       createDirectory: async () => {},
     },
     getConfiguration: (section) => ({
