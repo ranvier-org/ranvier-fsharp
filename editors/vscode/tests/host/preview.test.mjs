@@ -250,7 +250,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS"), "MyApp.Theme.css"];
     check(same(asked, [{ uri, key: "App.Widgets.counter", stylesheets: sheets }]),`show asks generate with the stylesheets, CSS files absolute (${JSON.stringify(asked)})`);
     const shownHarness = decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "";
-    check(shownHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.3.0"') && shownHarness.includes('Include="Ranvier.View.Preview" Version="0.1.1"'), "it writes the harness, with the table's host");
+    check(shownHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.4.0"') && shownHarness.includes('Include="Ranvier.View.Preview" Version="0.1.1"'), "it writes the harness, with the table's host");
     check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "show"), "and the props file");
     const propsWrite = writes.find((w) => w.path === propsPath);
     check(!!propsWrite && propsWrite.spawns === spawnsBefore, "before the build and the host");
@@ -713,7 +713,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     }
 
     // A save while the preview starts. Hmr 0.2.0 (here through hostVersion) takes the sources as the build compiled
-    // them, so a save after the build started and before `ready` is missed: the panel says so. The table's host, 0.3.0,
+    // them, so a save after the build started and before `ready` is missed: the panel says so. The table's host, 0.4.0,
     // reloads it itself. A save during the build builds once more, with either (the coordinator's item on saves during
     // the build). A save during that second build may be missed by any host, since the compiler can have read the text
     // before it: the panel says to restart if the window does not show it
@@ -769,7 +769,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       check(builtTwice === 2, `a save during the second build builds no third time (${builtTwice} builds)`);
       dotnet.hosts.at(-1).sendMany(knobsReady);
       await until(() => savedInBuild().length > 0, 2000);
-      check(savedInBuild().length === 1 && savedEarly().length === 1, "a save during the second build is noted at the 0.3.0 host's ready");
+      check(savedInBuild().length === 1 && savedEarly().length === 1, "a save during the second build is noted at the 0.4.0 host's ready");
       dotnet.build = { lines: ["Build succeeded."], code: 0 };
       delete fake.config["ranvier.preview.hostVersion"];
       vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });

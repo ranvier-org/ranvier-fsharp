@@ -69,7 +69,7 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     // The shipped table pairs Ranvier.View 0.9.0 with the fixed host
     const shipped = JSON.parse(readFileSync(join(root, "media", "preview-hosts.json"), "utf8"));
     const shippedRow = pick(project, "", shipped);
-    check(ok(shippedRow) && value(shippedRow).hmr === "0.3.0" && value(shippedRow).preview === "0.1.1" && value(shippedRow).note === "", `the shipped table gives Ranvier.View 0.9.0 Hmr 0.3.0 with Preview 0.1.1 (${JSON.stringify(value(shippedRow))})`);
+    check(ok(shippedRow) && value(shippedRow).hmr === "0.4.0" && value(shippedRow).preview === "0.1.1" && value(shippedRow).note === "", `the shipped table gives Ranvier.View 0.9.0 Hmr 0.4.0 with Preview 0.1.1 (${JSON.stringify(value(shippedRow))})`);
 
     // An Hmr older than 0.2.0, the first one with a preview mode, is refused before any file is written, by its version
     // and that minimum (review Important 2). The minimum is not the shipped table's: its row is past 0.2.0, which still
