@@ -1,8 +1,9 @@
 // PreviewHarness on the fake workspace.fs: the folder name, the versions of the host packages, and the files written
 // under .ionide/ranvier/preview. The module is not in dist/extension.js until the host manager uses it, so the test
 // bundles Fickl's output for it, with `vscode` left to the fake.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +70,7 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     check(/<ManagePackageVersionsCentrally>false<\/ManagePackageVersionsCentrally>/.test(packages), "central package management is off");
     const proj = text(`${dir}/Preview.Host.fsproj`) ?? "";
     check(proj.includes("<OutputType>Exe</OutputType>") && proj.includes("<TargetFramework>net10.0</TargetFramework>"), "an exe for the project's framework");
-    check(proj.includes(`<ProjectReference Include="${projectPath}" />`), "the ProjectReference holds the path unchanged");
+    check(proj.includes(`<ProjectReference Include="${projectPath}" RanvierPreview="true" />`), "the ProjectReference holds the path unchanged, marked as the previewed project");
     check(proj.includes('<PackageReference Include="Ranvier.View.WebCore.Hmr" Version="0.2.0" />') && proj.includes('<PackageReference Include="Ranvier.View.Preview" Version="0.1.0" />'), "the host packages at the chosen versions");
     check(!proj.includes(".Traced"), "an untraced project uses the untraced packages");
     check(/<Target Name="CopyProjectOutput" AfterTargets="Build"/.test(proj), "CopyProjectOutput runs after Build");
@@ -88,8 +89,11 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     // MSBuild's own syntax in a path: ; and % are escaped before the XML is
     const semi = await H.write(rootUri, { ...project, path: String.raw`C:\src\A;B%20C\App.fsproj` }, versions);
     const semiProj = text(`${semi.fsPath}/Preview.Host.fsproj`) ?? "";
-    check(semiProj.includes(String.raw`<ProjectReference Include="C:\src\A%3BB%2520C\App.fsproj" />`), "MSBuild-special characters in the path are escaped");
-    check(/_ResolvedProjectReferencePaths is empty/.test(proj) && /preview-copied\.txt/.test(proj), "the copy target guards its input and keeps a list of what it copied");
+    check(semiProj.includes(String.raw`<ProjectReference Include="C:\src\A%3BB%2520C\App.fsproj" RanvierPreview="true" />`), "MSBuild-special characters in the path are escaped");
+    check(
+      /%\(_ResolvedProjectReferencePaths\.RanvierPreview\)/.test(proj) && /carries the previewed project/.test(proj) && /preview-copied\.txt/.test(proj),
+      "the copy target takes the previewed project's output alone, guards its input and keeps a list of what it copied"
+    );
 
     // With no preview version the project has no explicit Preview reference: Hmr's dependency brings it
     const lean = await H.write(rootUri, { ...project, path: String.raw`C:\src\Lean\Lean.fsproj` }, { hmr: "0.2.0", preview: "", traced: false });
@@ -113,7 +117,66 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     const changed = await H.writeProps(folder, "Ns_counter", "module B\n");
     check(first === true && again === false && changed === true, `writeProps is true, false, then true (${first}, ${again}, ${changed})`);
     check(text(`${dir}/props/Ns_counter.fs`) === "module B\n", "into props/<key>.fs");
+
+    await runHarnessBuild({ H, vscode, check, text, versions, scratch });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/// A real `dotnet build` of the harness's CopyProjectOutput target over a project with a ProjectReference of its own:
+/// App references Lib and writes late.css into its output after its build, as a CSS extraction would. The harness is
+/// the one `write` gives, without the host packages and with a Program.fs that calls nothing, so the build needs no
+/// package beyond the SDK's. MSBuild adds Lib to the harness's resolved references too (a transitive reference).
+async function runHarnessBuild({ H, vscode, check, text, versions, scratch }) {
+  const real = join(scratch, "build");
+  const put = (path, content) => {
+    mkdirSync(dirname(join(real, path)), { recursive: true });
+    writeFileSync(join(real, path), content);
+  };
+  // Isolated from any props above the temp folder, on the SDK the extension builds with
+  put("Directory.Build.props", "<Project />\n");
+  put("Directory.Build.targets", "<Project />\n");
+  put("Directory.Packages.props", "<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n</Project>\n");
+  put("global.json", JSON.stringify({ sdk: JSON.parse(readFileSync(join(root, "global.json"), "utf8")).sdk }));
+  const csproj = (more) => `<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n${more}</Project>\n`;
+  put("Lib/Lib.csproj", csproj(""));
+  put("Lib/Lib.cs", "namespace Lib { public static class Core { public static int Answer => 42; } }\n");
+  put(
+    "App/App.csproj",
+    csproj(
+      '  <ItemGroup>\n    <ProjectReference Include="../Lib/Lib.csproj" />\n  </ItemGroup>\n' +
+        '  <Target Name="WriteLate" AfterTargets="Build">\n    <WriteLinesToFile File="$(OutDir)late.css" Lines="body { margin: 0 }" Overwrite="true" />\n  </Target>\n'
+    )
+  );
+  put("App/App.cs", "namespace App { public static class Page { public static int Answer => Lib.Core.Answer; } }\n");
+
+  const appPath = join(real, "App", "App.csproj");
+  const project = { path: appPath, name: "App", targetFramework: "net10.0", ranvierView: "Ranvier.View/0.9.0", hmr: null, cssBindings: false };
+  const folder = await H.write(vscode.Uri.file("/src"), project, versions);
+  const generated = text(`${folder.fsPath}/Preview.Host.fsproj`) ?? "";
+  const hostLines = generated.split("\n").filter((l) => /PackageReference Include="Ranvier\.View\./.test(l));
+  check(hostLines.length === 2, `the harness references the two host packages (${hostLines.length})`);
+  const harness = join(real, "harness");
+  put("harness/Preview.Host.fsproj", generated.split("\n").filter((l) => !hostLines.includes(l)).join("\n"));
+  put("harness/Program.fs", "module Preview.Host.Program\n\n[<EntryPoint>]\nlet main _ = 0\n");
+  for (const name of ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"]) put(`harness/${name}`, text(`${folder.fsPath}/${name}`) ?? "");
+
+  // No build node, MSBuild server or compiler server outlives the build
+  const env = { ...process.env, MSBUILDDISABLENODEREUSE: "1", DOTNET_CLI_USE_MSBUILD_SERVER: "0", DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" };
+  const args = ["build", join(harness, "Preview.Host.fsproj"), "-c", "Debug", "-nologo", "-nodeReuse:false", "-v:q", "-p:UseSharedCompilation=false"];
+  const build = () => {
+    const started = Date.now();
+    const r = spawnSync("dotnet", args, { cwd: harness, env, encoding: "utf8", timeout: 300000, windowsHide: true });
+    const errors = `${r.stdout ?? ""}${r.stderr ?? ""}`.split("\n").filter((l) => /error/i.test(l)).slice(0, 3).join(" | ");
+    return { code: r.status, errors, seconds: Math.round((Date.now() - started) / 1000) };
+  };
+  const out = join(harness, "bin", "Debug", "net10.0");
+  const firstBuild = build();
+  check(firstBuild.code === 0, `the harness over a project with a reference of its own builds (exit ${firstBuild.code}, ${firstBuild.seconds} s: ${firstBuild.errors})`);
+  check(existsSync(join(out, "late.css")) && existsSync(join(out, "App.dll")) && existsSync(join(out, "Lib.dll")), "and holds the project's output, the file written after its build included");
+  const copied = existsSync(join(harness, "obj", "preview-copied.txt")) ? readFileSync(join(harness, "obj", "preview-copied.txt"), "utf8") : "";
+  check(/^late\.css\r?$/m.test(copied), `the copied-files list names late.css (${JSON.stringify(copied.slice(0, 80))})`);
+  const secondBuild = build();
+  check(secondBuild.code === 0, `and builds again (exit ${secondBuild.code}, ${secondBuild.seconds} s: ${secondBuild.errors})`);
 }

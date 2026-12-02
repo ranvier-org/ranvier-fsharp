@@ -113,10 +113,12 @@ let private packages =
 let private program =
     "module Preview.Host.Program\n\n[<EntryPoint>]\nlet main argv = Ranvier.View.WebCore.Hmr.Dev.Preview argv\n"
 
-/// The harness project. Its CopyProjectOutput target runs after Build and copies the referenced project's whole output
+/// The harness project. Its CopyProjectOutput target runs after Build and copies the previewed project's whole output
 /// folder, subfolders included, into this project's, leaving the files already there: a ProjectReference copies the
 /// assemblies and declared content, but not a file a target of the project wrote after its build (an extracted
-/// stylesheet, for one), which a function that reads a file beside the assembly needs.
+/// stylesheet, for one), which a function that reads a file beside the assembly needs. The previewed project's
+/// reference carries `RanvierPreview` metadata, which marks its output among the resolved references: MSBuild adds the
+/// project's own project references there too, and their assemblies are in its output folder already.
 let private projectText (project: PP.Project) (versions: {| hmr: string; preview: string; traced: bool |}) =
     let suffix = if versions.traced then ".Traced" else ""
     // With no preview version the Hmr package's own dependency brings the Preview it was built with
@@ -138,16 +140,20 @@ let private projectText (project: PP.Project) (versions: {| hmr: string; preview
           "    <Compile Include=\"Program.fs\" />"
           "  </ItemGroup>"
           "  <ItemGroup>"
-          $"    <ProjectReference Include=\"{escape (msbuildEscape project.path)}\" />"
+          $"    <ProjectReference Include=\"{escape (msbuildEscape project.path)}\" RanvierPreview=\"true\" />"
           $"    <PackageReference Include=\"Ranvier.View.WebCore.Hmr{suffix}\" Version=\"{escape versions.hmr}\" />"
           previewLine
           "  </ItemGroup>"
           "  <Target Name=\"CopyProjectOutput\" AfterTargets=\"Build\">"
+          "    <ItemGroup>"
+          "      <_PreviewedOutput Include=\"@(_ResolvedProjectReferencePaths)\" Condition=\"'%(_ResolvedProjectReferencePaths.RanvierPreview)' == 'true'\" />"
+          "    </ItemGroup>"
           "    <PropertyGroup>"
-          "      <_ProjectOutputDir>@(_ResolvedProjectReferencePaths->'%(RootDir)%(Directory)')</_ProjectOutputDir>"
+          "      <_ProjectOutputDir>@(_PreviewedOutput->'%(RootDir)%(Directory)'->Distinct())</_ProjectOutputDir>"
           "      <_CopiedList>$(MSBuildProjectDirectory)/obj/preview-copied.txt</_CopiedList>"
           "    </PropertyGroup>"
-          "    <Error Condition=\"'$(_ProjectOutputDir)' == ''\" Text=\"CopyProjectOutput: the item _ResolvedProjectReferencePaths is empty, so the referenced project's output folder was not found. The preview harness needs it to copy the project's output files; the MSBuild or SDK version may have renamed it.\" />"
+          "    <Error Condition=\"'$(_ProjectOutputDir)' == ''\" Text=\"CopyProjectOutput: no item of _ResolvedProjectReferencePaths carries the previewed project's RanvierPreview metadata, so its output folder was not found. The preview harness needs it to copy the project's output files; the MSBuild or SDK version may have renamed the item.\" />"
+          "    <Error Condition=\"$(_ProjectOutputDir.Contains(';'))\" Text=\"CopyProjectOutput: the previewed project has more than one output folder ($(_ProjectOutputDir)), so the preview harness cannot tell which to copy.\" />"
           "    <ReadLinesFromFile File=\"$(_CopiedList)\" Condition=\"Exists('$(_CopiedList)')\">"
           "      <Output TaskParameter=\"Lines\" ItemName=\"_PreviouslyCopied\" />"
           "    </ReadLinesFromFile>"
