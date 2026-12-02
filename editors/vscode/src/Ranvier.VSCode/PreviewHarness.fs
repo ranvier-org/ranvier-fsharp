@@ -107,14 +107,14 @@ let private rowKeyOf (table: obj) (view: string) : (string * bool) option =
         |> Array.tryLast
         |> Option.map (fun key -> key, true)
 
-/// The oldest Hmr with a preview mode: the oldest Hmr of the table's rows, or "" for an empty table
-let private minimumHmr (table: obj) : string =
-    keysOf table
-    |> Array.map (fun key -> field (rowOf table key) "hmr")
-    |> Array.filter (fun v -> v <> "")
-    |> Array.sortWith compareVersions
-    |> Array.tryHead
-    |> Option.defaultValue ""
+/// The first Ranvier.View.WebCore.Hmr with a preview mode. The table's rows can name a later one: an Hmr from this one
+/// on, from the project or the setting, still previews.
+[<Literal>]
+let FirstPreviewHmr = "0.2.0"
+
+/// The oldest .NET the host packages target: Ranvier.View.WebCore.Hmr 0.2.0 and 0.3.0 target net10.0 alone
+[<Literal>]
+let MinimumNet = 10
 
 /// The versions of the host packages, in this order: `setting` (`ranvier.preview.hostVersion`) when it is not empty, as
 /// the Hmr version; else the version of the Hmr the project already references; else the row of `table`
@@ -124,8 +124,8 @@ let private minimumHmr (table: obj) : string =
 /// reference, so Hmr's dependency brings the Preview it was built with. A traced project (`Ranvier.View.Traced`) uses
 /// the row of its version, and the traced packages.
 /// <remarks>
-/// The oldest Hmr of the table's rows is the first with a preview mode: an older one, from the project or the setting,
-/// is an error that names it and that minimum, as is the lack of any Hmr version to choose.
+/// An Hmr older than FirstPreviewHmr, from the project or the setting, is an error that names it and that minimum, as
+/// is the lack of any Hmr version to choose.
 /// </remarks>
 let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<Versions, string> =
     let view: string = project.ranvierView
@@ -145,8 +145,8 @@ let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<V
         | _ -> ""
 
     let rowHmr = field row "hmr"
-    let minimum = minimumHmr table
-    let tooOld (version: string) = minimum <> "" && compareVersions version minimum < 0
+    let minimum = FirstPreviewHmr
+    let tooOld (version: string) = compareVersions version minimum < 0
     let ownId, own = partsOf project.hmr
 
     let chosen (hmr: string) =
@@ -182,10 +182,6 @@ let LastWithoutDriftCheck = "0.2.0"
 /// Whether the preview host of Hmr `hmr` reloads a source saved during its build or warm-up once it is ready
 let catchesEarlySaves (hmr: string) : bool =
     compareVersions hmr LastWithoutDriftCheck > 0
-
-/// The oldest .NET the host packages target: Ranvier.View.WebCore.Hmr 0.2.0 targets net10.0 alone
-[<Literal>]
-let MinimumNet = 10
 
 /// Why the project's target framework cannot run the preview host, or None when it can: the harness targets the
 /// project's framework, which must be .NET 10 or later. The server gives "" for a project with no .NET framework.

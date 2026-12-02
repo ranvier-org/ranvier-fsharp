@@ -249,7 +249,8 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const asked = executed("ranvier.preview.generate").at(-1)?.args;
     const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS"), "MyApp.Theme.css"];
     check(same(asked, [{ uri, key: "App.Widgets.counter", stylesheets: sheets }]),`show asks generate with the stylesheets, CSS files absolute (${JSON.stringify(asked)})`);
-    check((decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "").includes('Include="Ranvier.View.WebCore.Hmr" Version="0.2.0"'), "it writes the harness, with the table's host");
+    const shownHarness = decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "";
+    check(shownHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.3.0"') && shownHarness.includes('Include="Ranvier.View.Preview" Version="0.1.1"'), "it writes the harness, with the table's host");
     check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "show"), "and the props file");
     const propsWrite = writes.find((w) => w.path === propsPath);
     check(!!propsWrite && propsWrite.spawns === spawnsBefore, "before the build and the host");
@@ -711,9 +712,10 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       check(didNotOpen().length === 1 && (silent?.message ?? "").startsWith("counter did not open"), `a ready with nothing of the open key says the component did not open (${silent?.message})`);
     }
 
-    // A save while the preview starts. Hmr 0.2.0 takes the sources as the build compiled them, so a save after the build
-    // started and before `ready` is missed: the panel says so. A later host (here a hostVersion past 0.2.0) reloads it
-    // itself. A save during the build builds once more, with either (the coordinator's item on saves during the build)
+    // A save while the preview starts. Hmr 0.2.0 (here through hostVersion) takes the sources as the build compiled
+    // them, so a save after the build started and before `ready` is missed: the panel says so. The table's host, 0.3.0,
+    // reloads it itself. A save during the build builds once more, with either (the coordinator's item on saves during
+    // the build)
     {
       const shown = previewPanels()[1];
       const knobsReady = [{ t: "knobs", key: "App.Widgets.counter", items: [], stylesheets: [] }, { t: "status", state: "ready", ms: 0, diagnostics: [], detail: "" }];
@@ -731,13 +733,20 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
         await until(() => dotnet.hosts.length > at, 5000);
         return buildSpawns() - buildsAt;
       };
+      fake.config["ranvier.preview.hostVersion"] = "0.2.0";
+      vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
       await restartSaving(false);
+      const releasedHarness = decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "";
+      check(
+        releasedHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.2.0"') && !releasedHarness.includes("Ranvier.View.Preview"),
+        "a hostVersion of 0.2.0 restarts the preview on Hmr 0.2.0, with no Preview reference beside it"
+      );
       // A file of a project the previewed one references
       vscode.workspace.onDidSaveTextDocument.fire(fake.fsharpDocument("/src/Lib/Lib.fs"));
       dotnet.hosts.at(-1).sendMany(knobsReady);
       await until(() => savedEarly().length > 0, 2000);
       check(savedEarly().length === 1, "a save while a 0.2.0 host starts is noted in the panel");
-      fake.config["ranvier.preview.hostVersion"] = "0.2.1";
+      delete fake.config["ranvier.preview.hostVersion"];
       vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
       await restartSaving(false);
       vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
