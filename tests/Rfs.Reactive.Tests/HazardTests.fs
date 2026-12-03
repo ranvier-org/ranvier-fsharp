@@ -98,7 +98,8 @@ let private wakerGraph (many: bool) : ReactiveGraph =
           UnknownReaders = false
           ReadsUnknown = false
           CustomComparer = false
-          CreatedAtInit = true }
+          CreatedAtInit = true
+          Label = $"{kind}" }
 
     let n, c, m = at 1, at 2, at 3
 
@@ -113,12 +114,15 @@ let private wakerGraph (many: bool) : ReactiveGraph =
           Block = at line
           MayRepeat = false
           MayRunUnseen = false
-          ReadBefore = [] }
+          ReadBefore = []
+          Posted = false
+          In = None }
 
     { Nodes = readOnlyDict [ n, node Signal false; c, node Effect false; m, node Signal many ]
       Readers = readOnlyDict [ n, [ c, Must ]; m, [ c, Must ] ]
       Writes = [ write 10 n (Some c) (InTracked c); write 11 m None TopLevel ]
-      Complete = true }
+      Complete = true
+      Fields = [] }
 
 [<Tests>]
 let tests =
