@@ -394,9 +394,14 @@ Reporting:
     proofs' well-behaved programs meet (`Ranvier/proofs/README.md:55-57`), such as a clamp.
   - **Violated** when the write is unconditional, every edge on the path is must, and the written value always differs
     from the value read, for example `x.Value <- x.Value + 1` in an effect that reads `x`. A run's reads become the
-    next run's edges, so the write must also find C among N's readers: C reads N before the write in its own body, or
-    another node wakes C on every run. An effect that writes N before its first read of N, with nothing else waking
-    it, runs once, and is unknown.
+    next run's edges, so the write must also find C among N's readers: before the write, C reads N, or a node on a must
+    path from N to C, in its own body; or another node wakes C. That node has a must edge into C, the change of N does
+    not reach it, and it stands for one instance. It also changes apart from C: a write that runs outside C's own runs
+    targets it, or it is a signal or an editable that escapes. A memo between N and C is not one, since it changes only
+    through N. Nor is a node nothing writes, or one only C writes, which C's first run may skip. Nor is an escaped memo,
+    async value or boundary, since outside code can read those but not set them. Nor is a node that stands for many
+    instances, where the write may change another instance than the one C reads. An effect that writes N before its
+    first read of N, with nothing else waking it, runs once, and is unknown.
   - **Unknown** otherwise. The builder chooses which written-value patterns count as "always differs" and which count as
     a settling guard. Each must be sound.
 - **H2, unbatched double wake.** Two writes, to N1 and N2, in one straight-line block outside any `batch` and outside

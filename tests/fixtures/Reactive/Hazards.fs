@@ -180,3 +180,61 @@ let private vc =
         for f in vcbs do
             f ())
 let private vd = createEffect (fun () -> if vu.Value = 1 then vr.Value <- 2) // @vdWrite
+
+// H1: the effect reads mp only through a memo, after writing mp, and nothing else wakes it. The memo is not another
+// waker: the change of mp reaches it. The first run leaves no edge for the write to wake, so it runs once.
+let private mp = createSignal 0 // @mp
+let private mpDouble = createMemo (fun _ -> mp.Value * 2) // @mpDouble
+let private writeFirstViaMemo =
+    createEffect (fun () ->
+        mp.Value <- mp.Peek + 1 // @mpWrite
+        ignore mpDouble.Value)
+
+// H1: the effect reads the memo before the write, so the run already depends on mq through it when it writes mq.
+let private mq = createSignal 0 // @mq
+let private mqDouble = createMemo (fun _ -> mq.Value * 2) // @mqDouble
+let private readMemoFirst =
+    createEffect (fun () ->
+        ignore mqDouble.Value
+        mq.Value <- mq.Peek + 1) // @mqWrite
+
+// H1: wg's shape with a waker that a write targets: from the effect's second run on, the write wakes it again.
+let private wh = createSignal 0 // @wh
+let private poke = createSignal 0 // @poke
+let private writeFirstPoked =
+    createEffect (fun () ->
+        ignore poke.Value
+        wh.Value <- wh.Peek + 1 // @whWrite
+        ignore wh.Value)
+let internal pokeIt () = poke.Value <- 1 // @pokeWrite
+
+// H1: the same with a waker that escapes, which code the graph cannot see may write.
+let private wj = createSignal 0 // @wj
+let private shared = createSignal 0 // @shared
+do System.Console.WriteLine(box shared) // @sharedEscape
+let private writeFirstShared =
+    createEffect (fun () ->
+        ignore shared.Value
+        wj.Value <- wj.Peek + 1 // @wjWrite
+        ignore wj.Value)
+
+// H1: the only write of the other node the effect reads is the effect's own, on some runs. A first run that skips it
+// leaves nothing to wake the effect, which runs once.
+let private wk = createSignal 0 // @wk
+let private selfGate = createSignal 0 // @selfGate
+let private writeFirstSelfGated =
+    createEffect (fun () ->
+        if selfGate.Value > 0 then selfGate.Value <- 0
+        wk.Value <- wk.Peek + 1 // @wkWrite
+        ignore wk.Value)
+
+// H1: the other node the effect reads escapes, but it is a memo that reads nothing. Code the graph cannot see may read
+// it, but not write it, so it never changes, and the effect runs once.
+let private wl = createSignal 0 // @wl
+let private fixedMemo = createMemo (fun _ -> 7) // @fixedMemo
+do System.Console.WriteLine(box fixedMemo) // @fixedEscape
+let private writeFirstFixed =
+    createEffect (fun () ->
+        ignore fixedMemo.Value
+        wl.Value <- wl.Peek + 1 // @wlWrite
+        ignore wl.Value)

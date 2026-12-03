@@ -468,4 +468,86 @@ let tests =
 
               match g.Fields with
               | [ f ] -> Expect.isFalse f.Unknown "g's x is the T the call passes, by the last Step"
-              | found -> failtestf "expected one FieldInfo, found %A" found ]
+              | found -> failtestf "expected one FieldInfo, found %A" found
+
+          testCase "a holder that a later call gives is known in every call that passes it"
+          <| fun () ->
+              // type T = { F: Signal<int>; mutable G: Signal<int> }, built on line 1 with F = s
+              // let mutable private current = Unchecked.defaultof<T>; let private keep (t: T) = current <- t
+              // let private f (t: T) = t.F.Value <- 1 (line 5); let u = t in h u (line 6)
+              // let private h (t: T) = t.G <- the signal of line 2 (line 7)
+              // do f current (line 8); keep (the T of line 1) (line 9)
+              // The fixpoint's first pass meets f's call before keep's, which gives current its value.
+              let f = privateFn "f" 1
+              let h = privateFn "h" 1
+              let keep = privateFn "keep" 1
+              let current = Global "P:Synthetic.current"
+              let u = Local(line 6)
+
+              let g =
+                  joined
+                      [ f; h; keep ]
+                      (signalOnLine1
+                       @ [ Store(Holder "T", "T", "F", s, line 1)
+                           Create(line 2, NodeKind.Signal, false, Must, [ ModuleInit ])
+                           Bind(current, Param(keep.Key, 0))
+                           Write(FieldRead(Param(f.Key, 0), "T", "F", false), line 5, Must, Computed([], false), line 5, [ Body f.Key ])
+                           Bind(u, Param(f.Key, 0))
+                           Call(h.Key, [ Some(Bound u) ], line 6, Must, [ Body f.Key ])
+                           Store(Param(h.Key, 0), "T", "G", Node(line 2), line 7)
+                           Call(f.Key, [ Some(Bound current) ], line 8, Must, [ ModuleInit ])
+                           Call(keep.Key, [ Some(Holder "T") ], line 9, Must, [ ModuleInit ]) ])
+
+              let write = g.Writes |> List.find (fun w -> w.At = line 5)
+              Expect.equal write.Targets [ line 1 ] "t is the T built on line 1, whose F is s"
+              Expect.isFalse write.TargetUnknown "current holds only what keep stores, and keep's one call gives that T"
+              Expect.isFalse g.Nodes[line 2].Escapes "h's t is that T too: the store goes through a holder built here"
+
+          testCase "a view that a later call gives is the project's in every call that hands to it"
+          <| fun () ->
+              // let mutable private shown = Unchecked.defaultof<TemplateView<T>>; let private keep v = shown <- v
+              // let private mount (v: TemplateView<T>) = hands s to v (line 5)
+              // do mount shown (line 8); keep (a template over T built here) (line 9)
+              let mount = privateFn "mount" 1
+              let keep = privateFn "keep" 1
+              let shown = Global "P:Synthetic.shown"
+
+              let g =
+                  joined
+                      [ mount; keep ]
+                      (signalOnLine1
+                       @ [ Bind(shown, Param(keep.Key, 0))
+                           Hands(Param(mount.Key, 0), s, line 5, [ Body mount.Key ])
+                           Call(mount.Key, [ Some(Bound shown) ], line 8, Must, [ ModuleInit ])
+                           Call(keep.Key, [ Some(ViewOf(InstanceOf "T")) ], line 9, Must, [ ModuleInit ]) ])
+
+              Expect.isFalse g.Nodes[line 1].Escapes "v is the template built on line 9"
+
+          testCase "a name bound only through a cycle is still unknown once the fixpoint settles"
+          <| fun () ->
+              // let rec private a = b and b = a, of holder type T, whose F field set holds s (line 1)
+              // let private put (t: T) = t.G <- the signal of line 2 (line 6)
+              // do put a (line 7); a.G <- the signal of line 3 (line 8); a.F.Value <- 1 (line 9)
+              let put = privateFn "put" 1
+              let a = Local(line 4)
+              let b = Local(line 5)
+
+              let g =
+                  joined
+                      [ put ]
+                      (signalOnLine1
+                       @ [ Store(Holder "T", "T", "F", s, line 1)
+                           Create(line 2, NodeKind.Signal, false, Must, [ ModuleInit ])
+                           Create(line 3, NodeKind.Signal, false, Must, [ ModuleInit ])
+                           Bind(a, Bound b)
+                           Bind(b, Bound a)
+                           Store(Param(put.Key, 0), "T", "G", Node(line 2), line 6)
+                           Call(put.Key, [ Some(Bound a) ], line 7, Must, [ ModuleInit ])
+                           Store(Bound a, "T", "G", Node(line 3), line 8)
+                           Write(FieldRead(Bound a, "T", "F", false), line 9, Must, Computed([], false), line 9, [ ModuleInit ]) ])
+
+              Expect.isTrue g.Nodes[line 2].Escapes "put's t is a, which may be a T from code the graph cannot see"
+              Expect.isTrue g.Nodes[line 3].Escapes "a store through a"
+              let write = g.Writes |> List.find (fun w -> w.At = line 9)
+              Expect.equal write.Targets [ line 1 ] "a.F is the F field set"
+              Expect.isTrue write.TargetUnknown "and whatever an unseen T holds there" ]

@@ -182,6 +182,32 @@ top-level rule that a `Bound` name with no values is unknown (Join.fs:299-300 at
 (Join.fs:431 and :680). The follow-up that tells "no values yet" from "unseen" is not fixed here (ruling T10-2). The `Lends`
 rule the fix wave adds avoids it: it counts a function value with no lambda as unseen only once the fixpoint has settled.
 
+**Fixed afterwards** (2026-11-29, the commit after 9846ced on its own branch, whose message argues the soundness): the field
+read's rule and the top-level `Bound` rule now read absence only once the fixpoint has settled, as `Lends` does, and
+`Settle` first derives the Envs again from the converged state. Measured here with the probe above (a Debug build of it),
+before at 9846ced and after on that branch, on `asis` and on the lab copy `internal-norender` (step 3 above):
+
+| | `asis` before | `asis` after | `internal-norender` before | `internal-norender` after |
+|---|---|---|---|---|
+| escaped holder types | 7: `Engine`, `ErrorWatch`, `Flow`, `Props`, `Run`, `Session`, `State` | the same 7 | 6: `Engine`, `ErrorWatch`, `Flow`, `Props`, `Session`, `State` | 3: `Engine`, `ErrorWatch`, `Flow` |
+| nodes that escape | 24 | 24 | 24 | 0 |
+| writes whose hint ends in `+ unknown` | 61 of 61 | 61 of 61 | 61 of 61 | 31 of 61 |
+| writes with `TargetUnknown` | 39 | 39 | 25 | 23 |
+| RVR003 verdicts | `Unknown` 8 | `Unknown` 8 | `Unknown` 8 | `Unknown` 2, `Violated` 6 |
+
+- On `asis`, `State` now enters the escaped types through `Hands` at App.fs:1380 (cause 1, `render d5View`), and no
+  longer through the store at App.fs:963 (cause 2). As expected, every write keeps `+ unknown`.
+- On `internal-norender`, cause 2 was the last cause of `State`'s escape, and `Props` and `Session` escaped only through
+  `State`'s field sets. The 6 verdicts published as `Violated` are dead writes, and each is true on that copy: `goal`
+  (App.fs:711, 1028) and `stageElement` (App.fs:1006, 1010) are read only with `Peek`; `overlay` (App.fs:835) and
+  `cursor` (App.fs:842) lost their only readers, the closures given to `render d5View`, when the lab edit replaced those
+  calls with `()`. On AstroShowcase itself the `overlay` and `cursor` writes have a reader, and there they stay `Unknown`.
+- Time, `asis`, the probe's `Join.build` (first build, then again in the same process; two runs each, Debug build of the
+  probe): before 601 and 509 ms, 598 and 499 ms; after 758 and 601 ms, 728 and 626 ms. The rebuild of the Envs is the
+  difference: it walks only the calls, from the last event back, in 3 passes and about 85 ms, where the first fixpoint
+  takes 8 passes and about 240 ms (the probe's phase timing, a fresh `Project` by reflection). The settled fixpoint is
+  one pass on `asis`, before and after.
+
 ### 2.6 Item 5: the H1 to H3 warnings
 
 Measured here, in both copies: 8 hazards of any verdict, all RVR003 (H3), all verdict `Unknown`. There are 0 H1, 0 H2
@@ -285,9 +311,19 @@ checked by the Server suite's tests, `with the option off the hints are today's`
 
   `Element.For` is used three times, over integer ranges (App.fs, `for slot in 0..8`, `for index in 0..11`,
   `for slot in 0 .. RailSlots - 1`), so no template list reaches it.
-- **Parked, awaiting the owner.**
-  - The RVR001 order check (`Hazards.fs` `ordered`, with its pinned test `a write before the computation reads the node is
-    violated once something else wakes it`).
+- **Fixed after this gate.**
+  - The RVR001 order check (`Hazards.fs` `ordered`). A memo between N and C, and a node nothing writes, no longer count
+    as another waker, so `@wgWrite` is unknown (its test is now `a write before the computation reads the node is
+    unknown when the other node it reads is never written`). AstroShowcase has 0 H1 hazards (section 2.6), so no figure
+    in this file moves.
+  - Three more shapes no longer count as another waker. Each is now unknown, each has its own test, and nothing else
+    moves:
+    - a node that stands for many instances (a synthetic graph, beside a one-instance control that stays violated);
+    - a node only C writes, on some runs (`@wkWrite`);
+    - an escaped memo, async value or boundary (`@wlWrite`).
+  - A waker written once at module initialisation, before C is created, is still violated, though C runs once. The
+    write's contexts are `TopLevel` and `UnknownContext`, and the graph has no order between a write and a create.
+    Measured on a probe fixture; not fixed.
 - **Closed in the fix wave.** Task 3's base-constructor `this` (8432b0b: a base constructor that leaks `this`, with a
   subclass with node fields, was not escaped) is fixed by I2 (921add8), as is the wider case the final review found, a base's
   `let` function reached through a base member. The tests are in `Reactive.Records`.

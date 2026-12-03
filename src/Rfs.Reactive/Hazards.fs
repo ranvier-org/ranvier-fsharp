@@ -129,21 +129,43 @@ let private feedback (graph: ReactiveGraph) (w: WriteInfo) (c: Site) (n: Site) :
                     || computation.Kind = Binding
                     || not (effectsIn graph (reach graph true true [ c ])).IsEmpty
 
+                let strict = reach graph true true [ n ]
+
                 let violated =
                     w.Certainty = Must
                     && w.Targets = [ n ]
                     && not w.TargetUnknown
                     && w.Value = AlwaysDiffers
                     && not target.CustomComparer
-                    && (reach graph true true [ n ]).Contains c
+                    && strict.Contains c
 
                 // A run's reads are the next run's edges (Ranvier keeps a previous run's): a run that writes n before
-                // its read of n wakes nothing, unless an earlier run read n. A read of n before the write gives each
-                // run that edge; a node that wakes C on every run gives it from C's second run on.
+                // its read of n wakes nothing, unless an earlier run read n. A read before the write, of n or of a node
+                // on a Must path from n into C, gives each run that edge. Another waker gives it from C's second run
+                // on: a node with a Must edge into C that the change of n does not reach (a memo between n and C
+                // changes only through n), and that may change apart from C.
+                let onPath (r: Site) =
+                    r = n || (strict.Contains r && (reach graph true true [ r ]).Contains c)
+
+                // A write that runs only in C's own runs may be one C's first run skips, and then nothing runs C again.
+                let outsideC (w': WriteInfo) =
+                    w'.MayRunUnseen || w'.Contexts |> List.exists (fun ctx -> ctx <> InTracked c)
+
+                // One instance, changed by a write outside C, or escaped while outside code can set it: a memo, an
+                // async value or a boundary changes only through what it reads. A node that stands for many instances
+                // may change in another instance than the one C reads.
+                let mayChange (m: Site) =
+                    match infoOf graph m with
+                    | Some i when not i.Many ->
+                        (i.Escapes && (i.Kind = Signal || i.Kind = Editable))
+                        || graph.Writes |> List.exists (fun w' -> List.contains m w'.Targets && outsideC w')
+                    | _ -> false
+
                 let ordered =
-                    List.contains n w.ReadBefore
+                    List.exists onPath w.ReadBefore
                     || graph.Readers
-                       |> Seq.exists (fun (KeyValue(m, rs)) -> m <> n && List.contains (c, Must) rs)
+                       |> Seq.exists (fun (KeyValue(m, rs)) ->
+                           m <> n && List.contains (c, Must) rs && not (loose.Contains m) && mayChange m)
 
                 if violated && not pulled then
                     Some(Verdict.Unknown $"nothing pulls the {kindWord computation.Kind}, so it may never run")

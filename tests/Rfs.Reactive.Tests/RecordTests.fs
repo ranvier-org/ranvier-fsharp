@@ -231,4 +231,10 @@ let tests =
           testCase "an anonymous record declares no field"
           <| fun () ->
               let anon = graph.Force().Fields |> List.filter (fun i -> i.Holder.StartsWith "{|")
-              Expect.isEmpty anon "anon's Flag has a field set, but no type declares it" ]
+              Expect.isEmpty anon "anon's Flag has a field set, but no type declares it"
+
+          testCase "a store through a parameter that a later call gives does not escape"
+          <| fun () ->
+              // The fixpoint's first pass meets props.Hub.State <- box panel before the call that gives props its value.
+              Expect.isFalse (infoAt "shown").Escapes "props is the Props built below it, whose Hub is a Hub built here"
+              Expect.contains (readersOf "shown") (nodeAt "panelWatch", Must) "the watcher reads the Panel back through props" ]

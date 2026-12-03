@@ -87,6 +87,43 @@ let private doubleRunGraph () : ReactiveGraph =
       Complete = true
       Fields = [] }
 
+/// An effect (line 2) writes n (line 1) before it reads n, at line 10. Another signal m (line 3) has a Must edge into
+/// the effect, and a write at top level changes m (line 11).
+let private wakerGraph (many: bool) : ReactiveGraph =
+    let node kind many =
+        { Kind = kind
+          Name = $"{kind}"
+          Many = many
+          Escapes = false
+          UnknownReaders = false
+          ReadsUnknown = false
+          CustomComparer = false
+          CreatedAtInit = true
+          Label = $"{kind}" }
+
+    let n, c, m = at 1, at 2, at 3
+
+    let write (line: int) (target: Site) (writer: Site option) (context: Context) =
+        { At = at line
+          Targets = [ target ]
+          TargetUnknown = false
+          Contexts = [ context ]
+          Certainty = Must
+          Value = AlwaysDiffers
+          Writer = writer
+          Block = at line
+          MayRepeat = false
+          MayRunUnseen = false
+          ReadBefore = []
+          Posted = false
+          In = None }
+
+    { Nodes = readOnlyDict [ n, node Signal false; c, node Effect false; m, node Signal many ]
+      Readers = readOnlyDict [ n, [ c, Must ]; m, [ c, Must ] ]
+      Writes = [ write 10 n (Some c) (InTracked c); write 11 m None TopLevel ]
+      Complete = true
+      Fields = [] }
+
 [<Tests>]
 let tests =
     testList
@@ -116,12 +153,74 @@ let tests =
                   (isUnknownBecause "before" h)
                   $"its first run writes wf before reading it, so the write wakes nothing (%A{h.Verdict})"
 
-          testCase "a write before the computation reads the node is violated once something else wakes it"
+          testCase "a write before the computation reads the node is unknown when the other node it reads is never written"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "wgWrite"
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"nothing writes wake and it does not escape, so the effect runs once (%A{h.Verdict})"
+
+          testCase "a memo between the node and the computation is not another waker"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "mpWrite"
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"the change of mp reaches mpDouble, which the effect reads after the write (%A{h.Verdict})"
+
+          testCase "a read of a memo on the path before the write is violated"
           <| fun () ->
               Expect.equal
-                  (hazard "RVR001" "Hazards.fs" "wgWrite").Verdict
+                  (hazard "RVR001" "Hazards.fs" "mqWrite").Verdict
                   Verdict.Violated
-                  "a run woken by wake finds wg among its last run's reads"
+                  "the run already depends on mq through mqDouble when it writes mq"
+
+          testCase "a write before the computation reads the node is violated once a written node wakes it"
+          <| fun () ->
+              Expect.equal
+                  (hazard "RVR001" "Hazards.fs" "whWrite").Verdict
+                  Verdict.Violated
+                  "pokeIt writes poke, and a run poke wakes finds wh among its last run's reads"
+
+          testCase "a write before the computation reads the node is violated once an escaped node wakes it"
+          <| fun () ->
+              Expect.equal
+                  (hazard "RVR001" "Hazards.fs" "wjWrite").Verdict
+                  Verdict.Violated
+                  "unseen code may write shared, and a run shared wakes finds wj among its last run's reads"
+
+          testCase "a write before the computation reads the node is unknown when the waker stands for many instances"
+          <| fun () ->
+              let feedback (g: ReactiveGraph) =
+                  Hazards.all g |> List.filter (fun h -> h.Code = "RVR001" && h.At = at 10) |> List.exactlyOne
+
+              Expect.equal
+                  (feedback (wakerGraph false)).Verdict
+                  Verdict.Violated
+                  "one m, written at top level, wakes the effect again"
+
+              let h = feedback (wakerGraph true)
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"the write may change another instance of m than the one the effect reads (%A{h.Verdict})"
+
+          testCase "a write before the computation reads the node is unknown when only the computation writes the other node it reads"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "wkWrite"
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"the effect writes selfGate on some runs only, and a first run that skips it runs once (%A{h.Verdict})"
+
+          testCase "a write before the computation reads the node is unknown when the other node it reads is an escaped memo"
+          <| fun () ->
+              let h = hazard "RVR001" "Hazards.fs" "wlWrite"
+
+              Expect.isTrue
+                  (isUnknownBecause "before" h)
+                  $"unseen code may read fixedMemo but not write it, and it reads nothing (%A{h.Verdict})"
 
           testCase "a feedback message names the node and the kind of computation"
           <| fun () ->

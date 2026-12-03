@@ -79,6 +79,10 @@ type private FakeReactive(sink: obj -> unit) =
     override _.Equals(other: obj) = (sink other; false)
     override _.GetHashCode() = 0
 type private ViaReactive = { VR: IReactive<int> }
+type private Hub() =
+    member val State: obj = null with get, set
+type private Props = { Hub: Hub }
+type private Panel = { Shown: Signal<int> }
 
 let private build () =
     let count = createSignal 0 // @rcount
@@ -140,12 +144,19 @@ let private sameReactive (sink: obj -> unit) =
     let a = { VR = FakeReactive(sink) :> IReactive<int> }
     let b = { VR = FakeReactive(sink) :> IReactive<int> }
     a = b
+// setup's props comes from its only call, in the `do` below: the fixpoint's first pass meets the store before props has
+// any value.
+let private setup (props: Props) =
+    let panel = { Shown = createSignal 0 } // @shown
+    props.Hub.State <- box panel
+let private props = { Hub = Hub() }
+let private watchPanel () = createEffect (fun () -> ignore (props.Hub.State :?> Panel).Shown.Value) |> ignore // @panelWatch
 
 do
     bump (); writeCopy (); writeLabel (); nested (); viaSession (); anonWrite ()
     pairs (); reassign (); disposed (); leak ignore; writeOpen ()
     counter.Bump (); ignore (sameModel ()); leakSub ignore; ignore (sameCustom ())
-    ignore (compareBase ()); leakObj ignore
+    ignore (compareBase ()); leakObj ignore; setup props; watchPanel ()
 
 /// The traced runner's entry: each function the `do` above calls, run again in a root of its own, with `record` called
 /// after each. Roots are created here, not passed in: a call through a parameter is a May call to the analysis, and the
@@ -185,6 +196,10 @@ let internal runAll (record: unit -> unit) =
     createRoot (fun _ -> ignore (compareBase ()))
     record ()
     createRoot (fun _ -> leakObj ignore)
+    record ()
+    createRoot (fun _ -> setup props)
+    record ()
+    createRoot (fun _ -> watchPanel ())
     record ()
 
 let private localOnly () =
