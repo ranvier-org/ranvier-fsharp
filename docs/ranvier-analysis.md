@@ -29,7 +29,10 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 - Signals held in record and class fields are followed by the field's type. A write through `s.Count` names the signal stored in that field of that type, and says `+ unknown` where the record may come from code the graph cannot see, for example a public function's parameter.
 - Ranvier 0.2.5's `MemoTable` is modelled, `memoTable { }` included. A table is one memo node for all its keys:
   - its compute body, `weigh` and `stampOf` are its reads, and `onCycle` runs untracked;
-  - `Get`, `TryGet`, `TryGetExisting`, `MemoTable.get`, `MemoTable.tryGet` and the `MemoTable.at`/`tryAt` descriptors read it, each as a "may" read, since a key's slot reads only what the body reads for that key and compares what it computes;
+  - `Get`, `TryGet`, `TryGetExisting`, `MemoTable.get`, `MemoTable.tryGet` and the
+    `MemoTable.at`/`tryAt` descriptors read it, and so do 0.2.7's `TryRead`, `TryGetValue` and
+    `MemoTable.tryRead`. Each is a "may" read, since a key's slot reads only what the body reads
+    for that key and compares what it computes;
   - a table's read of itself through `let rec` adds nothing, and `let! k = memoTable.key` followed by `return` runs the return untracked, as Ranvier does.
 
   A `memoTable` without a budget does not compile, and the builder's members called by hand stay unknown.
@@ -47,7 +50,21 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 
   Any other release is unmodelled: the graph says unknown for what it would have seen, never a confident verdict.
 
-  Ranvier.View 0.8.0 and 0.9.0 need Ranvier 0.2.7. The analysis of Ranvier's own API was written against 0.2.6, and 0.2.7 changes some of it: `Signal.update` takes the function first (`update f s`), `MemoTable.tryGet` and the `TryGet` of lookups and projections return a `voption`, and a computation expression's `Bind` takes any source. Until the analysis is brought to 0.2.7, it may misread calls of these members in a 0.2.7 project: it reads `Signal.update`'s arguments in 0.2.6's order, for example.
+  Ranvier.View 0.8.0 and 0.9.0 need Ranvier 0.2.7, which is modelled (next item).
+- Ranvier's own API is modelled at 0.2.6 and 0.2.7, in one table: the same code gets the same
+  verdict in a project on either release. Each change 0.2.7 makes is read as its 0.2.6
+  counterpart:
+
+  | At 0.2.7 | Read as |
+  |---|---|
+  | `Signal.update f s`, the function first | 0.2.6's `Signal.update s f`: the write's target is the argument typed `Signal` |
+  | `TryGet`, `MemoTable.tryGet` and `TryGetValue`, which give a `voption` | 0.2.6's `TryGetExisting`: a "may" read of the table |
+  | `TryRead` and `MemoTable.tryRead`, which give a `Reading` | 0.2.6's `TryGet` and `MemoTable.tryGet`: a "may" read of the table |
+  | `let!` of any source, not only one typed `IReactive` | a read of the source, in every node builder, `row` and `memoTable` included |
+  | `and!` of two sources of different kinds (a `MergedPair`), and the `RowPair` and `TablePair` carriers | a read of both sources, as 0.2.6's `MergedReactive`, `RowInput` and `TableInput` |
+  | `asyncMemo`'s `comparer`, `createAsyncWithComparer` and `createAsyncOnWithComparer` | a custom comparer, as `memo`'s `comparer` |
+  | an `asyncMemo` header, now held in an `AsyncOpts` | run at `Run`, in the caller, when it sets a policy or a comparer; in the node when it sets neither |
+  | `ReadOnlySignal`: `s.AsReadOnly()` and `Signal.readOnly s` | the signal it views: `Value`, `TryValue`, `ReadOnlySignal.get` and `tryRead` read it, and `Peek` and `ReadOnlySignal.peek` do not |
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect or binding twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
 - Known limits, where the analysis may be confidently wrong:
