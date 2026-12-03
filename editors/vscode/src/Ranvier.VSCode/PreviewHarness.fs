@@ -112,6 +112,11 @@ let private rowKeyOf (table: obj) (view: string) : (string * bool) option =
 [<Literal>]
 let FirstPreviewHmr = "0.2.0"
 
+/// The first Ranvier.View a preview host runs with: every Ranvier.View.WebCore.Hmr with a preview mode, from
+/// FirstPreviewHmr on, depends on Ranvier.View 0.9.0 or later, so no host or setting previews an earlier one
+[<Literal>]
+let FirstPreviewView = "0.9.0"
+
 /// The first Ranvier.View.WebCore.Hmr whose preview host takes `-panel`, and paints frames for the panel instead of a window
 [<Literal>]
 let FirstPanelHmr = "0.5.0"
@@ -132,7 +137,8 @@ let MinimumNet = 10
 /// the row of its version, and the traced packages.
 /// <remarks>
 /// An Hmr older than FirstPreviewHmr, from the project or the setting, is an error that names it and that minimum, as
-/// is the lack of any Hmr version to choose.
+/// is the lack of any Hmr version to choose: for a Ranvier.View before FirstPreviewView the error names that minimum,
+/// and for a later one with no row, the setting.
 /// </remarks>
 let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<Versions, string> =
     let view: string = project.ranvierView
@@ -178,8 +184,14 @@ let hostVersions (project: PP.Project) (setting: string) (table: obj) : Result<V
     elif rowHmr <> "" then
         chosen rowHmr
     else
-        let what = if System.String.IsNullOrEmpty view then "a project without Ranvier.View" else view
-        Result.Error $"no preview host is known for {what}; set ranvier.preview.hostVersion"
+        let viewId, viewVersion = partsOf view
+
+        if viewVersion <> "" && compareVersions viewVersion FirstPreviewView < 0 then
+            Result.Error
+                $"the component preview needs Ranvier.View {FirstPreviewView} or later; this project uses {viewId} {viewVersion}"
+        else
+            let what = if System.String.IsNullOrEmpty view then "a project without Ranvier.View" else view
+            Result.Error $"no preview host is known for {what}; set ranvier.preview.hostVersion"
 
 /// The last Hmr whose preview host takes the sources as the build compiled them, so it misses a save made after the
 /// build read a source and before the host is ready. Later hosts (0.3.0 on) compare each source with the checksum the

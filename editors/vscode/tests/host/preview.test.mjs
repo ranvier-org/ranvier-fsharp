@@ -193,10 +193,10 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
   await vscode.commands.executeCommand("ranvier.preview.show", uri, "App.Widgets.box");
   check((calls.infos.at(-1) ?? "").includes("generic components are not previewable"), `a generic component is not shown (${calls.infos.at(-1)})`);
 
-  // A project with no known host: a warning, and nothing started
+  // A project on a Ranvier.View before any preview host: a warning that names the minimum, and nothing started
   const hostsAtOld = dotnet.hosts.length;
   await vscode.commands.executeCommand("ranvier.preview.show", "file:///src/Old/Old.fs", "Old.view");
-  check((calls.warnings.at(-1) ?? "").includes("no preview host is known for Ranvier.View/0.1.0") && dotnet.hosts.length === hostsAtOld && previewPanels().length === 0, `no known host is a warning (${calls.warnings.at(-1)})`);
+  check((calls.warnings.at(-1) ?? "").includes("the component preview needs Ranvier.View 0.9.0 or later; this project uses Ranvier.View 0.1.0") && dotnet.hosts.length === hostsAtOld && previewPanels().length === 0, `no known host is a warning (${calls.warnings.at(-1)})`);
 
   // show: the harness and the props file, then the host
   fake.files.set("/ext/media/preview-hosts.json", new Uint8Array(readFileSync(join(root, "media", "preview-hosts.json"))));

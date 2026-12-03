@@ -62,7 +62,7 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     const traced = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.9.0" }, "");
     check(ok(traced) && value(traced).traced === true && value(traced).hmr === "0.3.0" && value(traced).note === "", "a traced project is flagged, and uses the row of its version");
     const none = pick({ ...project, ranvierView: "Ranvier.View/0.1.0" }, "");
-    check(!ok(none) && value(none) === "no preview host is known for Ranvier.View/0.1.0; set ranvier.preview.hostVersion", `no row is an error (${value(none)})`);
+    check(!ok(none) && value(none) === "the component preview needs Ranvier.View 0.9.0 or later; this project uses Ranvier.View 0.1.0", `no row, before 0.9.0, is an error that names the minimum (${value(none)})`);
     const nothing = pick({ ...project, ranvierView: null }, "");
     check(!ok(nothing), "a project without Ranvier.View is an error too");
 
@@ -70,6 +70,15 @@ export async function runPreviewHarnessTests({ vscode, fake, check }) {
     const shipped = JSON.parse(readFileSync(join(root, "media", "preview-hosts.json"), "utf8"));
     const shippedRow = pick(project, "", shipped);
     check(ok(shippedRow) && value(shippedRow).hmr === "0.5.0" && value(shippedRow).preview === "0.2.0" && value(shippedRow).note === "", `the shipped table gives Ranvier.View 0.9.0 Hmr 0.5.0 with Preview 0.2.0 (${JSON.stringify(value(shippedRow))})`);
+
+    // Before Ranvier.View 0.9.0 no host previews: every Hmr with a preview mode needs 0.9.0, so no setting helps, and
+    // the error names that minimum instead. Past the table's rows a later Hmr may, so the setting stays the advice
+    const seven = pick({ ...project, ranvierView: "Ranvier.View/0.7.0" }, "", shipped);
+    check(!ok(seven) && value(seven) === "the component preview needs Ranvier.View 0.9.0 or later; this project uses Ranvier.View 0.7.0", `Ranvier.View 0.7.0 is told the minimum (${value(seven)})`);
+    const tracedEight = pick({ ...project, ranvierView: "Ranvier.View.Traced/0.8.0" }, "", shipped);
+    check(!ok(tracedEight) && value(tracedEight) === "the component preview needs Ranvier.View 0.9.0 or later; this project uses Ranvier.View.Traced 0.8.0", `so is a traced 0.8.0, by its own name (${value(tracedEight)})`);
+    const later = pick({ ...project, ranvierView: "Ranvier.View/0.10.0" }, "", shipped);
+    check(!ok(later) && value(later) === "no preview host is known for Ranvier.View/0.10.0; set ranvier.preview.hostVersion", `a Ranvier.View past the rows is pointed at the setting (${value(later)})`);
 
     // An Hmr older than 0.2.0, the first one with a preview mode, is refused before any file is written, by its version
     // and that minimum (review Important 2). The minimum is not the shipped table's: its row is past 0.2.0, which still
