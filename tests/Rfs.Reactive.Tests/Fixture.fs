@@ -162,31 +162,51 @@ let private allViewFragments = lazy (fragmentsIn viewDir loadView viewCheckResul
 /// The fragment of every unit of every Ranvier.View fixture source file, none skipped, extracted once per run.
 let viewFragments () : Fragment list = allViewFragments.Force()
 
-/// The 1-based line that ends with "// @marker".
-let line (file: string) (marker: string) : int =
+/// The Ranvier.View 0.9.0 fixture project folder: tests/fixtures/ReactiveView09.
+let view09Dir = Path.Combine(repoRoot, "tests", "fixtures", "ReactiveView09")
+
+let private view09Fsproj = Path.Combine(view09Dir, "ReactiveView09.fsproj")
+
+let private view09Loaded = lazy (loadAt view09Dir view09Fsproj "reactive-view09-fixture")
+
+/// The Ranvier.View 0.9.0 fixture's graph and its file results, keyed by full path.
+let loadView09 () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = view09Loaded.Force()
+
+/// The full path of a Ranvier.View 0.9.0 fixture file.
+let view09Path (file: string) = Path.Combine(view09Dir, file)
+
+let private view09CheckedFiles = CheckCache()
+
+/// The results key and the check results of a Ranvier.View 0.9.0 fixture file, checked once per run.
+let view09CheckResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    checkIn view09CheckedFiles loadView09 file
+
+let private allView09Fragments = lazy (fragmentsIn view09Dir loadView09 view09CheckResults)
+
+/// The fragment of every unit of every Ranvier.View 0.9.0 fixture source file, none skipped, extracted once per run.
+let view09Fragments () : Fragment list = allView09Fragments.Force()
+
+/// The 1-based line of a file of the given fixture folder that ends with "// @marker".
+let private lineIn (dir: string) (file: string) (marker: string) : int =
     let suffix = "// @" + marker
 
     let hits =
-        File.ReadAllLines(path file)
+        File.ReadAllLines(Path.Combine(dir, file))
         |> Array.indexed
         |> Array.filter (fun (_, l) -> l.TrimEnd().EndsWith(suffix, StringComparison.Ordinal))
 
     match hits with
     | [| i, _ |] -> i + 1
     | _ -> failwithf "marker @%s in %s matched %d lines" marker file hits.Length
+
+/// The 1-based line that ends with "// @marker".
+let line (file: string) (marker: string) : int = lineIn dir file marker
 
 /// (file name, line) of a marker, for comparing with a Site.
 let at (file: string) (marker: string) : string * int = file, line file marker
 
 /// The 1-based line of a Ranvier.View fixture file that ends with "// @marker".
-let viewLine (file: string) (marker: string) : int =
-    let suffix = "// @" + marker
+let viewLine (file: string) (marker: string) : int = lineIn viewDir file marker
 
-    let hits =
-        File.ReadAllLines(viewPath file)
-        |> Array.indexed
-        |> Array.filter (fun (_, l) -> l.TrimEnd().EndsWith(suffix, StringComparison.Ordinal))
-
-    match hits with
-    | [| i, _ |] -> i + 1
-    | _ -> failwithf "marker @%s in %s matched %d lines" marker file hits.Length
+/// The 1-based line of a Ranvier.View 0.9.0 fixture file that ends with "// @marker".
+let view09Line (file: string) (marker: string) : int = lineIn view09Dir file marker
