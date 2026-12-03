@@ -186,6 +186,28 @@ let private allView09Fragments = lazy (fragmentsIn view09Dir loadView09 view09Ch
 /// The fragment of every unit of every Ranvier.View 0.9.0 fixture source file, none skipped, extracted once per run.
 let view09Fragments () : Fragment list = allView09Fragments.Force()
 
+/// The Ranvier 0.2.7 fixture project folder: tests/fixtures/Reactive027.
+let reactive027Dir = Path.Combine(repoRoot, "tests", "fixtures", "Reactive027")
+
+let private reactive027Fsproj = Path.Combine(reactive027Dir, "Reactive027.fsproj")
+
+let private reactive027Loaded = lazy (loadAt reactive027Dir reactive027Fsproj "reactive-027-fixture")
+
+/// The Ranvier 0.2.7 fixture's graph and its file results, keyed by full path.
+let loadReactive027 () : ProjectGraph * IReadOnlyDictionary<string, FileResult> = reactive027Loaded.Force()
+
+let private reactive027CheckedFiles = CheckCache()
+
+/// The results key and the check results of a Ranvier 0.2.7 fixture file, checked once per run.
+let reactive027CheckResults (file: string) : string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults =
+    checkIn reactive027CheckedFiles loadReactive027 file
+
+let private allReactive027Fragments =
+    lazy (fragmentsIn reactive027Dir loadReactive027 reactive027CheckResults)
+
+/// The fragment of every unit of every Ranvier 0.2.7 fixture source file, none skipped, extracted once per run.
+let reactive027Fragments () : Fragment list = allReactive027Fragments.Force()
+
 /// The 1-based line of a file of the given fixture folder that ends with "// @marker".
 let private lineIn (dir: string) (file: string) (marker: string) : int =
     let suffix = "// @" + marker
@@ -210,3 +232,6 @@ let viewLine (file: string) (marker: string) : int = lineIn viewDir file marker
 
 /// The 1-based line of a Ranvier.View 0.9.0 fixture file that ends with "// @marker".
 let view09Line (file: string) (marker: string) : int = lineIn view09Dir file marker
+
+/// The 1-based line of a Ranvier 0.2.7 fixture file that ends with "// @marker".
+let reactive027Line (file: string) (marker: string) : int = lineIn reactive027Dir file marker

@@ -2461,8 +2461,19 @@ type private Walker(model: ApiModel, file: string) =
                 w.Walk(ctx, target)
             | _ -> w.Unmodelled(ctx, at, obj, args)
         | Updates ->
-            match args with
-            | [ s; f ] ->
+            // Signal.update s f in 0.2.6, Signal.update f s in 0.2.7: the target is the argument typed Signal, which
+            // f, a function, never is.
+            let isSignal (x: FSharpExpr) =
+                attempt false (fun () -> fullNameOf x.Type = Some "Ranvier.Signal`1")
+
+            let targetAndFunction =
+                match args with
+                | [ s; f ] when isSignal s -> Some(s, f)
+                | [ f; s ] when isSignal s -> Some(s, f)
+                | _ -> None
+
+            match targetAndFunction with
+            | Some(s, f) ->
                 let target = w.RefsOf(ctx, w.Walk(ctx, s)) |> List.distinct
                 w.Reads(ctx, at, Untracked :: ctx.Frames, target)
 

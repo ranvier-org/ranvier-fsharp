@@ -20,6 +20,7 @@
     <Compile Include="MemoTableTests.fs" />
     <Compile Include="PortTests.fs" />
     <Compile Include="CodecTests.fs" />
+    <Compile Include="Core027Tests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

@@ -40,6 +40,11 @@ let private ranvier () : FSharpAssembly =
     (snd (Fixture.checkResults "Ces.fs")).ProjectContext.GetReferencedAssemblies()
     |> List.find (fun a -> a.SimpleName = "Ranvier")
 
+/// The Ranvier assembly the 0.2.7 fixture, tests/fixtures/Reactive027, references.
+let private ranvier027 () : FSharpAssembly =
+    (snd (Fixture.reactive027CheckResults "Core.fs")).ProjectContext.GetReferencedAssemblies()
+    |> List.find (fun a -> a.SimpleName = "Ranvier")
+
 /// The member of the Ranvier entity at the path with that compiled name; there must be one.
 let private memberOf (path: string list) (compiledName: string) : FSharpMemberOrFunctionOrValue =
     let entity =
@@ -243,24 +248,26 @@ let tests =
 
               Expect.equal passed [ [ None ] ] "root.owner's value is not a node"
 
-          testCase "every key the model lists names a member of Ranvier 0.2.6"
+          testCase "every key the model lists names a member of Ranvier 0.2.6 or 0.2.7"
           <| fun () ->
-              // A misspelt key matches no member, and its member falls silently to Opaque.
+              // A misspelt key matches no member, and its member falls silently to Opaque. One table serves both
+              // releases: a key of a member one of them renamed names a member of the other.
               let known =
                   set
-                      [ for e in (ranvier ()).Contents.Entities |> Seq.collect entitiesOf do
-                            for m in e.MembersFunctionsAndValues do
-                                let key =
-                                    match m.DeclaringEntity with
-                                    | Some d -> d.FullName + "." + m.CompiledName
-                                    | None -> m.CompiledName
+                      [ for asm in [ ranvier (); ranvier027 () ] do
+                            for e in asm.Contents.Entities |> Seq.collect entitiesOf do
+                                for m in e.MembersFunctionsAndValues do
+                                    let key =
+                                        match m.DeclaringEntity with
+                                        | Some d -> d.FullName + "." + m.CompiledName
+                                        | None -> m.CompiledName
 
-                                yield key
-                                yield ApiModel.overloadOf key m ]
+                                    yield key
+                                    yield ApiModel.overloadOf key m ]
 
               Expect.isGreaterThan known.Count 1000 "the enumeration finds Ranvier's members"
               let missing = [ for key in ApiModel.core.Roles.Keys do if not (known.Contains key) then key ]
-              Expect.isEmpty missing $"these keys name no member or overload of the fixture's Ranvier: %A{missing}"
+              Expect.isEmpty missing $"these keys name no member or overload of the fixtures' Ranvier: %A{missing}"
 
           testCase "a cold memo reads its body on every run"
           <| fun () -> Expect.contains (readersOf "ceA") (nodeAt "coldMemo", Must) "memo { return a.Value + 1 }"
@@ -407,14 +414,15 @@ let tests =
               Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderE", Must) "the probe, at Run, in the effect"
               Expect.contains (readersOf "ceHd3") (nodeAt "boundHeaderMemo", May) "a dynamic memo's evaluations"
 
-          testCase "every type the header table names is a type of Ranvier 0.2.6"
+          testCase "every type the header table names is a type of Ranvier 0.2.6 or 0.2.7"
           <| fun () ->
               // A misspelt name leaves its Run overloads unclassified, and their CEs fall silently to Opaque.
-              let entities = (ranvier ()).Contents.Entities |> Seq.collect entitiesOf
-              let types = set [ for e in entities -> defaultArg e.TryFullName "" ]
+              let typesOf (asm: FSharpAssembly) =
+                  set [ for e in asm.Contents.Entities |> Seq.collect entitiesOf -> defaultArg e.TryFullName "" ]
 
+              let types = Set.union (typesOf (ranvier ())) (typesOf (ranvier027 ()))
               let missing = ApiModel.headerTypes |> List.filter (fun t -> not (types.Contains t))
-              Expect.isEmpty missing $"these header table types are not in the fixture's Ranvier: %A{missing}"
+              Expect.isEmpty missing $"these header table types are not in the fixtures' Ranvier: %A{missing}"
 
           testCase "a node builder's members called by hand are opaque"
           <| fun () ->

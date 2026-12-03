@@ -54,12 +54,14 @@ type HeaderRuns =
 type Role =
     | Creates of NodeKind * lambdaSlots: (int * Slot) list * customComparer: bool
     | ReadsTracked
-    /// A read of the node at that argument index, not the receiver, tracked or not: MemoTable.get key table and
-    /// MemoTable.tryGet key table (tracked), MemoTable.evict key table (untracked), whose table is argument 1.
+    /// A read of the node at that argument index, not the receiver, tracked or not: MemoTable.get, tryGet and tryRead
+    /// key table (tracked) and MemoTable.evict key table (untracked), whose table is argument 1; ReadOnlySignal.get,
+    /// tryRead (tracked) and peek (untracked), whose source is argument 0.
     | ReadsArg of source: int * tracked: bool
     | ReadsUntracked
     | WritesValue
-    /// Signal.update: an untracked read then a write.
+    /// Signal.update: an untracked read then a write. The target is the argument typed Signal: the first in 0.2.6,
+    /// the second in 0.2.7.
     | Updates
     /// batch, untrack, createRoot, runWithOwner, onCleanup, and a scope builder's Run over its Delay lambda.
     | Scope of lambda: int * Slot
@@ -102,11 +104,11 @@ type Role =
     /// debounced, throttled and their kin: a timer stands between the source and the readers of the node they make.
     /// Opaque, and so is any CE that uses one.
     | TimerGated
-    /// withComparer and tryRead: the value is the argument's at that index. Comparer: withComparer, which gives the CE
-    /// that binds it a custom key comparer; outside a node CE it is Opaque.
+    /// withComparer, tryRead and Signal.readOnly: the value is the argument's at that index. Comparer: withComparer,
+    /// which gives the CE that binds it a custom key comparer; outside a node CE it is Opaque.
     | Wraps of source: int * comparer: bool
-    /// The value is the receiver's: a port is its signal (Signal.CreatePort, SignalPort.Signal), and a bridge builder is
-    /// its target's port (BridgeBuilder.Port).
+    /// The value is the receiver's: a port or a read-only handle is its signal (Signal.CreatePort, SignalPort.Signal,
+    /// Signal.AsReadOnly), and a bridge builder is its target's port (BridgeBuilder.Port).
     | WrapsReceiver
     /// ISignalTarget.ResolvePort (None: the receiver) and bridge (Some 0): the target's port, which is the target when
     /// its static type is Signal or SignalPort. A project class may implement ISignalTarget with a ResolvePort of its own:
@@ -142,7 +144,8 @@ module ApiModel =
     /// memoTable.key's type: a part of an and! carrier of this type is no node and reads nothing.
     let tableKeyToken = "Ranvier.Internal.MemoTableKeyToken"
 
-    /// Every node type with a value accessor, by full name.
+    /// Every node type with a value accessor, by full name. ReadOnlySignal (0.2.7) is its signal, and its accessors
+    /// read the signal (Core.fs:11806-11845).
     let private nodeTypes =
         [ "Ranvier.Signal`1"
           "Ranvier.AsyncSource`1"
@@ -151,11 +154,12 @@ module ApiModel =
           "Ranvier.Boundary`1"
           "Ranvier.Editable`1"
           "Ranvier.StreamMemo`1"
-          "Ranvier.Timed`1" ]
+          "Ranvier.Timed`1"
+          "Ranvier.ReadOnlySignal`1" ]
 
     /// Full names of the Ranvier types whose values are graph nodes: the types above, Effect, INode, the projection and
-    /// collection nodes, MemoTable, and SignalPort, which is its signal. Any other Ranvier type (an owner, a journal, an
-    /// exception) is not a node.
+    /// collection nodes, MemoTable, and SignalPort and ReadOnlySignal, each of which is its signal. Any other Ranvier
+    /// type (an owner, a journal, an exception) is not a node.
     let nodeTypeNames: Set<string> =
         set (
             nodeTypes
@@ -267,8 +271,13 @@ module ApiModel =
                   for m, role in structural @ bound -> "Ranvier.CE.BuilderExtensions." + name + "." + m, InCe role ]
 
         let overloads (m: string) (firsts: string list) (role: Role) = [ for t in firsts -> $"{m}({t})", role ]
-        let reactive = [ "Ranvier.IReactive`1" ]
+        // A let! source: an IReactive`1 in 0.2.6, and in 0.2.7 any 'S :> IReactive<'K> (Builders.fs:5285), whose
+        // overload key is 'T. Each release has only its own; the other key matches nothing.
+        let reactive = [ "Ranvier.IReactive`1"; "'T" ]
+        // An and! carrier. 0.2.6's MergeSources over two IReactive`1 is on each builder. 0.2.7's, over any two sources
+        // into a MergedPair, is on the builder's BuilderExtensions (mergedPair, in its bound list).
         let merges = overloads "MergeSources" [ "Ranvier.Signal`1"; "Ranvier.Memo`1"; "Ranvier.IReactive`1" ] Merges
+        let mergedPair = overloads "MergeSources" [ "'T" ] Merges
         // A token's value, memo.previous, is written on the builder value, not on the CE's builder: the token bind
         // walks it.
         let tokens (getters: string list) (types: string list) =
@@ -296,7 +305,7 @@ module ApiModel =
                  @ overloads "Bind" reactive BindsSource
                  @ overloads "BindReturn" reactive BindsSource)
                 true
-                []
+                mergedPair
 
         let nodeBuilders =
             nodeBuilder
@@ -322,10 +331,12 @@ module ApiModel =
                        "Ranvier.Internal.MergedSignals`2"
                        "Ranvier.Internal.MergedMemos`2"
                        "Ranvier.Internal.MergedReactive`2"
+                       "Ranvier.Internal.MergedPair`4"
                        "Ranvier.IReactive`1" ]
                      BindsSource)
                 true
-                (overloads "Bind" reactive BindsSource)
+                // 0.2.7 moves BindReturn over any source to BuilderExtensions.
+                (overloads "Bind" reactive BindsSource @ overloads "BindReturn" [ "'T" ] BindsSource @ mergedPair)
             @ nodeBuilder
                 "EffectBuilder"
                 (runNow "Ranvier.Internal.EffectStep`2")
@@ -336,7 +347,7 @@ module ApiModel =
                  @ merges
                  @ overloads "Bind" reactive BindsSource)
                 true
-                (overloads "Bind" reactive BindsSource)
+                (overloads "Bind" reactive BindsSource @ mergedPair)
             @ editableLike
                 "EditableBuilder"
                 [ "Ranvier.Internal.EditablePreviousToken"; "Ranvier.Internal.EditablePreviousOrToken`1" ]
@@ -357,12 +368,14 @@ module ApiModel =
                  @ overloads "Bind" reactive BindsSource
                  @ overloads "BindReturn" reactive BindsSource)
                 true
-                []
+                mergedPair
             @ nodeBuilder
                 "RowBuilder"
                 (runNow "Ranvier.Internal.RowStep`2")
                 Ce.Reader
-                (let sources = [ "Ranvier.IReactive`1"; "fun"; "Ranvier.Internal.RowInput`1" ]
+                // A source, a reader function, or an and! carrier of them: 0.2.6's RowInput, 0.2.7's RowPair.
+                (let sources =
+                    reactive @ [ "fun"; "Ranvier.Internal.RowInput`1"; "Ranvier.Internal.RowPair`4" ]
 
                  [ "Return('T)", PassesThrough 0 ]
                  @ overloads "Bind" sources BindsSource
@@ -378,7 +391,9 @@ module ApiModel =
                    "Return('T)", PassesThrough 0
                    "For(Ranvier.Internal.AsyncHeader`3)", Configures
                    "Owning(Ranvier.Internal.AsyncHeader`3)", NoNodeEffect
-                   "Policy(Ranvier.Internal.AsyncHeader`3)", NoNodeEffect ]
+                   "Policy(Ranvier.Internal.AsyncHeader`3)", NoNodeEffect
+                   // 0.2.7: the cutoff on the memo's settled values (Builders.fs:6205-6211).
+                   "Comparer(Ranvier.Internal.AsyncHeader`3)", SetsComparer ]
                  @ tokens
                      [ "get_previous()"; "get_cancellationToken()" ]
                      [ "Ranvier.Internal.AsyncPreviousToken"; "Ranvier.Internal.AsyncCancellationToken" ]
@@ -387,7 +402,7 @@ module ApiModel =
                  @ overloads "BindReturn" reactive BindsSource
                  @ taskBinds task)
                 true
-                (overloads "Bind" reactive BindsSource @ taskBinds plainTask)
+                (overloads "Bind" reactive BindsSource @ taskBinds plainTask @ mergedPair)
             @ nodeBuilder
                 "StreamBuilder"
                 (runNow "Ranvier.Internal.StreamStep`3")
@@ -403,7 +418,7 @@ module ApiModel =
                  @ overloads "Bind" reactive BindsSource
                  @ overloads "BindReturn" reactive BindsSource)
                 true
-                (overloads "Bind" reactive BindsSource)
+                (overloads "Bind" reactive BindsSource @ mergedPair)
             @ nodeBuilder
                 "SignalBuilder"
                 (runNow unitStep)
@@ -435,7 +450,7 @@ module ApiModel =
                  @ overloads "Bind" reactive BindsSource
                  @ overloads "BindReturn" reactive BindsSource)
                 true
-                (overloads "Bind" reactive BindsSource)
+                (overloads "Bind" reactive BindsSource @ mergedPair)
 
         // SignalPort and the bridges (0.2.6, Core.fs:10891-11638, Api.fs:553-599 and 1320-1449). A port is its signal:
         // a write through it is a write of the signal, and its Graph reads nothing. A bridge is a Binding owned by the
@@ -474,7 +489,8 @@ module ApiModel =
         let tableBuilder =
             let name = "Ranvier.CE.MemoTableBuilder."
             let header = "(Ranvier.Internal.MemoTableHeader`8)"
-            let sources = [ "Ranvier.IReactive`1"; "Ranvier.Internal.TableInput`2" ]
+            // A source, or an and! carrier: 0.2.6's TableInput, 0.2.7's TablePair.
+            let sources = reactive @ [ "Ranvier.Internal.TableInput`2"; "Ranvier.Internal.TablePair`5" ]
 
             let members =
                 [ "Delay(fun)", PassesThrough 0
@@ -508,10 +524,12 @@ module ApiModel =
         // key's slot (runHostedCompute, MemoTable.fs:1243-1286). weigh and stampOf run after it, in the caller's
         // context, which on a pull is the table's reader (1499, 1750, 1758, 1865, 1869): the table reads them.
         // onCycle runs untracked (RunUntrackedHostedArg, 659). A comparer or key comparer is an object, not a lambda.
-        // Get, TryGet and TryGetExisting read the table tracked. The queries that give a value of the table's state (the
-        // counts, the budgets, PeekResident, ContainsKey, SlotRuns, IsDisposed, Evict's bool) read it untracked, as Peek
-        // reads a node: no edge, and a value computed from one is the table's. The passive Trim and Dispose, and the
-        // budget setters, which only trim, read nothing and wake nothing.
+        // Get, TryGet and TryGetExisting read the table tracked. 0.2.7 renames them (MemoTable.fs:892-1263, Api.fs:
+        // 2315-2335): TryGet, MemoTable.tryGet and TryGetValue are 0.2.6's TryGetExisting, with a voption, and TryRead
+        // and MemoTable.tryRead are 0.2.6's TryGet, with a Reading. Each reads the table tracked. The queries that give
+        // a value of the table's state (the counts, the budgets, PeekResident, ContainsKey, SlotRuns, IsDisposed, Evict's
+        // bool) read it untracked, as Peek reads a node: no edge, and a value computed from one is the table's. The
+        // passive Trim and Dispose, and the budget setters, which only trim, read nothing and wake nothing.
         let memoTables =
             let instance = tableType + "."
             let factory = "Ranvier.MemoTable."
@@ -532,8 +550,11 @@ module ApiModel =
                 instance + "TryGet", ReadsTracked
                 // Get, when the key has a live slot.
                 instance + "TryGetExisting", ReadsTracked
+                instance + "TryRead", ReadsTracked
+                instance + "TryGetValue", ReadsTracked
                 factory + "get", ReadsArg(1, true)
                 factory + "tryGet", ReadsArg(1, true)
+                factory + "tryRead", ReadsArg(1, true)
                 factory + "evict", ReadsArg(1, false)
                 // A pointwise descriptor: its ReadTracked and ReadTryTracked read the table.
                 factory + "at", Wraps(1, false)
@@ -562,6 +583,8 @@ module ApiModel =
         @ creates [ "createEffectOnWithComparer" ] Effect [ 1, Slot.Tracked; 2, Slot.Untracked ] true
         @ creates [ "createAsync"; "createAsyncWith" ] AsyncValue [ 0, Slot.TrackedMay ] false
         @ creates [ "createAsyncWithPolicy"; "createOwningAsyncWithPolicy" ] AsyncValue [ 1, Slot.TrackedMay ] false
+        // 0.2.7: a comparer first, the cutoff on the settled values (Api.fs:606-709).
+        @ creates [ "createAsyncWithComparer"; "createOwningAsyncWithComparer" ] AsyncValue [ 1, Slot.TrackedMay ] true
         @ creates [ "createSuspense" ] Boundary [ 0, Slot.TrackedMay; 1, Slot.TrackedMay ] false
         @ creates [ "createErrorBoundary" ] Boundary [ 0, Slot.TrackedMay; 1, Slot.TrackedMay ] false
         @ creates
@@ -588,6 +611,11 @@ module ApiModel =
             [ 1, Slot.Tracked; 2, Slot.Deferred ]
             false
         @ creates
+            [ "createAsyncOnWithComparer"; "createOwningAsyncOnWithComparer" ]
+            AsyncValue
+            [ 1, Slot.Tracked; 2, Slot.Deferred ]
+            true
+        @ creates
             [ "createStreamFoldOn" ]
             AsyncValue
             [ 1, Slot.Deferred; 2, Slot.Tracked; 3, Slot.Deferred ]
@@ -603,8 +631,17 @@ module ApiModel =
             // The thread's ambient graph, or a throw when there is none (Core.fs:4054): no node is read. The analysis
             // assumes one graph.
             "Ranvier.Graph.get_Current", NoNodeEffect
-            // module Signal carries ModuleSuffix beside type Signal<'T>: FCS names it SignalModule.
+            // module Signal carries ModuleSuffix beside type Signal<'T>: FCS names it SignalModule. update takes the
+            // signal first in 0.2.6 (update s f) and the function first in 0.2.7 (update f s): the walk tells them apart
+            // by the argument that is a Signal.
             "Ranvier.SignalModule.update", Updates
+            // ReadOnlySignal (0.2.7) is its signal: AsReadOnly and readOnly name the signal, and the module's reads read
+            // it (Api.fs:1271, 1354-1380, Core.fs:11683). Its map, map2, zip and bind are Opaque, as Signal's are.
+            "Ranvier.Signal`1.AsReadOnly", WrapsReceiver
+            "Ranvier.SignalModule.readOnly", Wraps(0, false)
+            "Ranvier.ReadOnlySignalModule.get", ReadsArg(0, true)
+            "Ranvier.ReadOnlySignalModule.tryRead", ReadsArg(0, true)
+            "Ranvier.ReadOnlySignalModule.peek", ReadsArg(0, false)
             "Ranvier.IReactive`1.ReadTracked", ReadsTracked
             "Ranvier.ITryReactive`1.ReadTryTracked", ReadsTracked ]
         @ accessors
@@ -643,42 +680,54 @@ module ApiModel =
 
         key + "(" + first + ")"
 
-    /// Where each node-builder Run overload runs its header, by its delayed type unit -> result: result's type, and
-    /// for a header type the header state at one of its type arguments (Builders.fs:3901-6401). A timed delayed type
+    /// Where each node-builder Run overload runs its header, by its delayed type unit -> result: result's type, and for
+    /// a header type the header state it must hold, each part a type at a path of type-argument indices into result
+    /// (Builders.fs:3901-6401 in 0.2.6). The first entry whose type and states match wins. A timed delayed type
     /// (timedHeader) is not classified: its CE is Opaque.
-    let private headers: (string * (int * string) option * HeaderRuns) list =
+    let private headers: (string * (int list * string) list * HeaderRuns) list =
         let internal' n = "Ranvier.Internal." + n
 
         [ for step in
               [ "MemoStep`4"; "MemoTail`3"; "EffectStep`2"; "EditableStep`3"; "RowStep`2"; "AsyncStep`3"; "StreamStep`3"
                 "SignalResult`1"; "BridgeStep`3" ] do
-              yield internal' step, None, HeaderRuns.Nowhere
+              yield internal' step, [], HeaderRuns.Nowhere
 
           // bridge's Run with a comparer calls d () itself (let cfg = d ()); without one, the node runs (d ()).Body()
           // (Builders.fs:6816-6840, 7767-7792).
           for configured in [ "ConfiguredMemo`7"; "ConfiguredMemoTail`6"; "ConfiguredBridge`6" ] do
-              yield internal' configured, Some(1, internal' "WithCmp`1"), HeaderRuns.AtRun
-              yield internal' configured, Some(1, internal' "NoCmp"), HeaderRuns.InNode
+              yield internal' configured, [ [ 1 ], internal' "WithCmp`1" ], HeaderRuns.AtRun
+              yield internal' configured, [ [ 1 ], internal' "NoCmp" ], HeaderRuns.InNode
 
-          yield internal' "ConfiguredEffect`4", None, HeaderRuns.InNode
-          yield internal' "ConfiguredBoundary`5", None, HeaderRuns.AtRun
-          yield internal' "ConfiguredAsync`6", Some(1, internal' "ExplicitPolicy"), HeaderRuns.AtRun
-          yield internal' "ConfiguredAsync`6", Some(1, internal' "DefaultPolicy"), HeaderRuns.InNode
-          yield internal' "ConfiguredStream`5", Some(0, internal' "FoldMode`2"), HeaderRuns.AtRun
-          yield internal' "ConfiguredStream`5", Some(0, internal' "LatestMode"), HeaderRuns.InNode
-          yield internal' "ConfiguredSignal`2", Some(0, internal' "WithCmp`1"), HeaderRuns.AtRun
+          yield internal' "ConfiguredEffect`4", [], HeaderRuns.InNode
+          yield internal' "ConfiguredBoundary`5", [], HeaderRuns.AtRun
+          // asyncMemo in 0.2.6: the policy alone.
+          yield internal' "ConfiguredAsync`6", [ [ 1 ], internal' "ExplicitPolicy" ], HeaderRuns.AtRun
+          yield internal' "ConfiguredAsync`6", [ [ 1 ], internal' "DefaultPolicy" ], HeaderRuns.InNode
+          // asyncMemo in 0.2.7: the policy and the comparer, in an AsyncOpts. Run calls d () itself when either is set,
+          // and the node runs (d ()).Body() when neither is (Builders.fs:6301-6347 and 8533-8645 in 0.2.7).
+          let opts = [ 1 ], internal' "AsyncOpts`2"
+          yield internal' "ConfiguredAsync`6", [ opts; [ 1; 0 ], internal' "ExplicitPolicy" ], HeaderRuns.AtRun
+          yield internal' "ConfiguredAsync`6", [ opts; [ 1; 1 ], internal' "WithCmp`1" ], HeaderRuns.AtRun
+
+          yield
+              internal' "ConfiguredAsync`6",
+              [ opts; [ 1; 0 ], internal' "DefaultPolicy"; [ 1; 1 ], internal' "NoCmp" ],
+              HeaderRuns.InNode
+
+          yield internal' "ConfiguredStream`5", [ [ 0 ], internal' "FoldMode`2" ], HeaderRuns.AtRun
+          yield internal' "ConfiguredStream`5", [ [ 0 ], internal' "LatestMode" ], HeaderRuns.InNode
+          yield internal' "ConfiguredSignal`2", [ [ 0 ], internal' "WithCmp`1" ], HeaderRuns.AtRun
           // memoTable's three Run overloads with a budget call d () at Run (Builders.fs:6335-6346). Without one, Run is
           // a compile error (FS10402), and so is a body with no header.
-          yield internal' "ConfiguredMemoTable`9", Some(0, internal' "HasTableBudget"), HeaderRuns.AtRun ]
+          yield internal' "ConfiguredMemoTable`9", [ [ 0 ], internal' "HasTableBudget" ], HeaderRuns.AtRun ]
 
     /// Every type the header table names: each must be a type of Ranvier.
     let headerTypes: string list =
-        [ for result, at, _ in headers do
+        [ for result, states, _ in headers do
               yield result
 
-              match at with
-              | Some(_, state) -> yield state
-              | None -> () ]
+              for _, state in states do
+                  yield state ]
         |> List.distinct
 
     /// Where a node builder's Run whose delayed type this is runs the CE's header. None: a delayed type the model
@@ -687,20 +736,25 @@ module ApiModel =
         let rec strip (t: FSharpType) =
             if t.IsAbbreviation then strip t.AbbreviatedType else t
 
+        // The type at the path of type-argument indices into t.
+        let rec at (path: int list) (t: FSharpType) : FSharpType option =
+            match path with
+            | [] -> Some t
+            | i :: rest when i < t.GenericArguments.Count -> at rest (strip t.GenericArguments[i])
+            | _ -> None
+
         try
             match strip delayed with
             | t when t.IsFunctionType && t.GenericArguments.Count = 2 ->
                 let result = strip t.GenericArguments[1]
                 let name = spell result
-                let args = [ for a in result.GenericArguments -> spell a ]
 
                 headers
-                |> List.tryPick (fun (r, at, runs) ->
-                    match at with
-                    | _ when r <> name -> None
-                    | None -> Some runs
-                    | Some(index, state) when List.tryItem index args = Some state -> Some runs
-                    | Some _ -> None)
+                |> List.tryPick (fun (r, states, runs) ->
+                    let holds (path, state) =
+                        at path result |> Option.map spell = Some state
+
+                    if r = name && List.forall holds states then Some runs else None)
             | _ -> None
         with _ ->
             None
