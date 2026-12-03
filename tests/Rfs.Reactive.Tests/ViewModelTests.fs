@@ -6,11 +6,17 @@ open FSharp.Compiler.Symbols
 open Rfs.Reactive
 open FSharp.Compiler.Symbols.FSharpExprPatterns
 
-/// Every call on the marked line of Views.fs to a member of the display name: the member, the instantiated types of its
-/// arguments (the receiver excluded) and the call's type.
-let private callsOn (marker: string) (name: string) : (FSharpMemberOrFunctionOrValue * FSharpType list * FSharpType) list =
-    let line = Fixture.viewLine "Views.fs" marker
-    let _, check = Fixture.viewCheckResults "Views.fs"
+/// Every call on the marked line of a fixture's Views.fs to a member of the display name: the member, the instantiated
+/// types of its arguments (the receiver excluded) and the call's type. lineOf and checkResults are the fixture's
+/// Fixture.viewLine and Fixture.viewCheckResults, or their counterparts for another Ranvier.View fixture.
+let internal callsIn
+    (lineOf: string -> string -> int)
+    (checkResults: string -> string * FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults)
+    (marker: string)
+    (name: string)
+    : (FSharpMemberOrFunctionOrValue * FSharpType list * FSharpType) list =
+    let line = lineOf "Views.fs" marker
+    let _, check = checkResults "Views.fs"
 
     let found = ResizeArray()
 
@@ -33,14 +39,22 @@ let private callsOn (marker: string) (name: string) : (FSharpMemberOrFunctionOrV
     declarations check.ImplementationFile.Value.Declarations
     List.ofSeq found
 
-/// The one call on the marked line to the member: the member, and the call classified with its instantiated argument types.
-let private classifiedCall (marker: string) (name: string) : FSharpMemberOrFunctionOrValue * ViewCall =
+/// callsIn over the Ranvier.View 0.7.0 fixture, tests/fixtures/ReactiveView.
+let private callsOn = callsIn Fixture.viewLine Fixture.viewCheckResults
+
+/// The one call on the marked line of a fixture's Views.fs to the member: the member, and the call classified with its
+/// instantiated argument types.
+let internal classifiedCallIn
+    (calls: string -> string -> (FSharpMemberOrFunctionOrValue * FSharpType list * FSharpType) list)
+    (marker: string)
+    (name: string)
+    : FSharpMemberOrFunctionOrValue * ViewCall =
     // An enclosing builder's Yield of the element starts on the same line: the call of interest has a lambda.
     let isFunction (t: FSharpType) =
         let rec strip (t: FSharpType) = if t.IsAbbreviation then strip t.AbbreviatedType else t
         (strip t).IsFunctionType
 
-    let calls = callsOn marker name
+    let calls = calls marker name
 
     let calls =
         match calls with
@@ -54,6 +68,9 @@ let private classifiedCall (marker: string) (name: string) : FSharpMemberOrFunct
         | Some call -> m, call
         | None -> failwithf "%s on @%s is not classified" name marker
     | calls -> failwithf "%d calls of %s on @%s" calls.Length name marker
+
+/// classifiedCallIn over the Ranvier.View 0.7.0 fixture.
+let private classifiedCall = classifiedCallIn callsOn
 
 /// The one call on the marked line to the member, classified with its instantiated argument types.
 let private classified (marker: string) (name: string) : ViewCall = snd (classifiedCall marker name)
@@ -129,10 +146,14 @@ let tests =
           <| fun () ->
               Expect.isFalse (ViewModel.isChecked "Ranvier.View" "0.1.50") "0.1.50"
 
-              for v in [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ] do
+              for v in [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0"; "0.8.0"; "0.9.0" ] do
                   Expect.isTrue (ViewModel.isChecked "Ranvier.View" v) v
+                  Expect.isTrue (ViewModel.isChecked "Ranvier.View.Dom" v) $"Dom {v}"
 
               Expect.isFalse (ViewModel.isChecked "Ranvier.View.WebCore.Hmr" "0.1.2") "Hmr 0.1.2"
+
+              for v in [ "0.1.9"; "0.1.10"; "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0" ] do
+                  Expect.isTrue (ViewModel.isChecked "Ranvier.View.WebCore.Hmr" v) $"Hmr {v}"
               // The same member, its assembly read at an unchecked release.
               let m, args, result = callsOn "bText" "Yield" |> List.find (fun (_, args, _) -> args |> List.exists (fun a -> a.IsFunctionType))
               Expect.isNone (ViewModel.classifyWith (fun pairs -> ViewModel.allChecked [ for n, _ in pairs -> n, Some "0.1.50" ]) m args result) "the same call with its assemblies read as 0.1.50"
@@ -176,14 +197,18 @@ let tests =
               Expect.isFalse (ViewModel.allChecked (pairs "0.1.1" "0.1.50")) "its View is not"
               Expect.isFalse (ViewModel.allChecked (pairs "0.9.9" "0.2.0")) "its own release is not"
               Expect.isFalse (ViewModel.allChecked [ "Ranvier.View", None ]) "a file outside the cache"
-              // The hot-reload host's source, the same from 0.1.3 to 0.1.8, was read against Ranvier.View 0.2.0 to 0.7.0.
+              // The hot-reload host was read against Ranvier.View 0.2.0 to 0.9.0: its source is the same from 0.1.3 to
+              // 0.1.10, and 0.2.0 to 0.5.0 add preview mode over the same Ranvier.View symbols and reflection targets.
               let host hmr view =
                   [ "Ranvier.View.WebCore.Hmr", Some hmr
                     "Ranvier.View", Some view ]
 
               Expect.isTrue (ViewModel.allChecked (host "0.1.3" "0.2.0")) "host and 0.2.0"
-              Expect.isTrue (ViewModel.allChecked (host "0.1.8" "0.7.0")) "the newest host and View"
+              Expect.isTrue (ViewModel.allChecked (host "0.1.8" "0.7.0")) "host 0.1.8 and View 0.7.0"
               Expect.isTrue (ViewModel.allChecked (host "0.1.3" "0.7.0")) "host 0.1.3 and View 0.7.0"
+              Expect.isTrue (ViewModel.allChecked (host "0.1.9" "0.8.0")) "host 0.1.9 and View 0.8.0"
+              Expect.isTrue (ViewModel.allChecked (host "0.1.10" "0.9.0")) "host 0.1.10 and View 0.9.0"
+              Expect.isTrue (ViewModel.allChecked (host "0.5.0" "0.9.0")) "host 0.5.0 and View 0.9.0"
               Expect.isFalse (ViewModel.allChecked (host "0.1.2" "0.2.0")) "host 0.1.2"
               Expect.isFalse (ViewModel.allChecked (host "0.1.8" "0.1.50")) "host 0.1.8 and View 0.1.50"
 
@@ -205,20 +230,20 @@ let tests =
 
           testCase "the hot-reload host needs a View release it was read against"
           <| fun () ->
-              // Ranvier.View 0.8.0 is checked here but not among the host's View releases.
+              // Lists made up for the test: Ranvier.View 0.9.50 is checked but not among the host's View releases.
               let gate =
                   ViewModel.allCheckedWith
                       (Map
-                          [ "Ranvier.View", [ "0.2.0"; "0.8.0" ]
+                          [ "Ranvier.View", [ "0.2.0"; "0.9.50" ]
                             "Ranvier.Css.View", [ "0.3.2" ]
                             "Ranvier.View.WebCore.Hmr", [ "0.1.8" ] ])
                       [ "0.2.0" ]
 
-              Expect.isTrue (gate [ "Ranvier.View", Some "0.8.0" ]) "0.8.0 alone"
-              Expect.isTrue (gate [ "Ranvier.Css.View", Some "0.3.2"; "Ranvier.View", Some "0.8.0" ]) "another assembly with 0.8.0"
+              Expect.isTrue (gate [ "Ranvier.View", Some "0.9.50" ]) "0.9.50 alone"
+              Expect.isTrue (gate [ "Ranvier.Css.View", Some "0.3.2"; "Ranvier.View", Some "0.9.50" ]) "another assembly with 0.9.50"
               Expect.isTrue (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.8"; "Ranvier.View", Some "0.2.0" ]) "the host with 0.2.0"
-              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.8"; "Ranvier.View", Some "0.8.0" ]) "the host with 0.8.0"
-              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.9"; "Ranvier.View", Some "0.2.0" ]) "an unchecked host"
+              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.8"; "Ranvier.View", Some "0.9.50" ]) "the host with 0.9.50"
+              Expect.isFalse (gate [ "Ranvier.View.WebCore.Hmr", Some "0.1.50"; "Ranvier.View", Some "0.2.0" ]) "an unchecked host"
 
               for v in ViewModel.hostViews do
                   Expect.isTrue (ViewModel.isChecked "Ranvier.View" v) $"the host's View release {v} is checked"
@@ -238,6 +263,14 @@ let tests =
                   File.ReadAllLines(Path.Combine(repoRoot, "results", "reactive", "view-members", $"{name}-{version}.txt"))
                   |> List.ofArray
 
+              // Ruling X8 4d: Ranvier.View 0.9.0 adds the typed SVG attribute members, each line a `readAttribute` overload
+              // whose argument 0 is a binding. The baseline's lines stay, in order.
+              let added (name: string) (version: string) (line: string) =
+                  name = "Ranvier.View"
+                  && version = "0.9.0"
+                  && line.StartsWith "Ranvier.View.Dsl.SvgElements."
+                  && line.EndsWith " 0 Binding false"
+
               for KeyValue(name, versions) in ViewModel.checkedVersions do
                   match baseline.TryFind name with
                   | None -> failtestf "%s has no baseline release" name
@@ -245,7 +278,10 @@ let tests =
                       let expected = table name first
 
                       for v in versions do
-                          Expect.equal (table name v) expected $"{name} {v}"
+                          let lines = table name v
+                          Expect.equal (lines |> List.filter (not << added name v)) expected $"{name} {v}"
+
+              Expect.hasLength (table "Ranvier.View" "0.9.0" |> List.filter (added "Ranvier.View" "0.9.0")) 1106 "0.9.0's additions"
 
           testCase "every view member of the fixture's releases classifies as the committed table says"
           <| fun () ->

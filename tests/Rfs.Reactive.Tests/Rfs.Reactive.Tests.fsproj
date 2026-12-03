@@ -11,6 +11,7 @@
     <Compile Include="JoinTests.fs" />
     <Compile Include="RecordTests.fs" />
     <Compile Include="ViewTests.fs" />
+    <Compile Include="View09Tests.fs" />
     <Compile Include="CeTests.fs" />
     <Compile Include="QueryTests.fs" />
     <Compile Include="HintTests.fs" />

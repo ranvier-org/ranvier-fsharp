@@ -72,16 +72,17 @@ module ViewModel =
     /// code.
     let checkedVersions: Map<string, string list> =
         Map
-            [ "Ranvier.View", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
-              "Ranvier.View.Dom", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
+            [ "Ranvier.View", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0"; "0.8.0"; "0.9.0" ]
+              "Ranvier.View.Dom", [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0"; "0.8.0"; "0.9.0" ]
               "Ranvier.Css", [ "0.1.1"; "0.2.0"; "0.3.0"; "0.3.1" ]
               "Ranvier.Css.View", [ "0.1.1"; "0.2.0"; "0.3.0"; "0.3.1"; "0.3.2" ]
-              "Ranvier.View.WebCore.Hmr", [ "0.1.3"; "0.1.4"; "0.1.5"; "0.1.6"; "0.1.7"; "0.1.8" ] ]
+              "Ranvier.View.WebCore.Hmr",
+              [ "0.1.3"; "0.1.4"; "0.1.5"; "0.1.6"; "0.1.7"; "0.1.8"; "0.1.9"; "0.1.10"; "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0" ] ]
 
     /// The Ranvier.View releases the hot-reload host's reflection was read against (its Reflect.rebuild takes the two-parameter
     /// Component constructor; Fine matches the TemplateNode cases). Kept apart from checkedVersions so that a View release
     /// entering that list does not widen the host's.
-    let internal hostViews = [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0" ]
+    let internal hostViews = [ "0.2.0"; "0.3.0"; "0.4.0"; "0.5.0"; "0.6.0"; "0.7.0"; "0.8.0"; "0.9.0" ]
 
     let isChecked (simpleName: string) (version: string) : bool =
         match checkedVersions.TryFind simpleName with
@@ -137,8 +138,9 @@ module ViewModel =
         ok && hostNeedsView
 
     /// Every (assembly, version) pair is a checked release. The hot-reload host's source was read against Ranvier.View
-    /// 0.2.0 to 0.7.0 (its Reflect.rebuild finds a Component constructor by reflection), so its calls also need one of
-    /// those; the host's source is the same from 0.1.3 to 0.1.8.
+    /// 0.2.0 to 0.9.0 (its Reflect.rebuild finds a Component constructor by reflection), so its calls also need one of
+    /// those. Its source is the same from 0.1.3 to 0.1.10; from 0.2.0 to 0.5.0 it adds preview mode, and its Ranvier.View
+    /// symbols and reflection targets stay those of 0.1.3.
     let allChecked (pairs: (string * string option) list) : bool =
         allCheckedWith checkedVersions hostViews pairs
 

@@ -40,20 +40,23 @@ For code that uses the Ranvier reactive library, the server can read the graph t
 
   A `bridge` with `debounce`, `throttle`, `throttleFirst`, `throttleLast` or `clock` stays unknown, as `memo` and `effect` with them do. So do the builder's members and its runtime (`Ranvier.Internal.BridgeRunner`) called by hand.
 - Ranvier.View bindings (the lambdas of a template that read signals), handlers, setup functions and props are modelled for these releases only:
-  - Ranvier.View and Ranvier.View.Dom 0.2.0 to 0.7.0;
+  - Ranvier.View and Ranvier.View.Dom 0.2.0 to 0.9.0, the typed SVG attribute members of 0.9.0 (`circle.r`, `circle.fill`) included;
   - Ranvier.Css 0.1.1, 0.2.0, 0.3.0 and 0.3.1;
   - Ranvier.Css.View 0.1.1 to 0.3.2;
-  - Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.8, together with Ranvier.View 0.2.0 to 0.7.0.
+  - Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.10 and 0.2.0 to 0.5.0, together with Ranvier.View 0.2.0 to 0.9.0.
 
   Any other release is unmodelled: the graph says unknown for what it would have seen, never a confident verdict.
+
+  Ranvier.View 0.8.0 and 0.9.0 need Ranvier 0.2.7. The analysis of Ranvier's own API was written against 0.2.6, and 0.2.7 changes some of it: `Signal.update` takes the function first (`update f s`), `MemoTable.tryGet` and the `TryGet` of lookups and projections return a `voption`, and a computation expression's `Bind` takes any source. Until the analysis is brought to 0.2.7, it may misread calls of these members in a 0.2.7 project: it reads `Signal.update`'s arguments in 0.2.6's order, for example.
 - Warnings under the source `Ranvier`, only for a proven hazard: `RVR001`, a feedback write that may never settle; `RVR002`, two unbatched writes that wake the same effect or binding twice; `RVR003`, a write to a node no tracked code reads, so it wakes nothing.
 - The analysis runs once edits have paused for half a second, below normal priority, so the lenses and warnings follow an edit by about that much.
 - Known limits, where the analysis may be confidently wrong:
   - It assumes the program's nodes share one Ranvier `Graph`: a read of another `Graph`'s node inside a computation is modelled as a dependency on it on every run, though at run time a node reports reads only to its own `Graph`. A bridge to another `Graph`'s signal is modelled the same way, as a dependency inside one graph: its hint says `after the current update`, though the target's readers run on the target graph's next drain.
   - A `Post` is hinted as a write of `Value` is, `now` at top level for example. A post made off the graph's thread runs on the graph's next drain instead, and so does, under `ThreadAffinity.Serialised`, any post made outside the graph, a top-level one included.
-  - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3 to 0.1.8), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
+  - Under the hot-reload host's `dev` path (Ranvier.View.WebCore.Hmr 0.1.3 to 0.5.0), the host moves an instance's `Signal` fields between reloads by reflection. A verdict after a hot reload may differ from the running app.
+  - The preview host of Ranvier.View.WebCore.Hmr 0.2.0 to 0.5.0 (`Dev.Preview`, run from a harness project the editor writes) mounts any component of the project, a private one included, with props built by a props file outside the project, and writes the knob signals it puts into those props. The verdicts describe the project's own runs, not a preview run: in a preview, a private component's props are as unknown as a public one's.
   - A Ranvier.View lambda or function value inside a generic project helper, one over a type parameter such as `'instance`, gets an instance whose type the analysis cannot name. When it passes that instance on to code the graph cannot see, the signals in the instance are not marked as reachable by that code.
-  - In Ranvier.View 0.2.0 to 0.7.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
+  - In Ranvier.View 0.2.0 to 0.9.0 a `Component<'props>` has a public `Setup` and `Root` (from `TemplateComponent`). For a public component, the analysis counts outside props and outside instances. It does not count outside code that runs the setup itself and keeps the instances it builds, or that runs the template's bindings and handlers itself, in a context of its own.
 
 ## Which Ranvier hints show
 
