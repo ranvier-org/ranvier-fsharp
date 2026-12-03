@@ -1331,7 +1331,7 @@ module ProjectSpec =
             let listed = String.Join("\n", missing |> List.map (fun m -> "  " + m))
 
             failwith
-                $"{spec.ProjectFile}: {missing.Length} referenced assemblies are not on disk (build the referenced projects, build/fetch-corpus.ps1 does it for the corpus):\n{listed}"
+                $"{spec.ProjectFile}: {missing.Length} referenced assemblies are not on disk (build the referenced projects, ./build.sh fetch-corpus does it for the corpus):\n{listed}"
 
     let private projectLocks =
         System.Collections.Concurrent.ConcurrentDictionary<string, System.Threading.SemaphoreSlim>(

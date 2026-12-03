@@ -164,7 +164,7 @@ let splitTests =
 
           testAsync "the big corpus file is one RecGroup row" {
               if not (File.Exists codePrinter) then
-                  skiptest $"corpus file absent: %s{codePrinter} (run build/fetch-corpus.ps1)"
+                  skiptest $"corpus file absent: %s{codePrinter} (run ./build.sh fetch-corpus)"
 
               let! decls = split (File.ReadAllText codePrinter)
               Expect.equal (decls |> Array.map (fun d -> d.Key.Kind)) [| DeclarationKind.RecGroup |] "the whole module rec file"

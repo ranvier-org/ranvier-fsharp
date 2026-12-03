@@ -1,1 +1,2 @@
 * text=auto eol=lf
+build.sh text eol=lf

@@ -95,6 +95,10 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      - uses: actions/cache@v6
+        with:
+          path: ranvier-fsharp/.artifacts/build
+          key: native-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ranvier-fsharp/Build/**', '!ranvier-fsharp/Build/**/bin/**', '!ranvier-fsharp/Build/**/obj/**', '!ranvier-fsharp/Build/**/__pycache__/**', 'ranvier-fsharp/Directory.Build.props', 'ranvier-fsharp/Directory.Build.targets', 'ranvier-fsharp/Directory.Packages.props', 'ranvier-fsharp/global.json', 'ranvier-fsharp/[Nn][Uu][Gg][Ee][Tt].[Cc][Oo][Nn][Ff][Ii][Gg]') }}
       - name: Build FCS fork & pack release artifacts
         if: github.event_name != 'workflow_run'
         shell: pwsh
@@ -116,25 +120,20 @@ jobs:
               $ver = $refName.TrimStart('v')
             }
           }
-          ./build/fork.ps1 -ForkDir ../fickle-fsharp
+          ./build.sh fork --fork-dir ../fickle-fsharp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($toolOnly) {
-            ./build/pack.ps1 -Configuration Release -ForkDir ../fickle-fsharp -ToolOnly -ToolVersion $ver -Runtimes @('win-x64', 'linux-x64', 'osx-arm64')
+            $versionArgs = if ($ver) { @('--tool-version', $ver) } else { @() }
+            ./build.sh pack --bundles --configuration Release --fork-dir ../fickle-fsharp --tool-only @versionArgs --runtime win-x64 linux-x64 osx-arm64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } elseif ($agentOnly) {
-            ./build/pack.ps1 -Configuration Release -ForkDir ../fickle-fsharp -AgentOnly -AgentVersion $ver -Runtimes @('win-x64', 'linux-x64', 'osx-arm64')
+            $versionArgs = if ($ver) { @('--agent-version', $ver) } else { @() }
+            ./build.sh pack --bundles --configuration Release --fork-dir ../fickle-fsharp --agent-only @versionArgs --runtime win-x64 linux-x64 osx-arm64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            ./build/pack.ps1 -Configuration Release -ForkDir ../fickle-fsharp -Version $ver -Runtimes @('win-x64', 'linux-x64', 'osx-arm64')
-          }
-          if (-not $agentOnly) {
-            Compress-Archive -Path ./artifacts/publish/* -DestinationPath ./artifacts/ranvierautocomplete-portable-net10.0.zip -Force
-            foreach ($rid in 'win-x64', 'linux-x64', 'osx-arm64') {
-              Compress-Archive -Path "./artifacts/publish-$rid/*" -DestinationPath "./artifacts/ranvierautocomplete-$rid-net10.0.zip" -Force
-            }
-          }
-          if (-not $toolOnly) {
-            Compress-Archive -Path ./artifacts/publish-rfs/* -DestinationPath ./artifacts/rfs-portable-net10.0.zip -Force
-            foreach ($rid in 'win-x64', 'linux-x64', 'osx-arm64') {
-              Compress-Archive -Path "./artifacts/publish-rfs-$rid/*" -DestinationPath "./artifacts/rfs-$rid-net10.0.zip" -Force
-            }
+            $versionArgs = if ($ver) { @('--version', $ver) } else { @() }
+            ./build.sh pack --bundles --configuration Release --fork-dir ../fickle-fsharp @versionArgs --runtime win-x64 linux-x64 osx-arm64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Verify NuGet packages & isolated consumer smoke tests
@@ -159,20 +158,26 @@ jobs:
           }
           if ($toolOnly) {
             if ($ver) {
-              ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg -ToolOnly -ToolVersion $ver
+              ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg --tool-only --tool-version $ver
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             } else {
-              ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg -ToolOnly
+              ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg --tool-only
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           } elseif ($agentOnly) {
             if ($ver) {
-              ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg -AgentOnly -AgentVersion $ver
+              ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg --agent-only --agent-version $ver
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             } else {
-              ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg -AgentOnly
+              ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg --agent-only
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           } elseif ($ver) {
-            ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg -Version $ver
+            ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg --version $ver
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg
+            ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Authenticate to NuGet with Trusted Publishing (OIDC)

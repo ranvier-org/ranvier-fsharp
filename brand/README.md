@@ -15,8 +15,8 @@ The cards on the README and the docs pages: 1200 x 630, drawn by `og/render.fsx`
 Render them from the repository root. Geist and Geist Mono load from Google Fonts, so a render needs network access.
 
 ```sh
-dotnet fsi brand/og/render.fsx              # every card
-dotnet fsi brand/og/render.fsx rfs vscode   # the named cards
+./build.sh render-cards              # every card
+./build.sh render-cards rfs vscode   # the named cards
 ```
 
 `docs/ranvierautocomplete.md`, `docs/rfs.md` and `docs/libraries.md` are also packages' READMEs on nuget.org, so they load their cards from `raw.githubusercontent.com` on `main`: a card rendered again shows there once it is merged.

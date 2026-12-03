@@ -11,3 +11,5 @@ TestResults/
 *.snupkg
 *.binlog
 .DS_Store
+/.artifacts/build/
+/.artifacts/build-retired/

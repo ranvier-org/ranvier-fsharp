@@ -51,10 +51,14 @@ jobs:
           key: nuget-fork-${{ runner.os }}-${{ hashFiles('fickle-fsharp/eng/Versions.props', 'fickle-fsharp/src/Compiler/FSharp.Compiler.Service.fsproj') }}
           restore-keys: nuget-fork-${{ runner.os }}-
 
+      - uses: actions/cache@v6
+        with:
+          path: ranvier-fsharp/.artifacts/build
+          key: native-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ranvier-fsharp/Build/**', '!ranvier-fsharp/Build/**/bin/**', '!ranvier-fsharp/Build/**/obj/**', '!ranvier-fsharp/Build/**/__pycache__/**', 'ranvier-fsharp/Directory.Build.props', 'ranvier-fsharp/Directory.Build.targets', 'ranvier-fsharp/Directory.Packages.props', 'ranvier-fsharp/global.json', 'ranvier-fsharp/[Nn][Uu][Gg][Ee][Tt].[Cc][Oo][Nn][Ff][Ii][Gg]') }}
       - name: Build FCS fork
         shell: pwsh
         working-directory: ranvier-fsharp
-        run: ./build/fork.ps1 -ForkDir ../fickle-fsharp
+        run: ./build.sh fork --fork-dir ../fickle-fsharp
 
       - name: Upload built FCS fork assemblies
         uses: actions/upload-artifact@v7
@@ -113,63 +117,12 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.fsproj') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      - name: Build solution (Release)
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet build RanvierFSharp.slnx -c Release "-p:FickleFcsDir=$fcs"
-
-      - name: Run fast suites (Lsp, Harness, Checkpoint, Reactive)
-        if: matrix.suite == 'fast'
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Lsp.Tests/Rfs.Lsp.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/Rfs.Harness.Tests/Rfs.Harness.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/Rfs.Checkpoint.Tests/Rfs.Checkpoint.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/Rfs.Reactive.Tests/Rfs.Reactive.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Run Decl suite
-        if: matrix.suite == 'decl'
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Decl.Tests/Rfs.Decl.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-
-      - name: Run Checker suite (deterministic)
-        if: matrix.suite == 'checker'
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Checker.Tests/Rfs.Checker.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs" -- --no-fuzz
-
-      - name: Run Checker fuzz shard
-        if: startsWith(matrix.suite, 'checker-fuzz-')
-        shell: pwsh
+      - uses: ./.github/actions/cache-build
+      - name: Run suite
+        shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-        run: |
-          $shard = $env:SUITE.Substring('checker-fuzz-'.Length)
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Checker.Tests/Rfs.Checker.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs" -- --fuzz-shard "$shard/6"
-
-      - name: Run Server suite
-        if: matrix.suite == 'server'
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Server.Tests/Rfs.Server.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-
-      - name: Run Agent suite (CLI, MCP, Daemon & Reaper)
-        if: matrix.suite == 'agent'
-        shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '/'
-          dotnet run --project tests/Rfs.Agent.Tests/Rfs.Agent.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
+        run: ./build.sh test --suite "$SUITE" --fcs-dir .fcs/net10.0
 
   windows:
     name: Windows Build & Tool Smoke
@@ -193,18 +146,10 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Build solution & run Lifecycle, Lsp, and Agent tests
+      - uses: ./.github/actions/cache-build
+      - name: Build solution and run Lifecycle, Lsp and Agent tests
         shell: pwsh
-        run: |
-          $fcs = [System.IO.Path]::GetFullPath('.fcs/net10.0') + '\'
-          dotnet build RanvierFSharp.slnx -c Release "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/Rfs.Lsp.Tests/Rfs.Lsp.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project tests/Rfs.Agent.Tests/Rfs.Agent.Tests.fsproj -c Release --no-build "-p:FickleFcsDir=$fcs"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\tests\Rfs.Server.Tests\bin\Release\net10.0\Rfs.Server.Tests.exe --filter-test-list Lifecycle
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ./build.cmd test --suite windows --fcs-dir .fcs/net10.0
 
   packages:
     name: Packages
@@ -228,20 +173,16 @@ jobs:
         with:
           global-json-file: global.json
 
+      - uses: ./.github/actions/cache-build
       - name: Pack all NuGet packages and distribution bundles
         shell: pwsh
         run: |
-          ./build/pack.ps1 -Configuration Release -ForkDir ../fickle-fsharp -Runtimes @('win-x64', 'linux-x64', 'osx-arm64')
-          Compress-Archive -Path ./artifacts/publish/* -DestinationPath ./artifacts/ranvierautocomplete-portable-net10.0.zip -Force
-          Compress-Archive -Path ./artifacts/publish-rfs/* -DestinationPath ./artifacts/rfs-portable-net10.0.zip -Force
-          foreach ($rid in 'win-x64', 'linux-x64', 'osx-arm64') {
-            Compress-Archive -Path "./artifacts/publish-$rid/*" -DestinationPath "./artifacts/ranvierautocomplete-$rid-net10.0.zip" -Force
-            Compress-Archive -Path "./artifacts/publish-rfs-$rid/*" -DestinationPath "./artifacts/rfs-$rid-net10.0.zip" -Force
-          }
+          ./build.sh pack --bundles --configuration Release --fork-dir ../fickle-fsharp --runtime win-x64 linux-x64 osx-arm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify all 8 NuGet packages & isolated consumer smoke tests
         shell: pwsh
-        run: ./build/verify-packages.ps1 -NupkgDir ./artifacts/nupkg
+        run: ./build.sh verify-packages --nupkg-dir ./artifacts/nupkg
 
       - name: Upload NuGet packages
         uses: actions/upload-artifact@v7

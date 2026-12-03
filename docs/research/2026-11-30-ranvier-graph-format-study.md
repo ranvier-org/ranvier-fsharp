@@ -223,15 +223,30 @@ Keep the design's text format, with `-> wakes`, and add two things from the stud
 
 ## Rerunning it
 
-From `ranvier-graph-format-study/`, with Python 3 and `tiktoken`:
+From the repository root, use the native build driver. Encoding uses the study's original
+Python `tiktoken` package and its `o200k_base` vocabulary.
 
-1. **Dump a graph:** `python dump_graph.py <ranvierautocomplete.exe> <scratch copy> graph-<name>.json "<file>;<file>"`.
-   It opens the files, waits until every analysed project is built, and saves the workspace graph and each file's.
-2. **Encode it and generate its questions:** `python study.py encode graph-<name>.json <scratch copy> <name>`.
-   `merge.py` builds `large` from three dumps, and `python study.py encode graph-large.json - large` encodes it.
-3. **Answer:**
-   - **Claude:** give a subagent `enc/<name>/<codec>.txt` and `q/<name>.json`, as described under Readers.
-   - **Local:** `python run_local.py <ollama model> <dir> <graphs> <codecs> [num_ctx]`.
-4. **Score:** `python study.py score`, then `python report.py`.
+1. Capture a workspace and its per-file graphs. Pass the open files as a semicolon-separated list.
+
+   ```sh
+   ./build.sh graph-study dump <server> <scratch-root> graph-example.json "<file>;<file>"
+   ```
+
+2. Encode the graph and generate its questions.
+
+   ```sh
+   ./build.sh graph-study encode graph-example.json <scratch-root> example
+   ./build.sh graph-study merge --directory <directory-with-three-dumps>
+   ./build.sh graph-study encode <directory-with-three-dumps>/graph-large.json - large
+   ```
+
+3. Give a Claude subagent `enc/<name>/<codec>.txt` and `q/<name>.json` as described under Readers.
+   For Ollama, pass a model, an answer directory name, and comma-separated graph and codec names.
+
+   ```sh
+   ./build.sh graph-study local <model> <name> <graphs> <codecs> [context]
+   ```
+
+4. Run `./build.sh graph-study score`, then `./build.sh graph-study report`.
 
 The answer keys are in `questions/`. `scores.json` and `local-meta.jsonl` hold every run's results.

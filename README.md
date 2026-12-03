@@ -8,6 +8,14 @@ F# tooling that checks code one declaration at a time, built on [Ranvier](https:
 
 > **Massive Props to the [Ionide](https://ionide.io) Team:** `Ranvier.AutoComplete` would not exist without the talent and dedication of the **[Ionide](https://github.com/ionide)** maintainers and contributors. The language server surface, protocol handling, workspace loading, analyzers, code actions, and editor feature behavior in this repository are largely based on and adapted from their landmark work across **[FsAutoComplete (FSAC)](https://github.com/ionide/FsAutoComplete)**, **[Ionide.LanguageServerProtocol](https://github.com/ionide/LanguageServerProtocol)**, **[Ionide.ProjInfo](https://github.com/ionide/proj-info)**, and **[ionide-vscode-fsharp](https://github.com/ionide/ionide-vscode-fsharp)**. While `ranvier-fsharp` introduces a new declaration-incremental [Ranvier](https://github.com/ranvier-org/Ranvier) checking graph underneath, the rich F# IDE experience it delivers stands squarely on the foundation Ionide built for the F# community. See [Acknowledgements & Attribution](#acknowledgements--attribution) for full credit.
 
+## Building from source
+
+Use `./build.sh --schema` to list commands and `./build.sh build --explain` to inspect the build
+plan. Use `./build.sh tui` for the interactive interface or `--json` for structured output.
+
+Use `./build.sh` (or `.\build.cmd` on Windows) for repository commands. The first run publishes
+a native runner and later calls reuse it until a Build input changes. See the [build guide](docs/building.md).
+
 ## The tools
 
 <table>

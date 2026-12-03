@@ -73,7 +73,7 @@ let slnxAndWorkspaceItemsTests =
     testSequenced
     <| testList
         "Task6b.SlnxAndWorkspaceItems"
-        [ test "peeks real RanvierFSharp.slnx with leaf folder names, non-empty stable GUIDs, and all 18 fsprojs" {
+        [ test "peeks real RanvierFSharp.slnx with leaf folder names, non-empty stable GUIDs, and all projects" {
               let repoRoot = findRepoRoot ()
               let slnxPath = Path.Combine(repoRoot, "RanvierFSharp.slnx")
               let found = WorkspacePeek.peek repoRoot 2 [ ".git"; "artifacts"; ".worktrees" ]
@@ -86,7 +86,8 @@ let slnxAndWorkspaceItemsTests =
 
               Expect.isSome slnData "RanvierFSharp.slnx parsed as Solution"
               let items = slnData.Value.Items
-              Expect.equal (items |> List.map _.Name) [ "src"; "tests" ] "Folder Names are leaf segments ('src', 'tests'), never '/src/'"
+              let buildProject = Path.Combine(repoRoot, "Build", "Build.fsproj")
+              Expect.equal (items |> List.map _.Name) [ "src"; "tests"; buildProject ] "Leaf folder names precede the root build project"
               Expect.isTrue (items |> List.forall (fun i -> i.Guid <> Guid.Empty)) "Every folder has a non-empty GUID"
 
               let rfc4122v5 = Text.RegularExpressions.Regex("^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -108,7 +109,8 @@ let slnxAndWorkspaceItemsTests =
                   Expect.equal (again.Items |> List.map _.Guid) (items |> List.map _.Guid) "GUIDs are deterministic across calls"
 
               let projects = WorkspacePeek.projectsOf [ WorkspacePeek.Interesting.Solution(slnxPath, slnData.Value) ]
-              Expect.equal projects.Length 18 "All 18 .fsproj projects resolved across /src/ and /tests/ folders"
+              Expect.equal projects.Length 19 "All src, tests and build projects resolved"
+              Expect.contains projects buildProject "The root build project resolves to its full path"
               Expect.isTrue (projects |> List.forall File.Exists) "Every resolved project path exists on disk"
 
               // Verify JSON serialization in Responses.workspacePeek matches FSAC schema

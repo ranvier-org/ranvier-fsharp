@@ -111,7 +111,7 @@ These inputs are implied by the spec but no main-path test covers them. Each has
 
   Expected: both suites pass. If one fails, stop and report: a red baseline invalidates every later gate.
 - [ ] **Step 5: Benchmark baseline, in the background on a quiet machine**
-  1. Run `pwsh -NoProfile -File build/final-run.ps1 -Small -Rebuild`. It takes about 0.39 h (from documentation: `docs/server-results.md`).
+  1. Run `./build.sh final-run --small --rebuild`. It takes about 0.39 h (from documentation: `docs/server-results.md`).
   2. Move `results/server-final/` to `results/reactive/off-before/`.
 
 ---
@@ -1008,7 +1008,7 @@ type internal ReactiveService =
   Expected: verify passes with the new assertions, and fails if they are reverted (check it once).
 - [ ] **Step 2: Run every suite unfiltered in Release** (Global Constraints; `AGENTS.md` lists them), plus `tests/Rfs.Reactive.Tests`. Expected: all pass. Record the counts.
 - [ ] **Step 3: Cost gate, option off.**
-  1. Run `build/final-run.ps1 -Small -Rebuild` on a quiet machine.
+  1. Run `./build.sh final-run --small --rebuild` on a quiet machine.
   2. Compare with `results/reactive/off-before/` with `rfs-harness compare`. Its usage is in `docs/server-results.md`.
 
   Expected: no scenario's diagnostics, semantic token or hover latency differs beyond run-to-run noise. The noise is the spread of `results/server-final/repeat/` (from documentation: how `docs/server-results.md` reads repeats).

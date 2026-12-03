@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="Build/Build.fsproj" />
   <Folder Name="/src/">
     <Project Path="src/Ranvier.AutoComplete/Ranvier.AutoComplete.fsproj" />
     <Project Path="src/Rfs.Agent/Rfs.Agent.fsproj" />

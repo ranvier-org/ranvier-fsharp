@@ -76,7 +76,7 @@ ranvierautocomplete --version
 Ionide for VS Code overrides FSAC via `FSharp.fsac.netCoreDllPath`, which expects the full path to `ranvierautocomplete.dll`. Either download `ranvierautocomplete-portable-net10.0.zip` from GitHub Releases and extract it to a permanent folder, or produce `./artifacts/publish/ranvierautocomplete.dll` locally with:
 
 ```powershell
-pwsh -File build/pack.ps1
+./build.sh pack
 ```
 
 ### Option C â€” Embed It as a Library
@@ -92,7 +92,7 @@ The server is also the `Ranvier.FSharp.Server` NuGet package, to run in-process 
 1. Install the [Ionide for F#](https://marketplace.visualstudio.com/items?itemName=Ionide.Ionide-fsharp) extension (`Ionide.Ionide-fsharp`).
 2. Point `FSharp.fsac.netCoreDllPath` in your User or Workspace `settings.json` to `ranvierautocomplete.dll`:
 
-   - **If using the portable bundle (`build/pack.ps1` or release zip):**
+   - **If using the portable bundle (`./build.sh pack` or release zip):**
      ```jsonc
      {
        // Windows example:
