@@ -72,11 +72,16 @@ type internal Session =
       mutable HostFault: bool
       /// A `ready` came with no knobs of the open key since the host started, and no status has come since
       mutable Unopened: bool
+      /// What the host's `hello` said it shows on: "panel" or "window" (an old host's silence), null before the `hello`
+      mutable Surface: string
       mutable Closed: bool }
 
 let mutable private read: unit -> Settings.Settings = Settings.read
 let mutable private extension: Uri option = None
 let mutable private session: Session option = None
+/// The target the panel's picker chose: it wins over the setting, which is not written, until the setting changes. Null
+/// until the picker is used.
+let mutable private chosenTarget: string = null
 /// The project file of each file saved during a preview, as the server answered; null for none
 let private projects = Dictionary<string, JS.Promise<string>>()
 
@@ -89,6 +94,16 @@ let private parse (text: string) : obj =
 let json (message: obj) : W.Frame = W.Json(emitJsExpr message "JSON.stringify($0)")
 
 let internal current () : Session option = session
+
+/// Where the preview renders: the picker's choice, else the setting
+let target () : string =
+    if isNull chosenTarget then (settings ()).PreviewTarget else chosenTarget
+
+/// Readies `host` for its next `start`: it paints for the panel when the target is `panel` and the Hmr `hmr` takes
+/// `-panel`; an older Hmr gets nothing new, and its host opens a window
+let prepare (host: PreviewHost.PreviewHost) (hmr: string) : unit =
+    host.WantsPanel <- target () = "panel"
+    host.Panel <- host.WantsPanel && PreviewHarness.panelHost hmr
 
 /// The props file of the component `key` in the harness `folder`
 let propsFileOf (folder: Uri) (key: string) : string =
@@ -113,13 +128,23 @@ let toHost (message: obj) : bool =
         true
     | None -> false
 
-/// Sizes the open preview's window, now and each time its host is ready: a restarted host opens at its default size
+/// Writes an input request of the panel to the open preview's host, unchanged, and drops it when no host is connected
+let input (message: obj) : unit =
+    match session with
+    | Some s -> s.Host.sendLive (json message)
+    | None -> ()
+
+/// Sizes the open preview's window, now and each time its host is ready: a restarted host opens at its default size. A
+/// size the host has been sent already is not sent again: a panel that loads again posts Fit's size anew, and the host
+/// would answer with a second full frame on top of the repaint.
 let resize (width: int) (height: int) (scale: float) : unit =
     match session with
     | Some s ->
         let frame = json {| t = "resize"; width = width; height = height; scale = scale |}
-        s.Size <- Some frame
-        s.Host.send frame
+
+        if s.Size <> Some frame then
+            s.Size <- Some frame
+            s.Host.send frame
     | None -> ()
 
 let private isCurrent (s: Session) =
@@ -316,6 +341,19 @@ let private onStatus (s: Session) (status: W.Status) : unit =
                 | None -> ()
     | _ -> ()
 
+/// The panel's message for the host's `status`, with `detail` as its detail
+let private statusOf (status: W.Status) (detail: string) : ToPanel =
+    {| toPanel "status" with
+        state = status.state
+        ms = status.ms
+        diagnostics = status.diagnostics
+        detail = detail |}
+
+/// A status's detail with the note that the preview opens in a window, as the host's own notes follow its detail
+let private noWindowNote (hmr: string) (detail: string) : string =
+    let note = $"the preview opens in a window because this host (Hmr {hmr}) predates panel frames"
+    if System.String.IsNullOrEmpty detail then note else detail + "; " + note
+
 /// Passes the host's messages to the panel, and acts on its statuses
 let private received (s: Session) (frame: W.Frame) : unit =
     match frame with
@@ -327,15 +365,14 @@ let private received (s: Session) (frame: W.Frame) : unit =
             | "status" ->
                 let status = unbox<W.Status> m
 
-                PreviewPanel.post
-                    {| toPanel "status" with
-                        state = status.state
-                        ms = status.ms
-                        diagnostics = status.diagnostics
-                        detail = status.detail |}
+                PreviewPanel.post (statusOf status status.detail)
 
                 onStatus s status
                 s.HostFault <- false
+
+                // A host that predates panel frames opens a window: told once it is ready, as a note on its status
+                if status.state = "ready" && s.Host.StartedInWindow then
+                    PreviewPanel.post (statusOf status (noWindowNote s.Hmr status.detail))
             | "knobs" ->
                 PreviewPanel.post
                     {| toPanel "knobs" with
@@ -347,15 +384,23 @@ let private received (s: Session) (frame: W.Frame) : unit =
             | "fault" ->
                 s.HostFault <- true
                 PreviewPanel.post {| toPanel "fault" with message = m?message |}
+            | "hello" -> s.Surface <- (if isNull m?surface then "window" else string m?surface)
+            | "cursor" when jsTypeof m?cursor = "string" -> PreviewPanel.postCursor (string m?cursor)
+            | "clipboard" when jsTypeof m?text = "string" ->
+                Exports.env.clipboard.writeText (string m?text)
+                |> Vs.toPromise
+                |> Promise.catch (fun error -> Client.log $"[preview] the clipboard was not written: {Node.errorText (box error)}")
+                |> ignore
             | _ -> ()
-    | W.Binary _ -> ()
+    | W.Binary bytes -> PreviewPanel.postPixels bytes
 
 let private hostChanged (s: Session) (state: string) : unit =
     PreviewPanel.post
         {| toPanel "host" with
             state = state
             output = s.Host.Output
-            detail = s.Host.Reason |}
+            detail = s.Host.Reason
+            surface = (if state = "running" then s.Surface else null) |}
 
 /// The progress of a build or a start: the host's output, in the panel at once, then at most every 200 ms
 let rec private progress (s: Session) : unit =
@@ -426,6 +471,7 @@ let internal start
           Size = size
           HostFault = false
           Unopened = false
+          Surface = null
           Closed = false }
 
     session <- Some next
@@ -466,8 +512,25 @@ let restart () : JS.Promise<unit> =
                 if not s.Closed then
                     s.Again <- true
                     s.Force <- true
+                    prepare s.Host s.Hmr
                     do! s.Host.start folder s.Project s.Key (propsFileOf folder s.Key) s.Project.cssBindings
         }
+
+/// The panel's picker chose `chosen` ("panel" or "native"): the open preview's host starts again with it, and so does
+/// each one after it, for the rest of this VS Code session, until the setting changes. The setting is not written. A
+/// change of target drops the kept size: Fit's size is the panel area's, and a window opened at it would show "Size" in
+/// the picker; the panel posts Fit again once a panel host runs.
+let setTarget (chosen: string) : JS.Promise<unit> =
+    if chosen <> target () then
+        match session with
+        | Some s -> s.Size <- None
+        | None -> ()
+
+    chosenTarget <- chosen
+    restart ()
+
+/// The setting `ranvier.preview.target` changed: it applies again, at the next host start, over the picker's choice
+let targetSettingChanged () : unit = chosenTarget <- null
 
 /// The user closed the panel: the session ends, and its host stops
 let close () : unit =

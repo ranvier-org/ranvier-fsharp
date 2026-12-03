@@ -41,14 +41,19 @@ type ToPanel =
        limit: int
        unresolved: {| name: string; reason: string |}[]
        entries: LogEntry[]
-       paused: bool |}
+       paused: bool
+       surface: string |}
 
 /// From the panel: "ready" (once mounted), "set" (knob `path` to the JSON text `value`), "reset", "restart", "resize"
 /// (`width` and `height` in logical pixels at `scale`), "front", "reveal" (open `file` at the 1-based `line` and the
 /// 0-based `column`, as PreviewWire.diagnosticAt gives them), "clearLog", "pause" and "resume" (the log takes no call
-/// while paused)
+/// while paused). Its other messages are the protocol's own requests, with the tag in `t`: "mouse", "wheel", "key",
+/// "focus", "compose", "paste", "drawn" and "repaint", which go to the host as they are, and "target" (`target`, panel
+/// or native), which restarts the host with that target.
 type FromPanel =
     {| tag: string
+       t: string
+       target: string
        path: string
        value: string
        width: int
@@ -79,7 +84,8 @@ let toPanel (tag: string) : ToPanel =
        limit = 0
        unresolved = Unchecked.defaultof<_>
        entries = Unchecked.defaultof<_>
-       paused = false |}
+       paused = false
+       surface = null |}
 
 /// Whether the status `next` is a note on the status `previous`: the host sends a note (a style note, or what a knob
 /// set or a reset came to) as its last status again, with the same state, `ms` and diagnostics, and the note after its
@@ -101,6 +107,8 @@ let noteOf (previous: ToPanel) (next: ToPanel) : string =
 
 let fromPanel (tag: string) : FromPanel =
     {| tag = tag
+       t = null
+       target = null
        path = null
        value = null
        width = 0

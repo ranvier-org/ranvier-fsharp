@@ -1,5 +1,7 @@
 /// The preview panel: a Ranvier.View component. Signals hold what the extension posted (PreviewMessages.ToPanel); the
-/// toolbar, the status line, the props sidebar and the log drawer read them, and each edit posts back (FromPanel).
+/// toolbar, the status line, the props sidebar and the log drawer read them, and each edit posts back (FromPanel). A host
+/// that renders in the panel streams its frames, which a canvas draws; the canvas's pointer and wheel, and the keys,
+/// composition, paste and focus of a hidden textarea over it, go back to the host as the wire's own requests.
 module Ranvier.VSCode.Webview.PreviewApp
 
 open System
@@ -25,6 +27,10 @@ let private api = lazy (acquireVsCodeApi ())
 
 let post (message: FromPanel) : unit = api.Value.postMessage (box message)
 
+/// Posts a request of the wire's own shape, its tag in `t` (W.Mouse, W.Key, W.Drawn, ...), which the extension writes to
+/// the host unchanged
+let private request (message: 'T) : unit = api.Value.postMessage (box message)
+
 let private reveal (file: string) (line: int) (column: int) =
     post {| fromPanel "reveal" with file = file; line = line; column = column |}
 
@@ -32,7 +38,16 @@ let private reveal (file: string) (line: int) (column: int) =
 let private listen (handler: ToPanel -> unit) : unit =
     emitJsStatement handler "window.addEventListener('message', e => $0(e.data))"
 
-/// What the panel keeps across a reload of the webview: the viewport preset chosen
+/// What the extension posts in the wire's own shape, its tag in `t`: "pixels" (`data`, the whole payload of a frame) and
+/// "cursor" (`cursor`, a CSS cursor name)
+type private Wire = {| t: string; data: byte[]; cursor: string |}
+
+let private devicePixelRatio () : float = emitJsExpr () "window.devicePixelRatio || 1"
+
+/// Runs `run` before the next repaint of the page
+let private nextFrame (run: unit -> unit) : unit = emitJsStatement run "requestAnimationFrame(() => $0())"
+
+/// What the panel keeps across a reload of the webview: the size chosen, a viewport preset or "fit"
 type private Saved = {| viewport: string |}
 
 let private savedViewport () : string =
@@ -162,12 +177,25 @@ type LogRow =
       At: float
       Count: int }
 
+/// The CSS size of the frame on the canvas: its full image over its scale
+type FrameSize = { Width: float; Height: float }
+
+/// The last press on the canvas, to count clicks
+type Press =
+    { mutable Button: int
+      mutable At: float
+      mutable X: float
+      mutable Y: float
+      mutable Clicks: int }
+
 /// The signals: what the extension posted and what the person chose
 type Shared =
     { Key: Signal<string>
       Label: Signal<string>
       Missing: Signal<P.Missing[]>
       Limit: Signal<int>
+      /// Where the component renders, as the extension started its host: "panel" or "native"
+      Target: Signal<string>
       Host: Signal<ToPanel option>
       /// The last status that is not a note on the one before it
       Status: Signal<ToPanel option>
@@ -179,11 +207,40 @@ type Shared =
       Unresolved: Signal<{| name: string; reason: string |}[]>
       Log: Signal<LogRow[]>
       Paused: Signal<bool>
+      /// The size chosen: a preset, "fit", or "" for none
       Viewport: Signal<string>
       LogBox: NodeRef<Ranvier.Dom.HTMLDivElement>
       /// The value each option knob had before it was turned off
       LastSome: Dictionary<string, string>
-      mutable NextLog: int }
+      mutable NextLog: int
+      /// The CSS size of the whole frame the canvas holds; None while it holds no whole frame of this host run
+      Frame: Signal<FrameSize option>
+      /// The host's CSS cursor over the canvas
+      Cursor: Signal<string>
+      Canvas: NodeRef<Ranvier.Dom.HTMLCanvasElement>
+      /// The hidden textarea over the canvas, which takes the keyboard, composition and paste
+      Keys: NodeRef<Ranvier.Dom.HTMLTextAreaElement>
+      /// The canvas whose 2D context `Context` is
+      mutable Drawing: obj
+      mutable Context: obj
+      /// A full frame was asked of this host run
+      mutable Repainted: bool
+      /// The move that waits for the next animation frame, and whether that frame is requested
+      mutable Move: W.Mouse option
+      mutable MoveDue: bool
+      /// The canvas holds the pointer, from a press to its release
+      mutable Captured: bool
+      Press: Press
+      /// The `code` of the paste shortcut's key while it is down, whose keyup is not forwarded; null for none
+      mutable PasteKey: string
+      /// A dead key was pressed: the textarea composes its accent, and the next key carries the character
+      mutable Dead: bool
+      /// The preview area's CSS size, floored, as Fit last measured it
+      mutable Area: int * int
+      /// A Fit resize is due within 100 ms
+      mutable FitDue: bool
+      /// The last resize posted, as `width×height@scale`
+      mutable Sized: string }
 
 type KnobRow = { Info: W.KnobInfo; S: Shared }
 
@@ -371,12 +428,156 @@ let private statusOf (s: Shared) : StatusView =
                 Note = s.Note.Value
                 Diagnostics = diagnosticRows status.diagnostics }
 
+// The canvas
+
+/// Where the component renders: the running host's surface, else the one its target starts, "panel" or "window"
+let private surfaceOf (s: Shared) : string =
+    match s.Host.Value with
+    | Some h when not (isNull h.surface) -> h.surface
+    | _ -> if s.Target.Value = "native" then "window" else "panel"
+
+/// The size in force: a preset, "fit" (a panel's default) or "" (a window's own size; a window has no Fit)
+let private sizingOf (s: Shared) : string =
+    let chosen = s.Viewport.Value
+
+    if surfaceOf s = "panel" then (if chosen = "" then "fit" else chosen)
+    elif chosen = "fit" then ""
+    else chosen
+
+/// A preset's size, "375×812" as 375 and 812
+let private sizeOf (preset: string) : (int * int) option =
+    match preset.Split '×' with
+    | [| w; h |] -> Some(int w, int h)
+    | _ -> None
+
+/// Posts `resize`: `width` by `height` CSS pixels at `scale` device pixels each
+let private resize (s: Shared) (width: int) (height: int) (scale: float) : unit =
+    s.Sized <- $"{width}×{height}@{scale}"
+    post {| fromPanel "resize" with width = width; height = height; scale = scale |}
+
+/// Fit: posts the preview area's last size with the device pixel ratio, 100 ms after the change that asked, so at most
+/// once every 100 ms, and not when the host has that size already
+let private fitSoon (s: Shared) : unit =
+    if not s.FitDue then
+        s.FitDue <- true
+
+        JS.setTimeout
+            (fun () ->
+                s.FitDue <- false
+                let width, height = s.Area
+                let scale = devicePixelRatio ()
+
+                if sizingOf s = "fit" && width > 0 && height > 0 && $"{width}×{height}@{scale}" <> s.Sized then
+                    resize s width height scale)
+            100
+        |> ignore
+
+/// A host that runs gets the size in force, since a new run starts at its default size: a preset's, with the device
+/// pixel ratio, or Fit's once the area is known. Not again once posted: `Sized` is reset as a run starts.
+let private sizeRun (s: Shared) : unit =
+    match sizeOf (sizingOf s) with
+    | Some(width, height) ->
+        let scale = devicePixelRatio ()
+
+        if $"{width}×{height}@{scale}" <> s.Sized then
+            resize s width height scale
+    | None -> if sizingOf s = "fit" then fitSoon s
+
+/// Watches the preview area's size for Fit, and the device pixel ratio: VS Code moved to a monitor of another scale
+/// resizes nothing, and Fit posts again with the new ratio. A resolution query is true for one ratio only, so each
+/// change arms the query of the new one. Returns what stops watching.
+let private watchArea (s: Shared) (area: Ranvier.Dom.HTMLDivElement) : unit -> unit =
+    let measured (rect: {| width: float; height: float |}) =
+        s.Area <- (int (Math.Floor rect.width), int (Math.Floor rect.height))
+        fitSoon s
+
+    let observer: obj =
+        emitJsExpr
+            (measured, area)
+            "(() => { if (typeof ResizeObserver !== 'function') return null; const o = new ResizeObserver(entries => $0(entries[entries.length - 1].contentRect)); o.observe($1); return o; })()"
+
+    let scale: obj =
+        emitJsExpr
+            (fun () -> fitSoon s)
+            "(() => { if (typeof window.matchMedia !== 'function') return null; const w = { query: null, handler: null, stopped: false }; const arm = () => { if (w.stopped) return; w.query = window.matchMedia('(resolution: ' + Number((window.devicePixelRatio || 1).toFixed(4)) + 'dppx)'); w.handler = () => { w.query.removeEventListener('change', w.handler); arm(); $0(); }; w.query.addEventListener('change', w.handler); }; arm(); return w; })()"
+
+    fun () ->
+        if not (isNull observer) then
+            emitJsStatement observer "$0.disconnect()"
+
+        if not (isNull scale) then
+            emitJsStatement scale "(() => { $0.stopped = true; $0.query.removeEventListener('change', $0.handler); })()"
+
+/// The canvas's 2D context, made once a canvas: opaque, as the host paints onto an opaque page
+let private contextOf (s: Shared) (canvas: Ranvier.Dom.HTMLCanvasElement) : obj =
+    if not (obj.ReferenceEquals(s.Drawing, canvas)) then
+        s.Drawing <- box canvas
+        s.Context <- emitJsExpr canvas "$0.getContext('2d', { alpha: false })"
+
+    s.Context
+
+/// Draws a frame, the whole payload of a `pixels` message, at its rectangle, and answers it with `drawn`. The canvas's
+/// backing size is the full image and its CSS size that over the scale. A frame of another size resizes the canvas
+/// first, which clears it, so the canvas shows again from the next whole frame. A payload the header rejects is ignored;
+/// a frame the canvas fails to take is answered all the same.
+let private draw (s: Shared) (payload: byte[]) : unit =
+    match W.Pixels.header payload with
+    | None -> ()
+    | Some h ->
+        match s.Canvas.Current with
+        | Some canvas ->
+            let resized = int canvas.width <> h.FullWidth || int canvas.height <> h.FullHeight
+
+            if resized then
+                canvas.width <- uint32 h.FullWidth
+                canvas.height <- uint32 h.FullHeight
+
+            let context = contextOf s canvas
+
+            let drew =
+                if h.Width = 0 || h.Height = 0 then
+                    true
+                elif isNull context then
+                    false
+                else
+                    try
+                        // The rows are read where they lie in the payload, after its header: no copy
+                        emitJsStatement
+                            (context, payload, W.Pixels.HeaderSize, h.Width, h.Height, h.X, h.Y)
+                            "$0.putImageData(new ImageData(new Uint8ClampedArray($1.buffer, $1.byteOffset + $2, $3 * $4 * 4), $3, $4), $5, $6)"
+
+                        true
+                    with _ ->
+                        // A frame the canvas cannot take is still answered below, so the host does not wait on it
+                        false
+
+            let scale = if h.ScaleMilli > 0 then float h.ScaleMilli / 1000. else 1.
+            let whole = h.X = 0 && h.Y = 0 && h.Width = h.FullWidth && h.Height = h.FullHeight
+
+            let shown =
+                if whole && drew then
+                    Some
+                        { Width = float h.FullWidth / scale
+                          Height = float h.FullHeight / scale }
+                elif resized then
+                    None
+                else
+                    s.Frame.Value
+
+            if shown <> s.Frame.Value then
+                s.Frame.Value <- shown
+        // No canvas to draw on: the frame is answered all the same, so the host does not hold back the next
+        | None -> ()
+
+        request ({| t = "drawn"; seq = h.Seq |}: W.Drawn)
+
 let create (_: Setup) () : App =
     let s =
         { Key = createSignal null
           Label = createSignal ""
           Missing = createSignal [||]
           Limit = createSignal 500
+          Target = createSignal null
           Host = createSignal None
           Status = createSignal None
           Note = createSignal ""
@@ -389,7 +590,28 @@ let create (_: Setup) () : App =
           Viewport = createSignal (savedViewport ())
           LogBox = NodeRef.create ()
           LastSome = Dictionary()
-          NextLog = 0 }
+          NextLog = 0
+          Frame = createSignal None
+          Cursor = createSignal "default"
+          Canvas = NodeRef.create ()
+          Keys = NodeRef.create ()
+          Drawing = null
+          Context = null
+          Repainted = false
+          Move = None
+          MoveDue = false
+          Captured = false
+          Press =
+            { Button = -1
+              At = 0.
+              X = 0.
+              Y = 0.
+              Clicks = 0 }
+          PasteKey = null
+          Dead = false
+          Area = (0, 0)
+          FitDue = false
+          Sized = "" }
 
     let app =
         { S = s
@@ -417,13 +639,21 @@ let create (_: Setup) () : App =
             | ValueSome graph -> graph.Activate()
             | ValueNone -> { new IDisposable with member _.Dispose() = () }
 
+        let wire = unbox<Wire> (box message)
+
         match message.tag with
+        | _ when not (isNull wire.t) ->
+            match wire.t with
+            | "pixels" when not (isNull wire.data) -> draw s wire.data
+            | "cursor" -> s.Cursor.Value <- (if String.IsNullOrEmpty wire.cursor then "default" else wire.cursor)
+            | _ -> ()
         | "component" ->
             s.LastSome.Clear()
 
             batch (fun () ->
                 s.Key.Value <- message.key
                 s.Label.Value <- (if isNull message.label then "" else message.label)
+                s.Target.Value <- message.target
                 s.Missing.Value <- (if isNull message.missing then [||] else message.missing)
                 s.Limit.Value <- (if message.limit > 0 then message.limit else 500)
                 s.Status.Value <- None
@@ -440,7 +670,22 @@ let create (_: Setup) () : App =
                 if message.state = "building" || message.state = "starting" then
                     s.Status.Value <- None
                     s.Note.Value <- ""
-                    s.Fault.Value <- None)
+                    s.Fault.Value <- None
+                    // A new host run: the canvas holds none of its frames, and the host has no size from Fit
+                    s.Frame.Value <- None
+                    s.Cursor.Value <- "default"
+                    s.Repainted <- false
+                    s.Sized <- "")
+
+            if message.state = "running" then
+                // The first size of a run posts, though the area kept its size: a host starts at its default size
+                sizeRun s
+
+            if message.state = "running" && message.surface = "panel" then
+                // A canvas with no frame of this run asks for a full one, once: a webview that loads again gets one this way
+                if s.Frame.Value.IsNone && not s.Repainted then
+                    s.Repainted <- true
+                    request ({| t = "repaint" |}: W.Repaint)
         | "status" ->
             batch (fun () ->
                 match s.Status.Value with
@@ -686,12 +931,7 @@ let private knobView: TemplateView<unit -> KnobRow> =
 // The toolbar
 
 let private presetOption (preset: string) : TemplateView<App> =
-    option' (option'.props.value preset, option'.props.selected (fun (a: App) -> a.S.Viewport.Value = preset)) { preset }
-
-let private sizeOf (preset: string) : (int * int) option =
-    match preset.Split '×' with
-    | [| w; h |] -> Some(int w, int h)
-    | _ -> None
+    option' (option'.props.value preset, option'.props.selected (fun (a: App) -> sizingOf a.S = preset)) { preset }
 
 let private toolbar: TemplateView<App> =
     div (div.className "toolbar") {
@@ -701,10 +941,20 @@ let private toolbar: TemplateView<App> =
             option' (option'.props.value "generated") { "Generated" }
         }
 
-        select (select.className "target", select.attribute ("title", "Where the component renders")) {
-            option' (option'.props.value "native") { "Native (window)" }
+        // A change restarts the host on the target chosen
+        select (
+            select.className "target",
+            select.attribute ("title", "Where the component renders"),
+            select.onChange (fun (a: App) e ->
+                let target = (unbox<Ranvier.Dom.HTMLSelectElement> e.currentTarget).value
+                a.S.Target.Value <- target
+                request {| t = "target"; target = target |})
+        ) {
+            option' (option'.props.value "panel", option'.props.selected (fun (a: App) -> a.S.Target.Value <> "native")) { "Native (panel)" }
+            option' (option'.props.value "native", option'.props.selected (fun (a: App) -> a.S.Target.Value = "native")) { "Native (window)" }
         }
 
+        // Fit, a panel's default, follows the preview area; a preset is a fixed size. A window keeps its own size.
         select (
             select.className "viewport",
             select.attribute ("title", "The window's size"),
@@ -714,10 +964,25 @@ let private toolbar: TemplateView<App> =
                 api.Value.setState (box {| viewport = preset |}) |> ignore
 
                 match sizeOf preset with
-                | Some(width, height) -> post {| fromPanel "resize" with width = width; height = height; scale = 1. |}
-                | None -> ())
+                | Some(width, height) -> resize a.S width height (devicePixelRatio ())
+                | None -> fitSoon a.S)
         ) {
-            option' (option'.props.value "", option'.props.selected (fun (a: App) -> a.S.Viewport.Value = "")) { "Size" }
+            option' (
+                option'.props.value "",
+                option'.props.selected (fun (a: App) -> sizingOf a.S = ""),
+                option'.attribute ("hidden", fun (a: App) -> if surfaceOf a.S = "panel" then Some "" else None)
+            ) {
+                "Size"
+            }
+
+            option' (
+                option'.props.value "fit",
+                option'.props.selected (fun (a: App) -> sizingOf a.S = "fit"),
+                option'.attribute ("hidden", fun (a: App) -> if surfaceOf a.S = "panel" then None else Some "")
+            ) {
+                "Fit"
+            }
+
             presetOption "375×812"
             presetOption "768×1024"
             presetOption "1280×800"
@@ -744,7 +1009,301 @@ let private toolbar: TemplateView<App> =
         }
     }
 
-// The stage: the placeholder, the status line and the fault
+// The screen: the canvas, and the textarea over it that takes the keyboard
+
+/// The host's bits: 1 Shift, 2 Control, 4 Alt, 8 Meta
+let private modifiersOf (shift: bool) (control: bool) (alt: bool) (meta: bool) : int =
+    (if shift then 1 else 0)
+    ||| (if control then 2 else 0)
+    ||| (if alt then 4 else 0)
+    ||| (if meta then 8 else 0)
+
+let private mouseModifiers (e: Ranvier.Dom.MouseEvent) = modifiersOf e.shiftKey e.ctrlKey e.altKey e.metaKey
+
+/// A mouse request at the pointer's offset from the canvas's top left corner, in CSS pixels
+let private mouse (canvas: Ranvier.Dom.HTMLCanvasElement) (action: string) (e: Ranvier.Dom.MouseEvent) (button: int) (clicks: int) : W.Mouse =
+    let rect = canvas.getBoundingClientRect ()
+
+    {| t = "mouse"
+       action = action
+       x = e.clientX - rect.left
+       y = e.clientY - rect.top
+       button = button
+       clicks = clicks
+       modifiers = mouseModifiers e |}
+
+/// The button a move holds: the first of left, middle and right that is down, else -1
+let private heldButton (buttons: uint16) : int =
+    let down = int buttons
+
+    if down &&& 1 <> 0 then 0
+    elif down &&& 4 <> 0 then 1
+    elif down &&& 2 <> 0 then 2
+    else -1
+
+/// The click count of the press `m`: the event's `detail` where the browser counts (Chromium's pointer events say 0),
+/// else counted here, one more than the last press's when it was the same button within 500 ms and 4 CSS pixels
+let private clicksOf (s: Shared) (e: Ranvier.Dom.PointerEvent) (m: W.Mouse) : int =
+    let at: float = emitJsExpr e "$0.timeStamp"
+    let last = s.Press
+
+    let counted =
+        if last.Button = m.button && at - last.At <= 500. && abs (m.x - last.X) <= 4. && abs (m.y - last.Y) <= 4. then
+            last.Clicks + 1
+        else
+            1
+
+    let clicks = if e.detail > 0 then e.detail else counted
+    last.Button <- m.button
+    last.At <- at
+    last.X <- m.x
+    last.Y <- m.y
+    last.Clicks <- clicks
+    clicks
+
+/// Posts the move that waits for its animation frame, before a request that must come after it
+let private flushMove (s: Shared) : unit =
+    match s.Move with
+    | Some move ->
+        s.Move <- None
+        request move
+    | None -> ()
+
+/// Gives the keyboard to the textarea over the canvas
+let private focusKeys (s: Shared) : unit =
+    match s.Keys.Current with
+    | Some keys -> emitJsStatement keys "$0.focus({ preventScroll: true })"
+    | None -> ()
+
+let private clearKeys (s: Shared) : unit =
+    match s.Keys.Current with
+    | Some keys -> keys.value <- ""
+    | None -> ()
+
+let private key (action: string) (e: Ranvier.Dom.KeyboardEvent) (text: string) : W.Key =
+    {| t = "key"
+       action = action
+       key = e.key
+       code = e.code
+       text = text
+       modifiers = modifiersOf e.shiftKey e.ctrlKey e.altKey e.metaKey
+       repeat = e.repeat |}
+
+/// A key that types its `key`: one code point, with neither Control nor Meta held, though Control+Alt (AltGr) types
+let private prints (e: Ranvier.Dom.KeyboardEvent) : bool =
+    let k = e.key
+
+    let single =
+        not (isNull k)
+        && (k.Length = 1 || (k.Length = 2 && int k[0] >= 0xD800 && int k[0] <= 0xDBFF))
+
+    single && not e.metaKey && (not e.ctrlKey || e.altKey)
+
+/// A key the input method takes: it goes to the host as composition, not as keys
+let private composing (e: Ranvier.Dom.KeyboardEvent) : bool = e.isComposing || e.keyCode = 229u
+
+/// Control+V, Meta+V or Shift+Insert: the browser pastes, and the host sends the paste shortcut itself. Control+Insert,
+/// a copy, is a key like any other.
+let private pastes (e: Ranvier.Dom.KeyboardEvent) : bool =
+    let v = (e.ctrlKey || e.metaKey) && not e.altKey && (e.code = "KeyV" || e.key = "v" || e.key = "V")
+
+    let insert =
+        e.shiftKey && not e.ctrlKey && not e.metaKey && not e.altKey && (e.code = "Insert" || e.key = "Insert")
+
+    v || insert
+
+/// The canvas's and the textarea's style: the frame's CSS size and the host's cursor, or hidden while the canvas holds
+/// no whole frame of this host run
+let private frameStyle (a: App) : string =
+    match a.S.Frame.Value with
+    | Some f -> $"width: {f.Width}px; height: {f.Height}px; cursor: {a.S.Cursor.Value}"
+    | None -> "display: none"
+
+let private screenCanvas: TemplateView<App> =
+    canvas (
+        canvas.ref (fun (a: App) -> a.S.Canvas),
+        canvas.style (fun (a: App) -> frameStyle a),
+        canvas.onPointerdown (fun (a: App) e ->
+            let s = a.S
+
+            match s.Canvas.Current with
+            | Some c when e.button >= 0s && e.button <= 2s ->
+                flushMove s
+                let m = mouse c "down" e (int e.button) 0
+                s.Captured <- true
+                c.setPointerCapture e.pointerId
+                focusKeys s
+                request {| m with clicks = clicksOf s e m |}
+            | _ -> ()),
+        // At most one move an animation frame, the last
+        canvas.onPointermove (fun (a: App) e ->
+            let s = a.S
+
+            match s.Canvas.Current with
+            | Some c ->
+                s.Move <- Some(mouse c "move" e (heldButton e.buttons) 0)
+
+                if not s.MoveDue then
+                    s.MoveDue <- true
+
+                    nextFrame (fun () ->
+                        s.MoveDue <- false
+                        flushMove s)
+            | None -> ()),
+        canvas.onPointerup (fun (a: App) e ->
+            let s = a.S
+
+            match s.Canvas.Current with
+            | Some c when e.button >= 0s && e.button <= 2s ->
+                flushMove s
+                let captured = s.Captured
+                s.Captured <- false
+                request (mouse c "up" e (int e.button) (if e.detail > 0 then e.detail else s.Press.Clicks))
+
+                // A drag released outside the canvas: its pointerleave came while the pointer was captured and sent
+                // nothing, so the hover would stay
+                if captured then
+                    let rect = c.getBoundingClientRect ()
+
+                    if e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom then
+                        request (mouse c "leave" e (-1) 0)
+            | _ -> ()),
+        canvas.onLostpointercapture (fun (a: App) _ -> a.S.Captured <- false),
+        // A captured pointer leaves once released
+        canvas.onPointerleave (fun (a: App) e ->
+            let s = a.S
+
+            match s.Canvas.Current with
+            | Some c when not s.Captured ->
+                flushMove s
+                request (mouse c "leave" e (-1) 0)
+            | _ -> ()),
+        // The textarea keeps the focus a press gave it
+        canvas.onMousedown (fun (_: App) e -> e.preventDefault ()),
+        // A right press goes to the component, not to a menu
+        canvas.onContextmenu (fun (_: App) e -> e.preventDefault ()),
+        canvas.onWheel (fun (a: App) e ->
+            e.preventDefault ()
+            let s = a.S
+
+            match s.Canvas.Current with
+            | Some c ->
+                flushMove s
+                let rect = c.getBoundingClientRect ()
+
+                // CSS pixels: 16 a line, the canvas's height a page
+                let step =
+                    match e.deltaMode with
+                    | 1u -> 16.
+                    | 2u -> s.Frame.Value |> Option.map (fun f -> f.Height) |> Option.defaultValue 0.
+                    | _ -> 1.
+
+                request (
+                    {| t = "wheel"
+                       x = e.clientX - rect.left
+                       y = e.clientY - rect.top
+                       dx = e.deltaX * step
+                       dy = e.deltaY * step
+                       modifiers = mouseModifiers e |}
+                    : W.Wheel
+                )
+            | None -> ())
+    ) {
+        ()
+    }
+
+/// The keys go down, then the character a key prints, then up; an input method's go as composition, the paste
+/// shortcut's as the paste, and a dead key's not at all: the key after it carries the character it composed. A
+/// forwarded key's default is prevented, so the textarea stays empty and Tab keeps the focus.
+let private screenKeys: TemplateView<App> =
+    textarea (
+        textarea.ref (fun (a: App) -> a.S.Keys),
+        textarea.aria ("label", "The preview: the keys typed here go to the component"),
+        textarea.attribute ("autocomplete", "off"),
+        textarea.attribute ("autocorrect", "off"),
+        textarea.attribute ("autocapitalize", "off"),
+        textarea.attribute ("spellcheck", "false"),
+        textarea.style (fun (a: App) -> frameStyle a),
+        textarea.onFocus (fun (_: App) _ -> request ({| t = "focus"; focused = true |}: W.Focus)),
+        textarea.onBlur (fun (_: App) _ -> request ({| t = "focus"; focused = false |}: W.Focus)),
+        textarea.onKeydown (fun (a: App) e ->
+            let s = a.S
+
+            if composing e then
+                ()
+            elif e.key = "Dead" then
+                // Neither forwarded nor prevented, so the textarea composes the accent
+                s.Dead <- true
+            else
+                // What a dead key left in the textarea goes: this key carries the character it composed
+                if s.Dead then
+                    s.Dead <- false
+                    clearKeys s
+
+                if pastes e then
+                    s.PasteKey <- e.code
+                else
+                    e.preventDefault ()
+                    request (key "down" e "")
+
+                    if prints e then
+                        request (key "char" e e.key)),
+        textarea.onKeyup (fun (a: App) e ->
+            if composing e || e.key = "Dead" then ()
+            elif not (isNull a.S.PasteKey) && e.code = a.S.PasteKey then a.S.PasteKey <- null
+            else
+                e.preventDefault ()
+                request (key "up" e "")),
+        textarea.onCompositionupdate (fun (_: App) e ->
+            let text = if isNull e.data then "" else e.data
+            request ({| t = "compose"; action = "update"; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)),
+        textarea.onCompositionend (fun (a: App) e ->
+            let text = if isNull e.data then "" else e.data
+            // A composition that ends with no text was cancelled: a commit of nothing is not the host's cancel
+            let action = if text = "" then "cancel" else "commit"
+            request ({| t = "compose"; action = action; text = text; start = text.Length; ``end`` = text.Length |}: W.Compose)
+            // An input method that composes a dead key's accent commits the character itself
+            a.S.Dead <- false
+            clearKeys a.S),
+        textarea.onPaste (fun (a: App) e ->
+            e.preventDefault ()
+            let text = if isNull e.clipboardData then null else e.clipboardData.getData "text/plain"
+            request ({| t = "paste"; text = (if isNull text then "" else text) |}: W.Paste)
+            clearKeys a.S),
+        // Text that reaches the textarea past its keys, as an emoji picker's does, is typed, and the textarea empties. A
+        // dead key's accent waits for the key after it, which carries the character.
+        textarea.onInput (fun (a: App) e ->
+            match a.S.Keys.Current with
+            | Some keys when not (unbox<Ranvier.Dom.InputEvent> e).isComposing && not a.S.Dead && keys.value <> "" ->
+                let text = keys.value
+                keys.value <- ""
+
+                request (
+                    {| t = "key"
+                       action = "char"
+                       key = text
+                       code = ""
+                       text = text
+                       modifiers = 0
+                       repeat = false |}
+                    : W.Key
+                )
+            | _ -> ())
+    ) {
+        ()
+    }
+
+/// The preview area of a panel host: the canvas, sized by the frames, with Fit watching the area
+let private screen: TemplateView<App> =
+    div (
+        div.className (fun (a: App) -> if sizingOf a.S = "fit" then "screen fit" else "screen"),
+        div.mounted (fun (a: App) area -> watchArea a.S area)
+    ) {
+        screenCanvas
+        screenKeys
+    }
+
+// The stage: the screen or the placeholder, the status line and the fault
 
 let private diagnosticView: TemplateView<unit -> DiagnosticRow> =
     li () {
@@ -808,16 +1367,19 @@ let private faultView: TemplateView<App> =
 
 let private noteView: TemplateView<unit -> NoteRow> = li () { fun (n: unit -> NoteRow) -> (n ()).Text }
 
+/// Where a window host renders
+let private placeholder: TemplateView<App> =
+    div (div.className "placeholder") {
+        p () { "Rendering in its own window" }
+
+        button (button.``type`` "button", button.className "front", button.onClick (fun (_: App) _ -> post (fromPanel "front"))) {
+            "Bring to front"
+        }
+    }
+
 let private stage: TemplateView<App> =
     section (section.className "stage") {
-        div (div.className "placeholder") {
-            p () { "Rendering in its own window" }
-
-            button (button.``type`` "button", button.className "front", button.onClick (fun (_: App) _ -> post (fromPanel "front"))) {
-                "Bring to front"
-            }
-        }
-
+        showElse (fun (a: App) -> surfaceOf a.S = "panel") screen placeholder
         statusLine
         show (fun (a: App) -> a.S.Fault.Value.IsSome) faultView
 

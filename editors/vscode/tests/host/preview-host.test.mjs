@@ -59,6 +59,7 @@ export function createFakeDotnet() {
             printErr: (lines) => order({ printErr: lines }),
             drop: () => order({ drop: true }),
             sendMany: (messages) => order({ sendMany: messages }),
+            sendBinary: (bytes) => order({ sendBinary: [...bytes] }),
             garbage: () => order({ garbage: true }),
             exit: (code) => order({ exit: code }),
           };

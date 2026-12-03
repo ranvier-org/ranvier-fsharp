@@ -27,7 +27,7 @@ type Settings =
       Trace: bool
       /// The "▶ Preview" lens on each Ranvier.View component
       PreviewCodeLens: bool
-      /// "native", the one target until the browser's
+      /// "panel" (the component renders on a canvas in the preview panel) or "native" (its own window)
       PreviewTarget: string
       /// The Hmr version of the preview host, or "" for the project's own or the table's
       PreviewHostVersion: string
@@ -63,7 +63,7 @@ let read () : Settings =
       CodeActions = Vs.setting c "codeActions.enabled" true
       Trace = Vs.setting c "trace" "off" = "requests"
       PreviewCodeLens = Vs.setting c "preview.codeLens" true
-      PreviewTarget = Vs.setting c "preview.target" "native" |> oneOf [ "native" ] "native"
+      PreviewTarget = Vs.setting c "preview.target" "panel" |> oneOf [ "panel"; "native" ] "panel"
       PreviewHostVersion = (Vs.setting c "preview.hostVersion" "").Trim()
       PreviewStylesheets = Vs.setting c "preview.stylesheets" [||] |> Array.filter (fun s -> not (System.String.IsNullOrWhiteSpace s))
       PreviewLogLimit = Vs.setting c "preview.logLimit" 500 |> clamp 50 5000 }

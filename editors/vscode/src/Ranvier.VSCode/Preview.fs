@@ -45,6 +45,19 @@ let resetState () : JS.Promise<unit> =
 
     Promise.lift ()
 
+/// The tags of the protocol's own input requests, which the panel sends and the host takes unchanged
+let private isInput (t: string) : bool =
+    match t with
+    | "mouse"
+    | "wheel"
+    | "key"
+    | "focus"
+    | "compose"
+    | "paste"
+    | "drawn"
+    | "repaint" -> true
+    | _ -> false
+
 /// What the panel asks of the open preview
 let private fromPanel (message: FromPanel) : unit =
     match message.tag with
@@ -54,6 +67,11 @@ let private fromPanel (message: FromPanel) : unit =
     | "resize" when message.width > 0 && message.height > 0 ->
         PreviewSession.resize message.width message.height (if message.scale > 0. then message.scale else 1.)
     | "front" -> PreviewSession.toHost {| t = "front" |} |> ignore
+    | _ when isInput message.t -> PreviewSession.input (box message)
+    | _ when message.t = "target" && (message.target = "panel" || message.target = "native") ->
+        PreviewSession.setTarget message.target
+        |> Promise.catch (fun error -> Vs.warn $"The preview host did not restart: {Node.errorText (box error)}")
+        |> ignore
     | "restart" ->
         PreviewSession.restart ()
         |> Promise.catch (fun error -> Vs.warn $"The preview host did not restart: {Node.errorText (box error)}")
@@ -112,6 +130,10 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                             && (host.State = "running" || host.State = "starting" || host.State = "building")
                         | None -> false
 
+                    // A host that runs keeps the surface it started with
+                    if not reuse then
+                        PreviewSession.prepare host versions.hmr
+
                     PreviewSession.start uri c.key c.label project root folder host answer.hash versions.hmr
                     |> ignore
                     PreviewPanel.show c.label fromPanel PreviewSession.close
@@ -120,7 +142,7 @@ let private start (uri: string) (c: PP.Component) (project: PP.Project) : JS.Pro
                         {| toPanel "component" with
                             key = c.key
                             label = c.label
-                            target = s.PreviewTarget
+                            target = (if host.Panel then "panel" else "native")
                             missing = c.missing
                             limit = s.PreviewLogLimit |}
 

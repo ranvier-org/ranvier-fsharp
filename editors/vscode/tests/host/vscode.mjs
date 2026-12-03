@@ -6,6 +6,9 @@ export function createVscode() {
   const config = {};
   const quickPickAnswers = [];
 
+  // What a webview gets of a posted message: JSON, except that a Uint8Array stays one
+  const clone = (m) => JSON.parse(JSON.stringify(m, (k, v) => (v instanceof Uint8Array ? { __u8: [...v] } : v)), (k, v) => (v && v.__u8 ? Uint8Array.from(v.__u8) : v));
+
   const event = () => {
     const listeners = [];
     const subscribe = (listener) => {
@@ -61,7 +64,7 @@ export function createVscode() {
       const panel = {
         viewType, title, options, visible: true, iconPath: undefined,
         posted: [],
-        webview: { html: "", cspSource: "vscode-webview:", asWebviewUri: (u) => u, onDidReceiveMessage: event(), postMessage(m) { panel.posted.push(JSON.parse(JSON.stringify(m))); return Promise.resolve(true); } },
+        webview: { html: "", cspSource: "vscode-webview:", asWebviewUri: (u) => u, onDidReceiveMessage: event(), postMessage(m) { panel.posted.push(clone(m)); return Promise.resolve(true); } },
         onDidDispose: event(),
         onDidChangeViewState: event(),
         reveal() {},

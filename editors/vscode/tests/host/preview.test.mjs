@@ -45,7 +45,8 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(ids.includes(id), `package.json contributes ${id}`);
   const settings = manifest.contributes.configuration.properties;
   check(settings["ranvier.preview.codeLens"]?.type === "boolean" && settings["ranvier.preview.codeLens"].default === true, "ranvier.preview.codeLens is on by default");
-  check(settings["ranvier.preview.target"]?.default === "native" && JSON.stringify(settings["ranvier.preview.target"].enum) === '["native"]', "ranvier.preview.target is native, the one value");
+  check(settings["ranvier.preview.target"]?.default === "panel" && JSON.stringify(settings["ranvier.preview.target"].enum) === '["panel","native"]', "ranvier.preview.target is panel or native, panel by default");
+  check(JSON.stringify(settings["ranvier.preview.target"]?.enumDescriptions) === JSON.stringify(["The component renders on a canvas in the preview panel.", "The component renders in its own native window."]), "and says what each does");
   check(settings["ranvier.preview.hostVersion"]?.type === "string" && settings["ranvier.preview.hostVersion"].default === "", "ranvier.preview.hostVersion is empty by default");
   check(settings["ranvier.preview.stylesheets"]?.type === "array" && JSON.stringify(settings["ranvier.preview.stylesheets"].default) === "[]", "ranvier.preview.stylesheets is empty by default");
   const logLimit = settings["ranvier.preview.logLimit"];
@@ -67,7 +68,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     for (const k of keys) delete fake.config[k];
     const defaults = S.read();
     check(
-      defaults.PreviewCodeLens === true && defaults.PreviewLogLimit === 500 && defaults.PreviewTarget === "native" && defaults.PreviewHostVersion === "" && defaults.PreviewStylesheets.length === 0,
+      defaults.PreviewCodeLens === true && defaults.PreviewLogLimit === 500 && defaults.PreviewTarget === "panel" && defaults.PreviewHostVersion === "" && defaults.PreviewStylesheets.length === 0,
       "Settings.read gives the preview settings' defaults"
     );
     fake.config["ranvier.preview.logLimit"] = 10;
@@ -76,7 +77,9 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     fake.config["ranvier.preview.hostVersion"] = "  0.2.1 ";
     const odd = S.read();
     check(odd.PreviewLogLimit === 50, `a logLimit of 10 is read as 50 (${odd.PreviewLogLimit})`);
-    check(odd.PreviewTarget === "native", `a target of "browser" is read as "native" (${odd.PreviewTarget})`);
+    check(odd.PreviewTarget === "panel", `a target of "browser" is read as "panel" (${odd.PreviewTarget})`);
+    fake.config["ranvier.preview.target"] = "native";
+    check(S.read().PreviewTarget === "native", "a target of native is kept");
     check(JSON.stringify(odd.PreviewStylesheets) === '["styles/app.css","App.Styles.sheet"]', `blank stylesheet entries are dropped (${JSON.stringify(odd.PreviewStylesheets)})`);
     check(odd.PreviewHostVersion === "0.2.1", `the hostVersion is trimmed (${JSON.stringify(odd.PreviewHostVersion)})`);
     fake.config["ranvier.preview.logLimit"] = 9999;
@@ -250,7 +253,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     const sheets = [resolve("/src", "styles/app.css"), "App.Styles.sheet", "App.odd sheet", resolve("/src", "/abs/theme.CSS"), "MyApp.Theme.css"];
     check(same(asked, [{ uri, key: "App.Widgets.counter", stylesheets: sheets }]),`show asks generate with the stylesheets, CSS files absolute (${JSON.stringify(asked)})`);
     const shownHarness = decode(fake.files.get(`${dir}/Preview.Host.fsproj`)) ?? "";
-    check(shownHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.4.0"') && shownHarness.includes('Include="Ranvier.View.Preview" Version="0.1.1"'), "it writes the harness, with the table's host");
+    check(shownHarness.includes('Include="Ranvier.View.WebCore.Hmr" Version="0.5.0"') && shownHarness.includes('Include="Ranvier.View.Preview" Version="0.2.0"'), "it writes the harness, with the table's host");
     check(decode(fake.files.get(propsPath)) === textOf("App.Widgets.counter", "show"), "and the props file");
     const propsWrite = writes.find((w) => w.path === propsPath);
     check(!!propsWrite && propsWrite.spawns === spawnsBefore, "before the build and the host");
@@ -263,7 +266,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     check(panel?.posted?.length === 0, `nothing is posted before the webview says it is ready (${panel?.posted?.length})`);
     panel?.webview.onDidReceiveMessage.fire({ tag: "ready" });
     await wait(10);
-    check(panel?.posted?.some((m) => m.tag === "component" && m.key === "App.Widgets.counter" && m.label === "counter" && m.target === "native"), "and is told the component");
+    check(panel?.posted?.some((m) => m.tag === "component" && m.key === "App.Widgets.counter" && m.label === "counter" && m.target === "panel"), "and is told the component, with the panel target the table's Hmr 0.5.0 gets");
     if (!host || !panel) {
       check(false, "the rest of the preview tests need a host and a panel");
       return;
@@ -713,8 +716,8 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
     }
 
     // A save while the preview starts. Hmr 0.2.0 (here through hostVersion) takes the sources as the build compiled
-    // them, so a save after the build started and before `ready` is missed: the panel says so. The table's host, 0.4.0,
-    // reloads it itself. A save during the build builds once more, with either (the coordinator's item on saves during
+    // them, so a save after the build started and before `ready` is missed: the panel says so. Hmr 0.4.0 (pinned
+    // below) reloads it itself. A save during the build builds once more, with either (the coordinator's item on saves during
     // the build). A save during that second build may be missed by any host, since the compiler can have read the text
     // before it: the panel says to restart if the window does not show it
     {
@@ -752,7 +755,7 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       dotnet.hosts.at(-1).sendMany(knobsReady);
       await until(() => savedEarly().length > 0, 2000);
       check(savedEarly().length === 1, "a save while a 0.2.0 host starts is noted in the panel");
-      delete fake.config["ranvier.preview.hostVersion"];
+      fake.config["ranvier.preview.hostVersion"] = "0.4.0";
       vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
       await restartSaving(false);
       vscode.workspace.onDidSaveTextDocument.fire(widgetsDoc);
@@ -773,6 +776,198 @@ export async function runPreviewTests({ root, vscode, fake, calls, server, check
       dotnet.build = { lines: ["Build succeeded."], code: 0 };
       delete fake.config["ranvier.preview.hostVersion"];
       vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
+    }
+
+    // Frames in the panel: `-panel` for the setting's panel target on an Hmr that has it, relayed frames, input and
+    // clipboard, and the picker's `target` message
+    {
+      const shown = previewPanels()[1];
+      const reconfigure = () => vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" });
+      const restartHost = async () => {
+        const at = dotnet.hosts.length;
+        await vscode.commands.executeCommand("ranvier.preview.restart");
+        await until(() => dotnet.hosts.length > at, 5000);
+        const next = dotnet.hosts.at(-1);
+        await until(() => next.connections > 0, 3000);
+        return next;
+      };
+      const hostMessages = () => shown.posted.filter((m) => m.tag === "host");
+      const ready = { t: "status", state: "ready", ms: 3, diagnostics: [], detail: "" };
+      dotnet.host = { protocol: "1.1" };
+
+      // Hmr 0.4.0, pinned: panel is the setting's default, and the host predates it
+      fake.config["ranvier.preview.hostVersion"] = "0.4.0";
+      reconfigure();
+      let h = await restartHost();
+      check(!h.argv.includes("-panel"), `an Hmr before 0.5.0 gets no -panel (${h.argv.join(" ")})`);
+      const noted = () => shown.posted.filter((m) => m.tag === "status" && (m.detail ?? "").includes("opens in a window") && (m.detail ?? "").includes("0.4.0"));
+      const notedBefore = noted().length;
+      h.send(ready);
+      await until(() => noted().length > notedBefore, 2000);
+      check(noted().length === notedBefore + 1 && noted().at(-1).state === "ready" && (noted().at(-1).detail ?? "").includes("predates panel frames"), `and the panel says it opens in a window, naming the Hmr (${noted().at(-1)?.detail})`);
+
+      // The shipped table's host (0.5.0) gets -panel by default, with no hostVersion
+      delete fake.config["ranvier.preview.hostVersion"];
+      reconfigure();
+      h = await restartHost();
+      check(h.argv.includes("-panel"), `the shipped table's host gets -panel by default (${h.argv.join(" ")})`);
+
+      // Hmr 0.5.0 and the default target
+      fake.config["ranvier.preview.hostVersion"] = "0.5.0";
+      reconfigure();
+      h = await restartHost();
+      check(h.argv.includes("-panel"), `target panel on Hmr 0.5.0 passes -panel (${h.argv.join(" ")})`);
+      // The setting's native, with a panel-capable Hmr: no -panel
+      fake.config["ranvier.preview.target"] = "native";
+      reconfigure();
+      const windowed = await restartHost();
+      check(!windowed.argv.includes("-panel"), "target native in the setting passes no -panel");
+      delete fake.config["ranvier.preview.target"];
+      reconfigure();
+      // The setting changed to panel with no restart: the host that runs is a window by choice, and no note says otherwise
+      const notesAt = noted().length;
+      windowed.send(ready);
+      await wait(150);
+      check(noted().length === notesAt, "no note on a window host after the setting changed without a restart");
+      h = await restartHost();
+      check(h.argv.includes("-panel"), "and the default passes it again");
+      const noteCount = noted().length;
+      h.send(ready);
+      await until(() => hostMessages().some((m) => m.surface === "panel"), 2000);
+      check(hostMessages().some((m) => m.state === "running" && m.surface === "panel"), "hello's surface reaches the panel in its host message");
+      check(noted().length === noteCount, "and no note on a host that has panel frames");
+      shown.webview.onDidReceiveMessage.fire({ tag: "ready" });
+      await wait(10);
+
+      // Frames: bytes to the webview as they come, never replayed
+      h.sendBinary([9, 8, 7, 6]);
+      h.sendBinary([5, 4]);
+      await until(() => shown.posted.filter((m) => m.t === "pixels").length === 2, 2000);
+      const pixels = shown.posted.filter((m) => m.t === "pixels");
+      check(pixels.length === 2 && pixels[0].data instanceof Uint8Array && pixels[0].data.join() === "9,8,7,6" && pixels[1].data.join() === "5,4", `a binary frame reaches the webview as pixels bytes (${JSON.stringify(pixels.map((p) => [...p.data]))})`);
+
+      // Cursor and clipboard
+      h.send({ t: "cursor", cursor: "pointer" });
+      h.send({ t: "clipboard", text: "copied text" });
+      await until(() => calls.clipboard === "copied text", 2000);
+      check(calls.clipboard === "copied text", `clipboard writes the clipboard (${calls.clipboard})`);
+      check(shown.posted.some((m) => m.t === "cursor" && m.cursor === "pointer"), "cursor reaches the webview");
+      const postedAt = shown.posted.length;
+      shown.webview.onDidReceiveMessage.fire({ tag: "ready" });
+      await wait(10);
+      const replayed = shown.posted.slice(postedAt);
+      check(replayed.some((m) => m.t === "cursor" && m.cursor === "pointer") && !replayed.some((m) => m.t === "pixels"), "a webview that loads again gets the cursor, and no frame");
+
+      // Input: the protocol's own requests, unchanged
+      const mouse = { t: "mouse", action: "down", x: 10.5, y: 4, button: 0, clicks: 1, modifiers: 0 };
+      const key = { t: "key", action: "down", key: "a", code: "KeyA", text: "", modifiers: 2, repeat: false };
+      const drawn = { t: "drawn" };
+      const extra = [{ t: "wheel", x: 1, y: 2, dx: 0, dy: 16, modifiers: 0 }, { t: "focus", focused: true }, { t: "compose", action: "update", text: "e", start: 1, end: 1 }, { t: "paste", text: "p" }, { t: "repaint" }];
+      for (const m of [mouse, key, drawn, ...extra]) shown.webview.onDidReceiveMessage.fire(m);
+      await until(() => h.received.some((m) => m.t === "repaint"), 2000);
+      const got = (t) => h.received.find((m) => m.t === t);
+      check(same(got("mouse"), mouse) && same(got("key"), key) && same(got("drawn"), drawn), "mouse, key and drawn reach the pipe unchanged");
+      check(extra.every((m) => same(got(m.t), m)), "and so do wheel, focus, compose, paste and repaint");
+
+      // The picker's target: a restart with the other target, the setting not written
+      const updatesAt = calls.updates.length;
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "native" });
+      await until(() => dotnet.hosts.length > dotnet.hosts.indexOf(h) + 1, 5000);
+      let n = dotnet.hosts.at(-1);
+      await until(() => n.connections > 0, 3000);
+      check(n !== h && !n.argv.includes("-panel"), `target native restarts the host without -panel (${n.argv.join(" ")})`);
+      check(calls.updates.length === updatesAt && fake.config["ranvier.preview.target"] === undefined, "the setting is not written");
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "panel" });
+      await until(() => dotnet.hosts.at(-1) !== n, 5000);
+      n = dotnet.hosts.at(-1);
+      check(n.argv.includes("-panel"), "and target panel restarts it with -panel again");
+
+      // The kept size: a size already sent is not sent again (a panel that loads again posts Fit anew), and a change of
+      // target drops it, so a window does not open at the panel area's Fit size
+      const sizes = (host) => host.received.filter((m) => m.t === "resize");
+      await until(() => n.connections > 0, 3000);
+      n.send(ready);
+      await wait(150);
+      const base = sizes(n).length;
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 640, height: 480, scale: 1 });
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 640, height: 480, scale: 1 });
+      await until(() => sizes(n).length > base, 2000);
+      await wait(100);
+      check(sizes(n).length === base + 1, `a resize to the size the host has is not sent again (${sizes(n).length - base})`);
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 800, height: 600, scale: 1 });
+      await until(() => sizes(n).length === base + 2, 2000);
+      check(sizes(n).at(-1).width === 800, "and another size is");
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "native" });
+      await until(() => dotnet.hosts.at(-1) !== n, 5000);
+      const inWindow = dotnet.hosts.at(-1);
+      await until(() => inWindow.connections > 0, 3000);
+      inWindow.send(ready);
+      await wait(150);
+      check(!inWindow.argv.includes("-panel") && sizes(inWindow).length === 0, `a window host opened by the target picker is sent no Fit size (${sizes(inWindow).length})`);
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "panel" });
+      await until(() => dotnet.hosts.at(-1) !== inWindow, 5000);
+      n = dotnet.hosts.at(-1);
+      await until(() => n.connections > 0, 3000);
+      n.send(ready);
+      await wait(150);
+      check(n.argv.includes("-panel") && sizes(n).length === 0, `and a panel host after it none either, until the panel posts Fit (${sizes(n).length})`);
+      shown.webview.onDidReceiveMessage.fire({ tag: "resize", width: 800, height: 600, scale: 1 });
+      await until(() => sizes(n).length === 1, 2000);
+      check(sizes(n)[0].width === 800, "which is sent, the size it had before being dropped");
+
+      // The picker beats the setting until the setting changes
+      const targetChanged = () => vscode.workspace.onDidChangeConfiguration.fire({ affectsConfiguration: (s) => s === "ranvier" || s === "ranvier.preview" || s === "ranvier.preview.target" });
+      fake.config["ranvier.preview.target"] = "native";
+      reconfigure();
+      const picked = await restartHost();
+      check(picked.argv.includes("-panel"), "the picker's target still wins over the setting after other settings change");
+      targetChanged();
+      const set = await restartHost();
+      check(!set.argv.includes("-panel"), `a change of the target setting applies at the next host start (${set.argv.join(" ")})`);
+      delete fake.config["ranvier.preview.target"];
+      targetChanged();
+      n = await restartHost();
+      check(n.argv.includes("-panel"), "and so does the next, back to the default");
+
+      // A target that is neither is ignored; a cursor with no cursor and a clipboard with no text are too
+      const hostsAtBad = dotnet.hosts.length;
+      const postedAtBad = shown.posted.length;
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "browser" });
+      shown.webview.onDidReceiveMessage.fire({ t: "target" });
+      n.send({ t: "cursor" });
+      n.send({ t: "clipboard" });
+      n.send({ t: "cursor", cursor: 4 });
+      await wait(300);
+      const clipboardBefore = calls.clipboard;
+      check(dotnet.hosts.length === hostsAtBad, "a target message with another value restarts nothing");
+      check(calls.clipboard === "copied text" && calls.clipboard === clipboardBefore, `a clipboard with no text writes nothing (${calls.clipboard})`);
+      check(shown.posted.slice(postedAtBad).filter((m) => m.t === "cursor").length === 0, `and a cursor with no name, or with a number, posts nothing (${JSON.stringify(shown.posted.slice(postedAtBad).filter((m) => m.t === "cursor"))})`);
+
+      // A restart that fails (an Hmr with no preview mode) leaves the host and the note as they were
+      fake.config["ranvier.preview.hostVersion"] = "0.1.0";
+      reconfigure();
+      const notesBeforeFail = noted().length;
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "native" });
+      await wait(300);
+      shown.webview.onDidReceiveMessage.fire({ t: "target", target: "panel" });
+      await wait(300);
+      n.send(ready);
+      await wait(150);
+      check(dotnet.hosts.at(-1) === n && noted().length === notesBeforeFail, "a failed restart adds no note");
+      fake.config["ranvier.preview.hostVersion"] = "0.5.0";
+      reconfigure();
+
+      // Input with no host connected is dropped
+      n.exit(0);
+      await until(() => n.exited, 3000);
+      const hostsAtExit = dotnet.hosts.length;
+      shown.webview.onDidReceiveMessage.fire({ t: "mouse", action: "move", x: 777, y: 1, button: -1, clicks: 0, modifiers: 0 });
+      await wait(200);
+      check(dotnet.hosts.length === hostsAtExit && !n.received.some((m) => m.x === 777), "input with no host connected is dropped");
+
+      delete fake.config["ranvier.preview.hostVersion"];
+      reconfigure();
+      dotnet.host = { protocol: "1.0" };
     }
 
     // A restart still reading the host table when the panel closes starts no host
