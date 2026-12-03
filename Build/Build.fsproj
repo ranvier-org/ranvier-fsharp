@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Repository.Build</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Tailcalls>false</Tailcalls>
+    <OtherFlags>$(OtherFlags) --reflectionfree</OtherFlags>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="GraphStudy/GraphStudy.csproj" />
+    <Compile Include="Corpus.fs" />
+    <Compile Include="PackageChecks.fs" />
+    <Compile Include="ConsumerChecks.fs" />
+    <Compile Include="Measurements.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Ranvier.Build" VersionOverride="0.2.2" />
+    <PackageReference Include="Ranvier.Build.Recipes" VersionOverride="0.2.2" />
+    <PackageReference Include="Ranvier.Build.Tui" VersionOverride="0.2.2" />
+  </ItemGroup>
+</Project>

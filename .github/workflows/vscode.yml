@@ -14,11 +14,17 @@ on:
     tags: ['vscode-v*']
     paths:
       - editors/vscode/**
+      - Build/**
+      - build.sh
+      - .github/actions/cache-build/**
       - src/Rfs.Server/GraphProtocol.fs
       - .github/workflows/vscode.yml
   pull_request:
     paths:
       - editors/vscode/**
+      - Build/**
+      - build.sh
+      - .github/actions/cache-build/**
       - src/Rfs.Server/GraphProtocol.fs
       - .github/workflows/vscode.yml
 
@@ -63,20 +69,10 @@ jobs:
           key: nuget-vscode-${{ runner.os }}-${{ hashFiles('editors/vscode/Directory.Packages.props', 'editors/vscode/global.json') }}
           restore-keys: nuget-vscode-${{ runner.os }}-
 
-      - name: Install npm packages
-        run: npm ci
-
-      - name: Fickl is the latest
-        run: node scripts/check-fickl.mjs --warn
-
-      - name: Build (Fickl, then esbuild)
-        run: npm run build
-
-      - name: Test
-        run: npm test
-
-      - name: Package
-        run: npm run package
+      - uses: ./.github/actions/cache-build
+      - name: Build test and package the extension
+        working-directory: .
+        run: ./build.sh extension
 
       - name: Upload the .vsix
         uses: actions/upload-artifact@v7
@@ -119,8 +115,13 @@ jobs:
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
 
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: ./.github/actions/cache-build
       - name: Install npm packages
-        run: npm ci
+        working-directory: .
+        run: ./build.sh install-extension-dependencies
 
       - name: Download the tested .vsix
         uses: actions/download-artifact@v8
@@ -129,7 +130,8 @@ jobs:
           path: editors/vscode/dist
 
       - name: Publish with trusted publishing
-        run: npx vsce publish --oidc --packagePath dist/ranvier-fsharp.vsix
+        working-directory: .
+        run: ./build.sh publish-extension
 
       - name: Create the GitHub release
         env:

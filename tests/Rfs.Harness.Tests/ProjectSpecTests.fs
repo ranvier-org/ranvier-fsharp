@@ -395,7 +395,7 @@ let tests =
               let corpusRoot = Path.Combine(repoRoot.Parent.FullName, "ranvier-fsharp-corpus")
 
               if not (Directory.Exists corpusRoot) then
-                  skiptest $"corpus not fetched at {corpusRoot}; run build/fetch-corpus.ps1"
+                  skiptest $"corpus not fetched at {corpusRoot}; run ./build.sh fetch-corpus"
 
               let manifest =
                   System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(repoRoot.FullName, "corpus", "corpus.json")))

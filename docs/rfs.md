@@ -59,7 +59,7 @@ dotnet rfs --version
 
 Prebuilt framework-dependent archives are attached to GitHub Releases (`rfs-portable-net10.0.zip`, `rfs-win-x64-net10.0.zip`, `rfs-linux-x64-net10.0.zip`, `rfs-osx-arm64-net10.0.zip`). From source:
 ```powershell
-pwsh -File build/pack.ps1 -Configuration Release -AgentOnly
+./build.sh pack --configuration Release --agent-only
 dotnet tool install -g Ranvier.FSharp.Agent --add-source ./artifacts/nupkg
 ```
 
