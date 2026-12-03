@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.4
+
+The component preview renders in the panel. The host sends frames and has no window of its own, so the component shows beside the editor:
+- input from the panel: click, wheel, keys, text composition and paste, copy to the system clipboard, and the component's cursor shapes; Tab and keys stay in the preview while it has focus, and VS Code's own focus keybindings still work;
+- **Fit** is the default size, following the panel, and the size presets give a fixed size;
+- the setting `ranvier.preview.target`: `panel` (the default) or `native` for the component's own window;
+- a target picker in the panel, which switches for this VS Code session without writing the setting;
+- a host before Hmr 0.5.0 has no panel frames, so it opens a window, and the panel says so.
+
+It needs ranvierautocomplete 0.1.11 or later (the first release with the `ranvier.preview.list` and `ranvier.preview.generate` commands), the .NET 10 SDK, and a project on Ranvier.View 0.9.0 that targets .NET 10 or later, for which it uses `Ranvier.View.WebCore.Hmr` 0.5.0 and `Ranvier.View.Preview` 0.2.0.
+
 ## 0.1.3
 
 The component preview: a Ranvier.View component renders in its own window, with props generated from its props type, and reloads as you save.
