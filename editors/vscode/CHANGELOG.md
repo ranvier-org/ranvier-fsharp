@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+A project on a Ranvier.View before 0.9.0 is told that the component preview needs Ranvier.View
+0.9.0 or later. The warning used to suggest `ranvier.preview.hostVersion`, which cannot help there:
+every `Ranvier.View.WebCore.Hmr` with a preview mode depends on Ranvier.View 0.9.0 or later. A
+Ranvier.View past the listed hosts is still pointed at that setting.
+
 ## 0.1.4
 
 The component preview renders in the panel. The host sends frames and has no window of its own, so the component shows beside the editor:

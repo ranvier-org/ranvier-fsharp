@@ -2,7 +2,7 @@
   "name": "ranvier-fsharp",
   "displayName": "Ranvier for F#",
   "description": "The reactive graph of your Ranvier F# code: what each signal write runs, what wakes each effect, and which writes are hazards.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "ranvier",
   "license": "MIT",
   "icon": "media/icon.png",
