@@ -9,7 +9,7 @@
 
     <!-- Package and SourceLink metadata (individual library/tool projects opt in with IsPackable=true). -->
     <LibraryVersion Condition="'$(LibraryVersion)' == ''">0.1.8</LibraryVersion>
-    <ToolVersion Condition="'$(ToolVersion)' == ''">0.1.11</ToolVersion>
+    <ToolVersion Condition="'$(ToolVersion)' == ''">0.1.12</ToolVersion>
     <AgentVersion Condition="'$(AgentVersion)' == ''">0.1.9</AgentVersion>
     <Version Condition="'$(Version)' == ''">$(LibraryVersion)</Version>
     <Authors>shayanhabibi</Authors>
