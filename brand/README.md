@@ -2,7 +2,7 @@
 
 The cards on the README and the docs pages: 1200 x 630, drawn by `og/render.fsx` and written to `og/<key>.png` at 2400 x 1260.
 
-`og/render.fsx` is a copy of the card renderer in the [Ranvier repository's brand folder](https://github.com/ranvier-org/Ranvier/tree/master/brand), with this repository's cards. `tokens/ranvier-brand-tokens.json` and `wordmark/` are copies from that folder too. It is their source, and its README is the brand's reference: the voice, the colours, and what is retired.
+`og/render.fsx` is a copy of the card renderer in the [Ranvier repository's brand folder](https://github.com/ranvier-org/Ranvier.NET/tree/master/brand), with this repository's cards. `tokens/ranvier-brand-tokens.json` and `wordmark/` are copies from that folder too. It is their source, and its README is the brand's reference: the voice, the colours, and what is retired.
 
 | Card | Shown on |
 | --- | --- |
