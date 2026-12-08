@@ -4,13 +4,13 @@
 
 # `ranvierautocomplete`
 
-`ranvierautocomplete`, the `Ranvier.AutoComplete` .NET tool, is a demand-driven, declaration-incremental F# language server built on [Ranvier](https://github.com/ranvier-org/Ranvier) and [`fickle-fsharp`](https://github.com/shayanhabibi/fickle-fsharp) (`FSharp.Compiler.Service`). It is a drop-in replacement for `fsautocomplete` (FSAC) in **Ionide for VS Code**, **Neovim**, **Helix**, **Zed**, **Emacs**, and any stdio LSP client.
+`ranvierautocomplete`, the `Ranvier.AutoComplete` .NET tool, is a demand-driven, declaration-incremental F# language server built on [Ranvier](https://github.com/ranvier-org/Ranvier.NET) and [`fickle-fsharp`](https://github.com/shayanhabibi/fickle-fsharp) (`FSharp.Compiler.Service`). It is a drop-in replacement for `fsautocomplete` (FSAC) in **Ionide for VS Code**, **Neovim**, **Helix**, **Zed**, **Emacs**, and any stdio LSP client.
 
 Part of [ranvier-fsharp](https://github.com/ranvier-org/ranvier-fsharp), with the [Ranvier for F#](https://github.com/ranvier-org/ranvier-fsharp/blob/main/editors/vscode/README.md) VS Code extension, the [`rfs`](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/rfs.md) agent tool and the [`Ranvier.FSharp.*`](https://github.com/ranvier-org/ranvier-fsharp/blob/main/docs/libraries.md) libraries.
 
 ## Why Ranvier.AutoComplete?
 
-Traditional F# language servers re-typecheck entire files (and downstream files) on edits or retain heavy compiler `TcState` / `FSharpCheckFileResults` graphs across open buffers. `ranvierautocomplete` models F# parsing, dependency extraction, declaration-level type-checking, symbol uses, and cross-project signatures as a reactive [Ranvier](https://github.com/ranvier-org/Ranvier) computation graph:
+Traditional F# language servers re-typecheck entire files (and downstream files) on edits or retain heavy compiler `TcState` / `FSharpCheckFileResults` graphs across open buffers. `ranvierautocomplete` models F# parsing, dependency extraction, declaration-level type-checking, symbol uses, and cross-project signatures as a reactive [Ranvier](https://github.com/ranvier-org/Ranvier.NET) computation graph:
 
 - **Declaration-level incremental checking**: Edits inside a function or binding body re-check only the affected declaration (`~1.7â€“12.6` declarations/edit instead of the whole file) and stop propagation immediately when the inferred signature is unchanged.
 - **Zero compiler-object retention at rest**: Diagnostics, hovers, semantic classifications, symbol uses, and signature projections are extracted eagerly into compact immutable records; `FSharpCheckFileResults` are never retained on the heap.
